@@ -1,0 +1,922 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>espdisp — из браузера</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1c1f24; --muted: #646b75; --line: #d9dde3;
+    --accent: #1f6feb; --ok: #1a7f37; --warn: #b35900; --err: #cf222e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111317; --panel: #1a1d23; --text: #e6e8eb; --muted: #9aa1ab; --line: #2c313a;
+            --accent: #4c8dff; --ok: #3fb950; --warn: #e3a341; --err: #f85149; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 20px; margin: 4px 0 2px; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+              margin: 0 0 8px; font-weight: 600; }
+  .src { position: relative; background: #000; border-radius: 4px; min-height: 160px;
+         display: flex; align-items: center; justify-content: center; }
+  .src video { max-width: 100%; max-height: 60vh; display: block; }
+  .src canvas { position: absolute; cursor: crosshair; }
+  .src .zoom { position: absolute; top: 6px; right: 6px; z-index: 2; padding: 2px 8px; font-size: 16px; line-height: 1.2; }
+  .src .empty { color: #8b929c; padding: 40px 12px; text-align: center; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0; }
+  select, input[type=number] { font: inherit; padding: 4px 6px; border-radius: 5px; border: 1px solid var(--line);
+                               background: var(--bg); color: var(--text); width: 150px; }
+  input[type=range] { width: 150px; }
+  #out { image-rendering: pixelated; width: 320px; max-width: 100%; background: #000;
+         border-radius: 4px; display: block; margin: 0 auto; }
+  .stats { font: 12px/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap; margin-top: 8px; }
+  .status { font-weight: 600; }
+  .status.ok { color: var(--ok); } .status.warn { color: var(--warn); } .status.err { color: var(--err); }
+  .wifi { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 16px; }
+  @media (max-width: 820px) { .wifi { grid-template-columns: 1fr; } }
+  .wifi input[type=text], .wifi input[type=password], .wifi select { width: 100%; max-width: 280px; }
+  .wifi .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+  #wifiState { font-weight: 600; }
+  #wifiState.ok { color: var(--ok); } #wifiState.warn { color: var(--warn); } #wifiState.err { color: var(--err); }
+  .net { margin: -4px 0 12px; }
+  .net[hidden] { display: none; }
+  .net .devs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .net .devs button { text-align: left; line-height: 1.3; }
+  .net .devs small { color: var(--muted); }
+  .net input { font: inherit; padding: 6px 8px; border-radius: 5px; border: 1px solid var(--line);
+               background: var(--bg); color: var(--text); width: 220px; }
+  .picker { position: fixed; inset: 0; z-index: 10; background: #000; display: flex; flex-direction: column; }
+  .picker[hidden] { display: none; }
+  .pbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: #15181d; color: #e6e8eb; }
+  .pbar .grow { flex: 1; }
+  .pbar b { font-variant-numeric: tabular-nums; }
+  .pbar button { background: #23272e; color: #e6e8eb; border-color: #3a404a; }
+  .pbar button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #pcv { flex: 1; min-height: 0; width: 100%; cursor: crosshair; touch-action: none; outline: none; }
+  .phint { color: #9aa1ab; font-size: 12px; padding: 6px 12px 10px; background: #15181d; }
+  #log { font: 12px/1.5 ui-monospace, Consolas, monospace; max-height: 140px; overflow: auto;
+         color: var(--muted); white-space: pre-wrap; margin: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>espdisp — трансляция из браузера</h1>
+  <p class="sub">Вкладка, окно или экран → дисплей ESP32-C6 по USB (Web Serial, Chrome/Edge). Тот же протокол ESPD, что у host-приложения.</p>
+
+  <div class="bar">
+    <button id="btnPort" class="primary">1. Плата по USB</button>
+    <button id="btnNet" class="primary">1. Плата по Wi-Fi</button>
+    <button id="btnSrc">2. Вкладка, окно или экран</button>
+    <button id="btnPart">2. Часть экрана</button>
+    <button id="btnRun" disabled>Старт</button>
+    <span id="status" class="status">не подключено</span>
+  </div>
+
+  <section class="panel net" id="netBox" hidden>
+    <h2>Плата по Wi-Fi</h2>
+    <div id="netInfo" class="hint">Поиск плат в сети…</div>
+    <div class="devs" id="netList"></div>
+    <div class="bar" style="margin:0">
+      <input id="netHost" placeholder="espdisp.local или 192.168.1.84" spellcheck="false" autocomplete="off">
+      <button id="netGo" class="primary">Подключить</button>
+      <button id="netFind">Искать снова</button>
+      <button id="wifiPower" disabled title="По USB плата сама выключает Wi-Fi — он мешает потоку. Работает при подключении платы по USB">Включить wifi</button>
+      <button id="netCancel">Закрыть</button>
+    </div>
+    <div class="hint">Плата должна быть в той же сети, что и компьютер (сеть задаётся по USB — блок «Wi-Fi платы» ниже).
+      Пакеты идут через локальный сервер start_web.py: его окно не закрывайте.</div>
+  </section>
+
+  <div class="grid">
+    <section class="panel">
+      <h2>Источник</h2>
+      <div class="src" id="srcBox">
+        <div class="empty" id="srcEmpty">«Вкладка, окно или экран» — трансляция целиком;<br>«Часть экрана» — выбрать экран и выделить на нём область</div>
+        <video id="video" muted playsinline hidden></video>
+        <canvas id="sel" hidden></canvas>
+        <button id="btnArea" class="zoom" title="Увеличить: точнее выбрать область на весь экран" hidden>⤢</button>
+      </div>
+      <div class="hint">Тяните мышью по картинке — область; размер кратен экрану платы (×1, ×2 …), Shift — свободная рамка.
+        Внутри рамки — переместить, за угол — изменить размер, колесо — масштаб, двойной щелчок — весь кадр.</div>
+    </section>
+
+    <section class="panel">
+      <h2>Дисплей</h2>
+      <canvas id="out" width="320" height="240"></canvas>
+      <label>Режим
+        <select id="mode">
+          <option value="fit">fit — вписать с полями</option>
+          <option value="fill">fill — заполнить, обрезать</option>
+          <option value="stretch">stretch — растянуть</option>
+        </select></label>
+      <label>Ориентация
+        <select id="rot">
+          <option value="1">ландшафт</option>
+          <option value="3">ландшафт 180°</option>
+          <option value="0">портрет</option>
+          <option value="2">портрет 180°</option>
+        </select></label>
+      <label title="Кадр сжимается на ПК и передаётся меньше экрана; плата растягивает его на весь экран — меньше байт и декода, выше fps">Разрешение
+        <select id="scale">
+          <option value="0">максимальное</option>
+          <option value="3">в 1.5 раза меньше</option>
+          <option value="1">в 2 раза меньше</option>
+          <option value="2">в 4 раза меньше</option>
+        </select></label>
+      <label>Кадров/с <input id="fps" type="number" min="1" max="60" value="30"></label>
+      <label>Качество JPEG <span><input id="q" type="range" min="40" max="95" value="92"> <b id="qv">92</b></span></label>
+      <label>Адаптивное качество <input id="adapt" type="checkbox" checked></label>
+      <div class="stats" id="stats">—</div>
+    </section>
+  </div>
+
+  <section class="panel" style="margin-top:12px">
+    <h2>Wi-Fi платы</h2>
+    <div class="row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <span id="wifiState">подключите плату по USB</span>
+      <button id="wifiRefresh" disabled>Обновить</button>
+    </div>
+    <div class="wifi">
+      <div>
+        <div class="row"><button id="wifiScan" disabled>Найти сети</button>
+          <select id="wifiList" hidden><option value="">— выберите сеть —</option></select></div>
+        <label>Имя сети <input id="wifiSsid" type="text" maxlength="32" autocomplete="off" spellcheck="false"></label>
+        <label>Пароль <input id="wifiPass" type="password" maxlength="64" autocomplete="new-password"></label>
+        <label>Показать пароль <input id="wifiShow" type="checkbox"></label>
+        <div class="row"><button id="wifiSave" class="primary" disabled>Сохранить и подключить</button>
+          <button id="wifiForget" disabled>Забыть сеть</button></div>
+      </div>
+      <div class="hint">Сеть сохраняется в памяти платы (NVS), переживает перезагрузку и перепрошивку и важнее
+        include/secrets.h. Настройка — только по USB; пароль плата обратно не отдаёт.
+        По USB плата радио не использует: при подключении оно выключается (так поток стабильнее). «Включить wifi» (блок «Плата по Wi-Fi»
+        выше) — запустить Wi-Fi на время работы с платой; следующее подключение по USB выключит его снова.
+        «Забыть сеть» — вернуться к include/secrets.h (если он был при сборке). Пустой пароль — открытая сеть.
+        После подключения трансляция по Wi-Fi: <code>python -m espdisp --host espdisp.local</code>.</div>
+    </div>
+  </section>
+
+  <section class="panel" style="margin-top:12px">
+    <h2>Журнал</h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+
+<div class="picker" id="picker" hidden>
+  <div class="pbar">
+    <span>Область: <b id="pinfo">весь кадр</b></span>
+    <span class="grow"></span>
+    <button id="pFull">Весь кадр</button>
+    <button id="pCancel">Отмена</button>
+    <button id="pOk" class="primary">Готово</button>
+  </div>
+  <canvas id="pcv"></canvas>
+  <div class="phint">Тяните — новая рамка, её размер кратен экрану платы (×1 — пиксель в пиксель, ×2, ×3 …: уменьшение без потери чёткости).
+    Внутри рамки — переместить · за угол — изменить размер · колесо или +/− — крупнее/мельче · стрелки — сдвиг на 1 px (Shift — на 10) ·
+    Shift при выделении — свободная рамка · Enter — готово · Esc — отмена</div>
+</div>
+
+<script type="module">
+import * as espd from "./espd.js";
+
+const $ = (id) => document.getElementById(id);
+const video = $("video"), sel = $("sel"), out = $("out");
+const outCtx = out.getContext("2d");
+
+let port = null, link = null, stream = null, running = false;
+let target = null;  // {kind: "usb"} — порт в port; {kind: "wifi", host} — через мост start_web.py
+let caps = null;
+let region = null;          // {x,y,w,h} в пикселях видео; null — весь кадр
+let newFrame = true;        // пришёл ли новый кадр видео с прошлой отправки
+let latest = null;          // последний VideoFrame из MediaStreamTrackProcessor (или null — берём <video>)
+let frameReader = null;
+let qMax = 92, quality = 92, ctl = null;
+
+function log(msg) {
+  const el = $("log");
+  el.textContent += `${new Date().toLocaleTimeString()}  ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+function setStatus(text, cls = "") { const s = $("status"); s.textContent = text; s.className = `status ${cls}`; }
+
+if (!("serial" in navigator)) {
+  setStatus("USB недоступен (Web Serial — только Chrome/Edge); по Wi-Fi — можно", "warn");
+  $("btnPort").disabled = true;
+}
+
+const store = {  // последний адрес платы — удобство, без него всё работает
+  get: (k) => { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+};
+
+// ---------- плата ----------
+
+const linkLabel = () => (link?.kind === "wifi" ? `Wi-Fi ${link.name}` : "USB");
+
+// Размер экрана платы — только из CAPS: подписи поворота, холст превью (1:1, мелкие экраны — ×2)
+function applyCaps(c) {
+  caps = c;
+  out.width = c.width; out.height = c.height;
+  out.style.width = `${c.width * Math.max(1, Math.floor(320 / Math.max(c.width, c.height)))}px`;
+  const rot = $("rot");
+  rot.value = c.rotation;
+  for (const o of rot.options) {
+    const r = +o.value, [w, h] = (r & 1) === (c.rotation & 1) ? [c.width, c.height] : [c.height, c.width];
+    o.textContent = `${w >= h ? "ландшафт" : "портрет"}${r >= 2 ? " 180°" : ""} ${w}×${h}`;
+  }
+  // Растяжение кадра на плате — с прошивки 0.5 (FRAME.flags); старая нарисовала бы кадр маленьким в углу
+  const scaleOk = !/^espdisp 0\.[0-4]\b/.test(c.firmware);
+  // ×1.5 — только если плата объявила его в CAPS (прошивка 0.7+, ESP32-C6 + шилд 3.5")
+  const scale32Ok = !!(c.encMask & espd.CAPS_SCALE_3_2);
+  const names = ["максимальное", "в 2 раза меньше", "в 4 раза меньше", "в 1.5 раза меньше"];
+  for (const o of $("scale").options) {
+    const s = +o.value;
+    o.textContent = `${espd.scaledSrc(c.width, s)}×${espd.scaledSrc(c.height, s)} — ${names[s]}`;
+    o.disabled = (s > 0 && !scaleOk) || (s === espd.FRAME_SCALE_3_2 && !scale32Ok);
+    o.hidden = s === espd.FRAME_SCALE_3_2 && !scale32Ok;  // на других платах пункта нет
+  }
+  if ($("scale").selectedOptions[0]?.disabled) $("scale").value = "0";
+}
+
+// Сжатие кадра (FRAME.flags): 0 — экран платы 1:1, 1 — вдвое, 2 — вчетверо, 3 — в 1.5 раза (плата растягивает обратно)
+const scaleShift = () => {
+  const s = +$("scale").value || 0;
+  return s === espd.FRAME_SCALE_3_2 ? s : Math.min(espd.FRAME_SCALE_MAX, s);
+};
+
+// Плата сменила поворот (ответ на CONFIG или CAPS, пришедший позже ожидания)
+function onRotated(c) {
+  applyCaps(c);
+  if (region?.k) adaptRegion(); else region = null;  // кратная рамка перестраивается под новый W×H
+  newFrame = true; drawSel();
+  if (region) log(`область: ${describe(region)}`);
+  log(`поворот ${c.rotation}: ${c.width}×${c.height}`);
+}
+
+async function connectLink() {
+  link = target.kind === "wifi" ? new espd.WsLink(target.host, log) : new espd.SerialLink(port, log);
+  caps = await link.connect();
+  const rot = +$("rot").value;
+  if (caps.rotation !== rot) caps = await link.configRotation(rot);
+  applyCaps(caps);
+  log(`подключено (${linkLabel()}): ${caps.firmware}, ${caps.profile}, ${caps.width}×${caps.height} rot ${caps.rotation}, буферов ${caps.rxBuffers}`);
+  setStatus(`плата: ${caps.width}×${caps.height} · ${linkLabel()}`, "ok");
+  drawSel();
+  if (link.kind === "usb") {
+    wifiEnable(true);
+    wifiRefresh().catch((e) => showWifi(null, e.message));
+  } else {
+    wifiEnable(false);
+    showWifi(null, "настройка Wi-Fi платы — только при подключении по USB");
+    $("wifiState").className = "warn";
+  }
+}
+
+async function useTarget(t) {
+  stop();
+  await link?.close();
+  link = null;
+  target = t;
+  setStatus("подключение…", "warn");
+  await connectLink();
+  updateButtons();
+}
+
+$("btnPort").onclick = async () => {
+  try {
+    // Espressif (встроенный USB у C3/C6) и мосты USB-UART на DevKit с классическим ESP32: CP210x, CH340
+    const p = await navigator.serial.requestPort({
+      filters: [{ usbVendorId: 0x303a }, { usbVendorId: 0x10c4 }, { usbVendorId: 0x1a86 }],
+    });
+    port = p;
+    $("netBox").hidden = true;
+    await useTarget({ kind: "usb" });
+  } catch (e) {
+    log(`порт: ${e.message}`);
+    setStatus("не подключено", "err");
+  }
+};
+
+// ---------- плата по Wi-Fi: поиск через start_web.py и подключение ----------
+
+$("btnNet").onclick = () => { $("netBox").hidden = false; $("netHost").value ||= store.get("espdisp.host"); findBoards(); };
+$("netCancel").onclick = () => { $("netBox").hidden = true; };
+$("netFind").onclick = () => findBoards();
+$("netGo").onclick = () => connectWifi($("netHost").value.trim());
+$("netHost").addEventListener("keydown", (e) => { if (e.key === "Enter") $("netGo").click(); });
+
+async function findBoards() {
+  const info = $("netInfo"), list = $("netList");
+  info.textContent = "Поиск плат в сети…";
+  list.replaceChildren();
+  try {
+    const r = await fetch("/api/discover", { cache: "no-store" });
+    if (!r.ok) throw new Error(`сервер ответил ${r.status}`);
+    const { devices, local } = await r.json();
+    info.textContent = devices.length
+      ? `Найдено плат: ${devices.length} (компьютер: ${local.join(", ") || "?"})`
+      : `Плат не найдено (компьютер: ${local.join(", ") || "нет сети"}). Плата в той же сети? Можно ввести адрес вручную — он на экране платы.`;
+    for (const d of devices) {
+      const b = document.createElement("button");
+      b.innerHTML = `<b></b><br><small></small>`;
+      b.querySelector("b").textContent = d.name ? `${d.name} · ${d.ip}` : d.ip;
+      b.querySelector("small").textContent = `${d.firmware}, ${d.width}×${d.height}`;
+      b.onclick = () => { $("netHost").value = d.ip; connectWifi(d.ip); };
+      list.append(b);
+    }
+  } catch (e) {
+    info.textContent = `Поиск недоступен: ${e.message}. Страница открыта через start_web.py?`;
+  }
+}
+
+async function connectWifi(host) {
+  if (!host) { $("netHost").focus(); return; }
+  try {
+    await useTarget({ kind: "wifi", host });
+    store.set("espdisp.host", host);
+    $("netBox").hidden = true;
+  } catch (e) {
+    log(`Wi-Fi: ${e.message}`);
+    setStatus("не подключено", "err");
+  }
+}
+
+// Кабель вынули/вставили — переподключаемся сами (разрешение на порт уже выдано)
+navigator.serial?.addEventListener("disconnect", (e) => {
+  if (e.target === port && link?.kind === "usb") {
+    log("плата отключена"); setStatus("плата отключена — жду", "warn"); link && (link.alive = false);
+    wifiEnable(false); showWifi(null, "плата отключена");
+  }
+});
+navigator.serial?.addEventListener("connect", async (e) => {
+  const ports = await navigator.serial.getPorts();
+  if (!port || target?.kind !== "usb" || !ports.includes(e.target)) return;
+  port = e.target;
+  log("плата снова подключена");
+  await reconnect();
+});
+
+async function reconnect() {
+  for (let i = 0; i < 10; i++) {
+    try { await link?.close(); await connectLink(); return true; }
+    catch (e) { log(`повтор подключения: ${e.message}`); await sleep(1000); }
+  }
+  return false;
+}
+
+// ---------- источник ----------
+
+$("btnSrc").onclick = () => openSource("browser", false);
+$("btnPart").onclick = () => openSource("monitor", true);
+$("btnArea").onclick = () => openPicker();
+
+async function openSource(surface, pick) {
+  try {
+    stream?.getTracks().forEach((t) => t.stop());
+    // CaptureController: после «Поделиться» Chrome по умолчанию переключается на захваченное окно/вкладку,
+    // перекрывая нашу страницу. setFocusBehavior нужно вызвать сразу после выбора, пока фокус не ушёл.
+    const controller = "CaptureController" in window ? new CaptureController() : null;
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 30, max: 60 }, displaySurface: surface },
+      audio: false, preferCurrentTab: false, selfBrowserSurface: "exclude", surfaceSwitching: "include",
+      monitorTypeSurfaces: "include",
+      ...(controller && { controller }),
+    });
+    try { controller?.setFocusBehavior("no-focus-change"); } catch {}  // для экрана целиком не применимо — не страшно
+    video.srcObject = stream;
+    await video.play();
+    video.hidden = sel.hidden = false;
+    $("srcEmpty").hidden = true;
+    region = null;
+    const track = stream.getVideoTracks()[0];
+    log(`источник: ${track.label || "без имени"} ${video.videoWidth}×${video.videoHeight}`);
+    track.onended = () => {
+      log("источник остановлен"); stop(); closePicker(false);
+      video.hidden = sel.hidden = true; $("srcEmpty").hidden = false; stream = null; updateButtons();
+    };
+    watchFrames(track);
+    requestAnimationFrame(drawSel);
+    updateButtons();
+    if (pick) openPicker();
+  } catch (e) {
+    log(`захват: ${e.message}`);
+  }
+}
+
+// Кадры берём прямо из трека (MediaStreamTrackProcessor, Chrome/Edge): не зависят от отрисовки страницы.
+// <video> и requestVideoFrameCallback в фоновой/свёрнутой вкладке обновляются ~1 раз в секунду.
+async function watchFrames(track) {
+  await frameReader?.cancel().catch(() => {});
+  frameReader = null;
+  latest?.close(); latest = null;
+  if ("MediaStreamTrackProcessor" in window) {
+    const reader = (frameReader = new MediaStreamTrackProcessor({ track }).readable.getReader());
+    for (;;) {
+      const { value, done } = await reader.read().catch(() => ({ done: true }));
+      if (done) break;
+      if (latest && (latest.displayWidth !== value.displayWidth || latest.displayHeight !== value.displayHeight)) {
+        region = null; requestAnimationFrame(drawSel);  // сменили вкладку/размер окна — область уже не та
+        log(`размер источника: ${value.displayWidth}×${value.displayHeight}, область сброшена`);
+      }
+      latest?.close();  // держим только последний: захват ограничен пулом буферов
+      latest = value;
+      newFrame = true;
+      frameWake?.();
+    }
+  } else if ("requestVideoFrameCallback" in video) {
+    const cb = () => { newFrame = true; video.requestVideoFrameCallback(cb); };
+    video.requestVideoFrameCallback(cb);
+  }
+}
+
+const srcSize = () => (latest ? { w: latest.displayWidth, h: latest.displayHeight } : { w: video.videoWidth, h: video.videoHeight });
+
+// ---------- выбор области ----------
+// Рамка в пикселях источника {x, y, w, h, k}. k — целая кратность экрану платы (w = k·W, h = k·H):
+// уменьшение ровно в k раз даёт самую чёткую картинку (×1 — пиксель в пиксель). k = 0 — свободная рамка (Shift).
+
+const dispW = () => (caps ? caps.width : 160), dispH = () => (caps ? caps.height : 128);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const maxK = () => { const sz = srcSize(); return Math.floor(Math.min(sz.w / dispW(), sz.h / dispH())); };
+const inRect = (r, p) => r && p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+
+function placeK(cx, cy, k) {
+  // рамка кратности k с центром (cx, cy), прижатая к границам источника
+  const sz = srcSize(), w = k * dispW(), h = k * dispH();
+  return { x: Math.round(clamp(cx - w / 2, 0, sz.w - w)), y: Math.round(clamp(cy - h / 2, 0, sz.h - h)), w, h, k };
+}
+
+function rectFromDrag(x0, y0, x1, y1, free) {
+  const sz = srcSize();
+  x1 = clamp(x1, 0, sz.w); y1 = clamp(y1, 0, sz.h);
+  const dx = x1 - x0, dy = y1 - y0;
+  if (free || maxK() < 1) {
+    const x = Math.min(x0, x1), y = Math.min(y0, y1), w = Math.abs(dx), h = Math.abs(dy);
+    return w >= 8 && h >= 8 ? { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h), k: 0 } : null;
+  }
+  const k = clamp(Math.round(Math.max(Math.abs(dx) / dispW(), Math.abs(dy) / dispH())), 1, maxK());
+  const w = k * dispW(), h = k * dispH();
+  const x = dx >= 0 ? x0 : x0 - w, y = dy >= 0 ? y0 : y0 - h;
+  return { x: Math.round(clamp(x, 0, sz.w - w)), y: Math.round(clamp(y, 0, sz.h - h)), w, h, k };
+}
+
+function moveRect(r, ddx, ddy) {
+  const sz = srcSize();
+  return { ...r, x: Math.round(clamp(r.x + ddx, 0, sz.w - r.w)), y: Math.round(clamp(r.y + ddy, 0, sz.h - r.h)) };
+}
+
+function zoomRect(r, dir) {
+  if (maxK() < 1) return r;  // источник меньше экрана платы — кратных рамок нет
+  const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+  const k = r.k ? r.k + dir : Math.round(r.w / dispW());  // свободную рамку — к ближайшей кратной
+  return placeK(cx, cy, clamp(k, 1, maxK()));
+}
+
+/** Плату повернули: кратная рамка перестраивается под новые W×H с тем же центром. */
+function adaptRegion() {
+  if (!region?.k || maxK() < 1) { region = null; return; }
+  region = placeK(region.x + region.w / 2, region.y + region.h / 2, Math.min(region.k, maxK()));
+}
+
+function describe(r) {
+  if (!r) return "весь кадр";
+  return r.k ? `${r.w}×${r.h} @ ${r.x},${r.y} → ${dispW()}×${dispH()} (×${r.k}${r.k === 1 ? ", 1:1" : ""})`
+             : `${r.w}×${r.h} @ ${r.x},${r.y} (свободная, режим «${$("mode").value}»)`;
+}
+
+/** Рамка поверх картинки: затемнение вокруг, контур, подпись. s — масштаб источник → canvas, (ox, oy) — смещение. */
+function paintRect(c, r, s, ox, oy, cw, ch, font = 13) {
+  if (!r) return;
+  const x = ox + r.x * s, y = oy + r.y * s, w = r.w * s, h = r.h * s;
+  c.fillStyle = "rgba(0,0,0,.55)";
+  c.fillRect(0, 0, cw, y); c.fillRect(0, y + h, cw, ch - y - h);
+  c.fillRect(0, y, x, h); c.fillRect(x + w, y, cw - x - w, h);
+  c.strokeStyle = r.k ? "#3fb950" : "#e3a341"; c.lineWidth = 2; c.strokeRect(x + 1, y + 1, w - 2, h - 2);
+  const hs = Math.max(6, Math.round(font * 0.6));  // маркеры углов: за них рамку можно тянуть
+  c.fillStyle = "#fff";
+  for (const [hx, hy] of [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]) c.fillRect(hx - hs / 2, hy - hs / 2, hs, hs);
+  const label = r.k ? `${r.w}×${r.h}  ×${r.k}` : `${r.w}×${r.h}`;
+  c.font = `600 ${font}px system-ui`;
+  const tw = c.measureText(label).width + 10, th = font + 6;
+  const ly = y + h + th + 4 > ch ? y - th - 4 : y + h + 4;
+  c.fillStyle = "rgba(0,0,0,.7)"; c.fillRect(x, ly, tw, th);
+  c.fillStyle = "#fff"; c.fillText(label, x + 5, ly + font);
+}
+
+/** Мышь/колесо на canvas: новая рамка, перемещение, масштаб. toSrc(e) -> {x, y} в пикселях источника. */
+const HANDLE_PX = 10;  // допуск попадания в угол рамки, экранные пиксели
+
+/** Угол рамки под точкой p: {anchor — противоположный угол (неподвижный), cursor} или null. tol — допуск в пикселях источника. */
+function cornerAt(r, p, tol) {
+  if (!r) return null;
+  for (const [fx, fy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+    if (Math.abs(p.x - (r.x + fx * r.w)) <= tol && Math.abs(p.y - (r.y + fy * r.h)) <= tol)
+      return { anchor: { x: r.x + (1 - fx) * r.w, y: r.y + (1 - fy) * r.h }, cursor: fx === fy ? "nwse-resize" : "nesw-resize" };
+  }
+  return null;
+}
+
+/** Мышь/колесо на canvas: новая рамка, перемещение, изменение размера за угол, масштаб.
+ *  toSrc(e) -> {x, y} в пикселях источника; srcPerPx() — пикселей источника в одном экранном пикселе. */
+function attachSelector(cv, toSrc, get, set, srcPerPx) {
+  let drag = null;
+  const pt = (e) => { const p = toSrc(e); return Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null; };
+  const tolOf = () => HANDLE_PX * (srcPerPx() || 0);
+  cv.addEventListener("pointerdown", (e) => {
+    const p = pt(e), r = get();
+    if (!p) return;
+    const c = cornerAt(r, p, tolOf());
+    drag = c ? { resize: true, anchor: c.anchor, free: !r.k }
+             : inRect(r, p) ? { move: true, p, r } : { move: false, p };
+    cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener("pointermove", (e) => {
+    const p = pt(e);
+    if (!p) return;
+    if (!drag) { cv.style.cursor = cornerAt(get(), p, tolOf())?.cursor ?? (inRect(get(), p) ? "move" : "crosshair"); return; }
+    const nr = drag.resize ? rectFromDrag(drag.anchor.x, drag.anchor.y, p.x, p.y, drag.free || e.shiftKey)
+             : drag.move ? moveRect(drag.r, p.x - drag.p.x, p.y - drag.p.y)
+                         : rectFromDrag(drag.p.x, drag.p.y, p.x, p.y, e.shiftKey);
+    if (nr) set(nr);
+  });
+  cv.addEventListener("pointerup", () => { drag = null; });
+  cv.addEventListener("wheel", (e) => {
+    const r = get();
+    if (!r) return;
+    e.preventDefault();
+    set(zoomRect(r, e.deltaY < 0 ? 1 : -1));
+  }, { passive: false });
+}
+
+// --- маленькое превью на странице ---
+
+function selScale() {
+  const r = video.getBoundingClientRect();
+  return { r, k: r.width ? srcSize().w / r.width : NaN };
+}
+
+function drawSel() {
+  if (video.hidden) return;
+  const { r } = selScale();
+  const box = $("srcBox").getBoundingClientRect();
+  sel.style.left = `${r.left - box.left}px`; sel.style.top = `${r.top - box.top}px`;
+  sel.width = r.width; sel.height = r.height;
+  const c = sel.getContext("2d");
+  c.clearRect(0, 0, sel.width, sel.height);
+  paintRect(c, region, r.width / Math.max(1, srcSize().w), 0, 0, sel.width, sel.height, 12);
+}
+new ResizeObserver(drawSel).observe($("srcBox"));
+
+let regionLogT = null;
+function setRegion(r) {
+  region = r;
+  newFrame = true;
+  drawSel();
+  clearTimeout(regionLogT);
+  regionLogT = setTimeout(() => log(`область: ${describe(region)}`), 400);  // в журнал — когда рамку отпустили
+}
+attachSelector(sel, (e) => { const { k } = selScale(); return { x: e.offsetX * k, y: e.offsetY * k }; }, () => region, setRegion, () => selScale().k);
+sel.addEventListener("dblclick", () => setRegion(null));
+
+// --- полноэкранный выбор области («Часть экрана», кнопка ⤢ на превью) ---
+
+const picker = $("picker"), pcv = $("pcv");
+let pRegion = null, pView = { s: 0, ox: 0, oy: 0, dpr: 1 }, pRaf = 0;  // s = 0 — ещё не нарисовано: мышь игнорируется
+
+function openPicker() {
+  if (!stream) return;
+  // по умолчанию — рамка ×4 по центру (на экране 160×128 — 640×512; если не влезает, наибольшая кратная)
+  const sz = srcSize();
+  pRegion = region ? { ...region } : (maxK() >= 1 ? placeK(sz.w / 2, sz.h / 2, Math.min(4, maxK())) : null);
+  picker.hidden = false;
+  pcv.focus();
+  const loop = () => { paintPicker(); pRaf = requestAnimationFrame(loop); };
+  loop();
+}
+
+function closePicker(apply) {
+  if (picker.hidden) return;
+  cancelAnimationFrame(pRaf);
+  picker.hidden = true;
+  if (apply) setRegion(pRegion);
+}
+
+function paintPicker() {
+  const dpr = devicePixelRatio || 1;
+  const cw = Math.round(pcv.clientWidth * dpr), ch = Math.round(pcv.clientHeight * dpr);
+  if (pcv.width !== cw || pcv.height !== ch) { pcv.width = cw; pcv.height = ch; }
+  const c = pcv.getContext("2d");
+  const sz = srcSize();
+  if (!sz.w || !sz.h || !cw || !ch) return;  // ещё нет кадра или окно нулевого размера — pView не трогаем
+  const s = Math.min(cw / sz.w, ch / sz.h), ox = (cw - sz.w * s) / 2, oy = (ch - sz.h * s) / 2;
+  pView = { s, ox, oy, dpr };
+  c.fillStyle = "#000"; c.fillRect(0, 0, cw, ch);
+  c.imageSmoothingQuality = "high";
+  try { c.drawImage(latest || video, ox, oy, sz.w * s, sz.h * s); } catch {}
+  paintRect(c, pRegion, s, ox, oy, cw, ch, Math.round(14 * dpr));
+  $("pinfo").textContent = describe(pRegion);
+}
+
+attachSelector(pcv, (e) => ({ x: (e.offsetX * pView.dpr - pView.ox) / pView.s, y: (e.offsetY * pView.dpr - pView.oy) / pView.s }),
+               () => pRegion, (r) => { pRegion = r; }, () => pView.dpr / (pView.s || 1));
+pcv.tabIndex = 0;
+pcv.addEventListener("dblclick", () => { pRegion = null; });
+$("pOk").onclick = () => closePicker(true);
+$("pCancel").onclick = () => closePicker(false);
+$("pFull").onclick = () => { pRegion = null; closePicker(true); };
+document.addEventListener("keydown", (e) => {
+  if (picker.hidden) return;
+  if (e.key === "Enter") { e.preventDefault(); closePicker(true); }
+  else if (e.key === "Escape") { e.preventDefault(); closePicker(false); }
+  else if (pRegion && e.key.startsWith("Arrow")) {
+    e.preventDefault();
+    const d = e.shiftKey ? 10 : 1;
+    const [dx, dy] = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }[e.key];
+    pRegion = moveRect(pRegion, dx, dy);
+  } else if (pRegion && ["+", "=", "-"].includes(e.key)) {
+    pRegion = zoomRect(pRegion, e.key === "-" ? -1 : 1);
+  }
+});
+
+// ---------- подготовка кадра ----------
+
+// Уменьшение ступенями ×2: drawImage сразу в 16 раз даёт «лестницы» и мерцание текста
+const stepCanvases = [];
+function downscale(srcEl, sx, sy, sw, sh, dw, dh) {
+  let src = srcEl, x = sx, y = sy, w = sw, h = sh, i = 0;
+  // Кратную рамку (×3, ×6 …) не ломаем на дробный последний шаг (480→240→160 = 1.5×): ×3 и меньше — одним шагом
+  const exact = () => w % dw === 0 && h % dh === 0 && w / dw === h / dh && w / dw <= 3;
+  while (w > dw * 2 && h > dh * 2 && !exact()) {
+    const nw = Math.max(dw, Math.floor(w / 2)), nh = Math.max(dh, Math.floor(h / 2));
+    const c = (stepCanvases[i] ||= new OffscreenCanvas(nw, nh));
+    if (c.width !== nw || c.height !== nh) { c.width = nw; c.height = nh; }
+    const ctx = c.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(src, x, y, w, h, 0, 0, nw, nh);
+    src = c; x = 0; y = 0; w = nw; h = nh; i++;
+  }
+  return { src, x, y, w, h };
+}
+
+// Кадр собирается во внеэкранном canvas (work) — видимый canvas только для превью.
+// work — программный (willReadFrequently): JPEG из GPU-canvas ждёт синхронизации GPU,
+// а в фоновой вкладке она случается ~1 раз в секунду (кодирование 1000 мс вместо единиц).
+let work = null, wctx = null;
+function renderFrame() {
+  // Кадр — экран платы, уменьшенный в 2^s раз или в 1.5 (плата растянет его обратно)
+  const s = scaleShift(), W = espd.scaledSrc(out.width, s), H = espd.scaledSrc(out.height, s);
+  if (!work || work.width !== W || work.height !== H) {
+    work = new OffscreenCanvas(W, H);
+    wctx = work.getContext("2d", { willReadFrequently: true });
+  }
+  const sz = srcSize();
+  const r = region || { x: 0, y: 0, w: sz.w, h: sz.h };
+  const mode = $("mode").value;
+  let sx = r.x, sy = r.y, sw = r.w, sh = r.h, dx = 0, dy = 0, dw = W, dh = H;
+  if (mode === "fit") {
+    const s = Math.min(W / sw, H / sh);
+    dw = Math.max(1, Math.round(sw * s)); dh = Math.max(1, Math.round(sh * s));
+    dx = (W - dw) >> 1; dy = (H - dh) >> 1;
+  } else if (mode === "fill") {
+    if (sw * H > sh * W) { const cw = sh * W / H; sx += (sw - cw) / 2; sw = cw; }
+    else { const ch = sw * H / W; sy += (sh - ch) / 2; sh = ch; }
+  }
+  wctx.fillStyle = "#000";
+  wctx.fillRect(0, 0, W, H);
+  wctx.imageSmoothingQuality = "high";
+  const d = downscale(latest || video, sx, sy, sw, sh, dw, dh);
+  wctx.drawImage(d.src, d.x, d.y, d.w, d.h, dx, dy, dw, dh);
+  return s;
+}
+
+// ---------- цикл трансляции ----------
+// Цикл движется событиями (новый кадр, ACK, ответ кодировщика), а не таймерами: страница обычно в фоне,
+// пока пользователь смотрит захватываемую вкладку, а у фоновой вкладки таймеры срабатывают раз в секунду.
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let frameWake = null;  // разбудить цикл: пришёл новый кадр
+const frameArrived = (ms) => new Promise((r) => { frameWake = r; setTimeout(r, ms); });
+
+const encoder = new Worker("./encoder.js", { type: "module" });
+let encId = 0;
+const encWait = new Map();
+encoder.onmessage = ({ data }) => { encWait.get(data.id)?.(data); encWait.delete(data.id); };
+function encodeJpeg(q) {
+  const { width: w, height: h } = work;
+  const pixels = wctx.getImageData(0, 0, w, h).data.buffer;
+  const id = ++encId;
+  return new Promise((res) => {
+    encWait.set(id, res);
+    encoder.postMessage({ id, w, h, q, pixels }, [pixels]);
+  });
+}
+
+$("btnRun").onclick = () => (running ? stop() : start());
+function updateButtons() {
+  $("btnRun").disabled = !(link && stream);
+  $("btnArea").hidden = !stream;
+  $("btnRun").textContent = running ? "Стоп" : "Старт";
+  $("btnRun").className = running ? "" : "primary";
+}
+function stop() { running = false; frameWake?.(); updateButtons(); }
+
+async function start() {
+  running = true;
+  updateButtons();
+  qMax = quality = +$("q").value;
+  ctl = $("adapt").checked ? new espd.AdaptiveQuality(+$("fps").value, qMax, 40, qMax) : null;
+  let fid = 0, lastSend = -1e9;
+  let acc = newAcc(), tRep = performance.now();
+  const capT = new Map();  // frameId -> время начала подготовки (для e2e)
+
+  while (running) {
+    if (!link.alive) {
+      setStatus("нет связи — переподключение", "warn");
+      if (!(await reconnect())) { await sleep(1000); continue; }
+    }
+    const period = 1000 / Math.max(1, +$("fps").value);
+    let now = performance.now();
+    if (now - tRep >= 1000) { report(now - tRep, acc, capT); acc = newAcc(); tRep = now; }
+
+    // Картинка не менялась — ждём новый кадр; раз в секунду всё же обновить (keepalive)
+    if (!newFrame && now - lastSend < 1000) { acc.idle++; await frameArrived(1000 - (now - lastSend)); continue; }
+    // Не чаще целевого fps: ждём остаток периода (или следующий кадр — тогда проверим снова)
+    if (now - lastSend < period - 1) { await frameArrived(period - (now - lastSend)); continue; }
+    if (link.caps && link.caps !== caps) onRotated(link.caps);
+    newFrame = false;
+    const t0 = performance.now();
+    const s = renderFrame();
+    const w = work.width, h = work.height;
+    const tr = performance.now();
+    const { jpeg, ms: encMs } = await encodeJpeg(quality);
+    const payload = new Uint8Array(jpeg);
+    const t1 = performance.now();
+    if (payload.length > caps.maxPayload) {
+      log(`кадр ${payload.length} Б больше буфера платы`);
+      quality = Math.max(40, quality - 10);
+      if (ctl) ctl.q = quality;  // иначе ctl.update раз в секунду вернёт прежнее q, и кадры снова не влезут
+      continue;
+    }
+    if (!(await link.waitWindow(2))) continue;
+    const t2 = performance.now();
+    // поворот мог смениться, пока кадр кодировался — такой кадр не шлём
+    if (w !== espd.scaledSrc(caps.width, s) || h !== espd.scaledSrc(caps.height, s)) continue;
+    try { acc.bytes += await link.sendFrame(fid, payload, w, h, espd.ENC_JPEG, s); }
+    catch (e) { log(`отправка: ${e.message}`); continue; }
+    const t3 = performance.now();
+    capT.set(fid, t0);
+    fid = (fid + 1) & 0xffff;
+    lastSend = t0;
+    // превью — после отправки, вне критического пути; уменьшенный кадр растянут без сглаживания, как на плате
+    outCtx.imageSmoothingEnabled = false;
+    outCtx.drawImage(work, 0, 0, out.width, out.height);
+    acc.sent++; acc.render += tr - t0; acc.enc += t1 - tr; acc.encW += encMs; acc.wait += t2 - t1; acc.send += t3 - t2;
+  }
+}
+
+const newAcc = () => ({ sent: 0, bytes: 0, wait: 0, send: 0, render: 0, enc: 0, encW: 0, idle: 0 });
+
+function report(dt, acc, capT) {
+  const acks = link.takeAcks();
+  const ok = acks.filter((a) => a.ack.status === espd.ACK_OK);
+  const now = performance.now();
+  const e2e = ok.filter((a) => capT.has(a.ack.frameId)).map((a) => a.at - capT.get(a.ack.frameId));
+  for (const a of acks) capT.delete(a.ack.frameId);
+  for (const [f, t] of capT) if (now - t > 2000) capT.delete(f);
+  const ackFps = ok.length * 1000 / dt;
+  const busy = (acc.wait + acc.send) / dt;
+  const avg = (xs) => (xs.length ? xs.reduce((s, v) => s + v, 0) / xs.length : 0);
+  const k = Math.max(acc.sent, 1);
+  const s = link.stats;
+  $("stats").textContent =
+    `отправлено ${(acc.sent * 1000 / dt).toFixed(1)} fps, ${(acc.bytes / dt * 1000 / 1024).toFixed(0)} КБ/с, q${quality}` +
+    (work ? `, кадр ${work.width}×${work.height}` : "") + (acc.sent ? ` ~${(acc.bytes / acc.sent / 1024).toFixed(1)} КБ` : "") + "\n" +
+    `ACK ${ackFps.toFixed(1)} fps, сброшено ${acks.length - ok.length}, канал занят ${(busy * 100).toFixed(0)}%\n` +
+    `задержка ~${avg(e2e).toFixed(0)} мс (до ACK), декод ${avg(ok.map((a) => a.ack.decodeUs / 1000)).toFixed(1)} мс\n` +
+    `область: ${describe(region)}\n` +
+    `масштаб ${(acc.render / k).toFixed(1)} мс, JPEG ${(acc.enc / k).toFixed(1)} мс (в Worker ${(acc.encW / k).toFixed(1)}), отправка ${(acc.send / k).toFixed(1)} мс, без изменений ${acc.idle}\n` +
+    (s ? `плата: ${s.fps.toFixed(1)} fps, CRC ${s.crcErrors}${link.kind === "wifi" ? `, потеряно UDP ${s.udpLost}` : ""}, heap ${(s.freeHeap / 1024).toFixed(0)} КБ` : "");
+  setStatus(running ? `идёт: ${ackFps.toFixed(0)} fps · ${linkLabel()}` : `плата: ${caps.width}×${caps.height} · ${linkLabel()}`, "ok");
+  const devLoad = ackFps * avg(ok.map((a) => a.ack.decodeUs)) / 1e6;  // загрузка платы декодом + выводом
+  if (ctl) quality = ctl.update(ackFps, busy, devLoad, acc.send / dt);
+}
+
+// ---------- Wi-Fi платы ----------
+
+const wifiBtns = ["wifiRefresh", "wifiPower", "wifiScan", "wifiSave", "wifiForget"];
+function wifiEnable(on) { for (const id of wifiBtns) $(id).disabled = !on; }
+
+function showWifi(w, err) {
+  const el = $("wifiState");
+  if (err) { el.textContent = err; el.className = "err"; return; }
+  el.textContent = espd.describeWifi(w);
+  $("wifiPower").textContent = w.state === espd.WIFI_STOPPED ? "Включить wifi" : "Выключить wifi";
+  el.className = w.state === espd.WIFI_CONNECTED ? "ok"
+    : [espd.WIFI_NO_AP, espd.WIFI_AUTH_FAIL, espd.WIFI_OFF].includes(w.state) ? "err" : "warn";
+  if (!$("wifiSsid").value && w.ssid) $("wifiSsid").value = w.ssid;
+  if (w.ip) store.set("espdisp.host", w.ip);  // «Плата по Wi-Fi» подставит этот адрес
+}
+
+async function wifiRefresh() {
+  if (!link?.alive) throw new Error("плата не подключена по USB");
+  const w = await link.wifiStatus();
+  showWifi(w);
+  return w;
+}
+
+/** Ждать подключения или устойчивой ошибки: «нет сети»/«неверный пароль» — две попытки подряд (плата повторяет раз в 5 с). */
+async function wifiWait(ms = 20000) {
+  const end = performance.now() + ms;
+  let last = -1, fails = 0, w = null;
+  while (performance.now() < end) {
+    w = await wifiRefresh();
+    if (w.state !== last) {
+      if (w.state === espd.WIFI_NO_AP || w.state === espd.WIFI_AUTH_FAIL) fails++;
+      last = w.state;
+    }
+    if (w.state === espd.WIFI_CONNECTED || w.state === espd.WIFI_OFF || fails >= 2) break;
+    await sleep(700);
+  }
+  return w;
+}
+
+async function wifiAction(fn) {
+  wifiEnable(false);
+  try { await fn(); } catch (e) { showWifi(null, e.message); log(`Wi-Fi: ${e.message}`); }
+  finally { wifiEnable(!!link?.alive); }
+}
+
+$("wifiRefresh").onclick = () => wifiAction(wifiRefresh);
+$("wifiPower").onclick = () => wifiAction(async () => {
+  const on = (await link.wifiStatus()).state === espd.WIFI_STOPPED;
+  let w = await link.wifiCtl(on);
+  log(on ? "Wi-Fi: включается…" : "Wi-Fi: выключен");
+  if (on) w = await wifiWait();
+  showWifi(w);
+  if (on) log(`Wi-Fi: ${espd.describeWifi(w)}`);
+});
+$("wifiShow").onchange = () => { $("wifiPass").type = $("wifiShow").checked ? "text" : "password"; };
+$("wifiList").onchange = () => { if ($("wifiList").value) $("wifiSsid").value = $("wifiList").value; $("wifiPass").focus(); };
+
+$("wifiScan").onclick = () => wifiAction(async () => {
+  $("wifiState").textContent = "поиск сетей…"; $("wifiState").className = "warn";
+  const nets = await link.wifiScan();
+  const sel = $("wifiList");
+  sel.length = 1;
+  for (const n of nets) {
+    if (!n.ssid) continue;  // скрытые сети — только вручную
+    const o = new Option(`${n.ssid}  ·  ${n.rssi} дБм${n.secure ? "" : "  · открытая"}`, n.ssid);
+    sel.add(o);
+  }
+  sel.hidden = false;
+  log(`Wi-Fi: найдено сетей ${nets.length}`);
+  await wifiRefresh();
+});
+
+$("wifiSave").onclick = () => wifiAction(async () => {
+  const ssid = $("wifiSsid").value.trim(), pass = $("wifiPass").value;
+  await link.wifiSet(ssid, pass);
+  $("wifiPass").value = "";  // пароль на странице не держим
+  log(`Wi-Fi: сеть «${ssid}» сохранена в плате, подключение…`);
+  const w = await wifiWait();
+  log(`Wi-Fi: ${espd.describeWifi(w)}`);
+});
+
+$("wifiForget").onclick = () => wifiAction(async () => {
+  if (!confirm("Стереть сохранённую сеть из платы? Останется сеть из include/secrets.h, если она была при сборке.")) return;
+  await link.wifiSet("", "", true);
+  log("Wi-Fi: сеть стёрта из платы");
+  const w = await wifiWait();
+  log(`Wi-Fi: ${espd.describeWifi(w)}`);
+});
+
+// ---------- настройки на лету ----------
+
+$("q").oninput = () => { $("qv").textContent = $("q").value; qMax = quality = +$("q").value; if (ctl) ctl.q = ctl.qMax = qMax; };
+$("adapt").onchange = () => { ctl = $("adapt").checked ? new espd.AdaptiveQuality(+$("fps").value, qMax, 40, qMax) : null; quality = qMax; };
+$("fps").onchange = () => { if (ctl) ctl.target = +$("fps").value; };
+$("rot").onchange = async () => {
+  if (!link?.alive) return;
+  const want = +$("rot").value;
+  const c = await link.configRotation(want);
+  if (c.rotation !== want) { log("плата не подтвердила поворот"); $("rot").value = c.rotation; return; }
+  if (c !== caps) onRotated(c);
+};
+$("mode").onchange = () => { newFrame = true; };
+$("scale").value = store.get("scale") || "0";
+$("scale").onchange = () => { store.set("scale", $("scale").value); newFrame = true; };
+</script>
+</body>
+</html>
