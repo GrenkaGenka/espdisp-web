@@ -265,11 +265,13 @@ function onRotated(c) {
   log(`поворот ${c.rotation}: ${c.width}×${c.height}`);
 }
 
+let rotChosen = null;  // поворот, выбранный пользователем в списке; null — оставить как на плате
+
 async function connectLink() {
   link = target.kind === "wifi" ? new espd.WsLink(target.host, log) : new espd.SerialLink(port, log);
   caps = await link.connect();
-  const rot = +$("rot").value;
-  if (caps.rotation !== rot) caps = await link.configRotation(rot);
+  // Поворот по умолчанию — тот, что у платы (у C6 он 180° от WROOM); навязываем только выбранный вручную
+  if (rotChosen !== null && caps.rotation !== rotChosen) caps = await link.configRotation(rotChosen);
   applyCaps(caps);
   log(`подключено (${linkLabel()}): ${caps.firmware}, ${caps.profile}, ${caps.width}×${caps.height} rot ${caps.rotation}, буферов ${caps.rxBuffers}`);
   setStatus(`плата: ${caps.width}×${caps.height} · ${linkLabel()}`, "ok");
@@ -910,6 +912,7 @@ $("fps").onchange = () => { if (ctl) ctl.target = +$("fps").value; };
 $("rot").onchange = async () => {
   if (!link?.alive) return;
   const want = +$("rot").value;
+  rotChosen = want;
   const c = await link.configRotation(want);
   if (c.rotation !== want) { log("плата не подтвердила поворот"); $("rot").value = c.rotation; return; }
   if (c !== caps) onRotated(c);
