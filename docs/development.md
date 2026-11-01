@@ -8,16 +8,18 @@
 python start_web.py --chromium
 ```
 
-Правки видны по F5 (кэш отключён). Отладка — DevTools Chrome/Edge: `espd.js` и `encoder.js` видны как обычные файлы.
+Правки видны по F5 (кэш отключён). Отладка — DevTools Chrome/Edge: `espd.js`, `scenes.js` и `encoder.js` видны как обычные файлы.
 
 ## Тесты протокола
 
 ```
 node web/tests/proto.test.mjs
+node web/tests/scenes.test.mjs
 ```
 
 Сверяет `web/espd.js` с эталонной Python-реализацией по векторам: `web/tests/vectors.json` (пакеты COBS)
-и `web/tests/udp_frag.json` (FRAME, порезанный для UDP). Векторы генерирует `host/tools/make_web_vectors.py`
+и `web/tests/udp_frag.json` (FRAME, порезанный для UDP). `scenes.test.mjs` — сцены без браузера: поиск изменившихся
+областей, RGB565, часы словами, проверка и экспорт настроек. Векторы генерирует `host/tools/make_web_vectors.py`
 репозитория espdisp из `host/espdisp/proto.py`; при изменении протокола их перегенерировать там и скопировать сюда.
 
 ## Вшить страницу в start_web.py
@@ -26,7 +28,7 @@ node web/tests/proto.test.mjs
 python tools/embed_web.py
 ```
 
-Сжимает `web/index.html`, `espd.js`, `encoder.js` и записывает их в блок `# <<EMBED … # EMBED>>` внутри
+Сжимает `web/index.html`, `espd.js`, `scenes.js`, `encoder.js` и записывает их в блок `# <<EMBED … # EMBED>>` внутри
 `start_web.py`. После этого скрипт самодостаточен: его одного можно унести на любую машину с Python.
 Запускать после каждой правки страницы, которая должна попасть к пользователям.
 
@@ -38,7 +40,7 @@ python tools/build_web_single.py -o D:/tmp/espdisp_web.html
 python tools/build_web_single.py --split dist/espdisp_web.html    # правки обратно в web/
 ```
 
-Один читаемый HTML, `espd.js` и `encoder.js` внутри дословно (`<script type="text/plain">`, грузятся через
+Один читаемый HTML, `espd.js`, `scenes.js` и `encoder.js` внутри дословно (`<script type="text/plain">`, грузятся через
 blob: URL; в DevTools — под прежними именами). Удобно править и отлаживать на машине без репозитория:
 положить рядом со `start_web.py` (берётся первым) или указать `--page`. Обратная сборка — байт в байт.
 `dist/` в git не хранится.

@@ -51,6 +51,18 @@ wl.alive = true; wl.ws = { readyState: 1, bufferedAmount: 0, send: (b) => sent.p
 globalThis.WebSocket ??= { OPEN: 1 };
 await wl.sendFrame(513, hex(uf.payload), 160, 128, espd.ENC_JPEG);
 assert.deepEqual(sent, uf.frames);
+// область (x, y) — сцены шлют только изменившиеся прямоугольники; во всех фрагментах одинаковые x/y
+sent.length = 0;
+await wl.sendFrame(7, new Uint8Array(3000), 64, 16, espd.ENC_RAW565, 0, 416, 304);
+const frags = sent.map((h) => espd.parse(hex(h)));
+assert.equal(frags.length, 3);
+for (const f of frags) assert.deepEqual([f.x, f.y, f.w, f.h, f.enc, f.frameId], [416, 304, 64, 16, espd.ENC_RAW565, 7]);
+// waitAck: статус по frameId, null — если ACK не пришёл
+const ackPkt = (fid, st) => ({ type: espd.ACK, payload: new Uint8Array([fid & 0xff, fid >> 8, st, 1, 0, 0, 0, 0]) });
+const waitOk = wl.waitAck(7, 1000), waitNone = wl.waitAck(8, 20);
+wl._handle(ackPkt(7, espd.ACK_DROPPED));
+assert.equal(await waitOk, espd.ACK_DROPPED);
+assert.equal(await waitNone, null);
 
 // ×1.5: кадр 320×213 для экрана 480×320 (как proto.scaled_src), плата растягивает пару в 3 — кадр ложится в экран
 const outLen = (n, s) => (s === espd.FRAME_SCALE_3_2 ? 3 * (n >> 1) + 2 * (n & 1) : n << s);
@@ -58,4 +70,4 @@ assert.deepEqual([espd.scaledSrc(480, 3), espd.scaledSrc(320, 3)], [320, 213]);
 for (let n = 16; n < 600; n++) assert.ok(outLen(espd.scaledSrc(n, 3), 3) <= n, `×1.5 ${n}`);
 assert.deepEqual([0, 1, 2].map((s) => espd.scaledSrc(480, s)), [480, 240, 120]);
 assert.equal(espd.CAPS_SCALE_3_2 & 0x07, 0);  // не пересекается с битами кодировок
-console.log(`OK: ${n} векторов + CRC/адаптация + Wi-Fi + UDP-фрагменты (${sent.length}) + ×1.5`);
+console.log(`OK: ${n} векторов + CRC/адаптация + Wi-Fi + UDP-фрагменты (${uf.frames.length}) + области x/y и waitAck + ×1.5`);

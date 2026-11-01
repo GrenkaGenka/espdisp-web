@@ -197,6 +197,17 @@ class BaseLink {
     this.alive = false;
     this.expireMs = 500;  // ACK старше считаем потерянным (нижняя граница, см. _expire)
     this.latMs = null;    // средняя задержка ACK (EWMA)
+    this._ackWaiters = new Map();  // frameId -> resolve(status): waitAck
+  }
+
+  /** Статус ACK кадра frameId или null, если за ms не пришёл (кадр или ACK потерян). Вызывать до отправки кадра:
+   *  ACK может прийти раньше, чем закончится sendFrame. Сцены по нему решают, что область на экране уже есть. */
+  waitAck(frameId, ms) {
+    const fid = frameId & 0xffff;
+    return new Promise((resolve) => {
+      const t = setTimeout(() => { this._ackWaiters.delete(fid); resolve(null); }, ms);
+      this._ackWaiters.set(fid, (status) => { clearTimeout(t); resolve(status); });
+    });
   }
 
   /** Порог «ACK потерян»: не меньше 2.5 × средней задержки ACK — как _expire в host/espdisp/link.py. */
@@ -299,6 +310,8 @@ class BaseLink {
       const at = performance.now();
       this.acks.push({ ack, lat: t ? at - t : null, at });
       if (t && ack.status === ACK_OK) this.latMs = this.latMs == null ? at - t : 0.9 * this.latMs + 0.1 * (at - t);
+      const w = this._ackWaiters.get(ack.frameId);
+      if (w) { this._ackWaiters.delete(ack.frameId); w(ack.status); }
       this._ackWake?.();
     } else if (pkt.type === WIFI_STATUS) {
       this.wifi = parseWifiStatus(pkt.payload);
@@ -342,8 +355,9 @@ export class SerialLink extends BaseLink {
 
   sendPacket(type, payload, opts) { return this.send(build(type, payload, opts)); }
 
-  async sendFrame(frameId, payload, w, h, enc, flags = 0) {
-    const pkt = build(FRAME, payload, { frameId, w, h, enc, flags });
+  /** Кадр w×h в (x, y) экрана: весь экран — x = y = 0, сцены шлют только изменившиеся области. */
+  async sendFrame(frameId, payload, w, h, enc, flags = 0, x = 0, y = 0) {
+    const pkt = build(FRAME, payload, { frameId, x, y, w, h, enc, flags });
     this.inflight.set(frameId & 0xffff, performance.now());
     await this.send(pkt);
     return pkt.length;
@@ -432,7 +446,7 @@ export class WsLink extends BaseLink {
 
   sendPacket(type, payload, opts) { return this.sendRaw(buildRaw(type, payload, opts)); }
 
-  async sendFrame(frameId, payload, w, h, enc, flags = 0) {
+  async sendFrame(frameId, payload, w, h, enc, flags = 0, x = 0, y = 0) {
     const cnt = Math.max(1, Math.ceil(payload.length / UDP_FRAG));
     if (cnt > 255) throw new Error("кадр слишком велик для UDP");
     this.inflight.set(frameId & 0xffff, performance.now());
@@ -440,7 +454,7 @@ export class WsLink extends BaseLink {
     // до раза в секунду и реже — с паузами здесь кадр уходил секундами
     let n = 0;
     for (let i = 0; i < cnt; i++) {
-      const pkt = buildRaw(FRAME, payload.subarray(i * UDP_FRAG, (i + 1) * UDP_FRAG), { frameId, w, h, enc, flags, fragIdx: i, fragCnt: cnt });
+      const pkt = buildRaw(FRAME, payload.subarray(i * UDP_FRAG, (i + 1) * UDP_FRAG), { frameId, x, y, w, h, enc, flags, fragIdx: i, fragCnt: cnt });
       await this.sendRaw(pkt);
       n += pkt.length;
     }

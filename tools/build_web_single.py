@@ -1,13 +1,13 @@
-"""Собирает страницу web/ (index.html, espd.js, encoder.js) в один файл espdisp_web.html — править и отлаживать
+"""Собирает страницу web/ (index.html, espd.js, scenes.js, encoder.js) в один файл espdisp_web.html — править и отлаживать
 его можно отдельно от проекта и на другой машине (раздаёт start_web.py --page, см. там). Обратно — --split.
 
   python tools/build_web_single.py                       # -> dist/espdisp_web.html
   python tools/build_web_single.py -o D:/tmp/espdisp_web.html
   python tools/build_web_single.py --split dist/espdisp_web.html   # правки -> web/
 
-espd.js и encoder.js лежат внутри дословно, в <script type="text/plain" id="...">: страница грузит их через
+espd.js, scenes.js и encoder.js лежат внутри дословно, в <script type="text/plain" id="...">: страница грузит их через
 blob: URL (import() и Worker), а //# sourceURL даёт им в DevTools прежние имена — точки останова ставятся как
-обычно. Сборка обратима без потерь: --split возвращает три исходных файла байт в байт.
+обычно. Сборка обратима без потерь: --split возвращает исходные файлы байт в байт.
 """
 import argparse
 import pathlib
@@ -16,12 +16,14 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
-LIBS = ("espd.js", "encoder.js")
+LIBS = ("espd.js", "scenes.js", "encoder.js")
 
-IMPORT_SRC = 'import * as espd from "./espd.js";'
-IMPORT_ONE = 'const espd = await import(espdSrcUrl("espd.js"));'
-WORKER_SRC = 'new Worker("./encoder.js", { type: "module" })'
-WORKER_ONE = 'new Worker(espdSrcUrl("encoder.js"), { type: "module" })'
+# строки index.html, которые грузят модули из файлов, и их замена в сборке (модули — из blob: URL)
+SWAPS = (
+    ('import * as espd from "./espd.js";', 'const espd = await import(espdSrcUrl("espd.js"));'),
+    ('import * as scenes from "./scenes.js";', 'const scenes = await import(espdSrcUrl("scenes.js"));'),
+    ('new Worker("./encoder.js", { type: "module" })', 'new Worker(espdSrcUrl("encoder.js"), { type: "module" })'),
+)
 
 HELPER = """<!-- <<ESPD-SINGLE: модули страницы внутри файла (tools/build_web_single.py) -->
 <script>
@@ -50,7 +52,7 @@ def lib_block(name, text):
 
 def build(out):
     html = read(WEB / "index.html")
-    for a in (IMPORT_SRC, WORKER_SRC):
+    for a, _ in SWAPS:
         if html.count(a) != 1:
             sys.exit(f"в web/index.html нет (или не одна) строки: {a}")
     head = HELPER
@@ -62,7 +64,8 @@ def build(out):
     head += HELPER_END
     pos = html.index('<script type="module">')
     html = html[:pos] + head + html[pos:]
-    html = html.replace(IMPORT_SRC, IMPORT_ONE).replace(WORKER_SRC, WORKER_ONE)
+    for a, b in SWAPS:
+        html = html.replace(a, b)
     out.parent.mkdir(parents=True, exist_ok=True)
     write(out, html)
     print(f"собрано -> {out} ({len(html.encode()) // 1024} КБ)")
@@ -79,7 +82,8 @@ def split(src):
             sys.exit(f"{src}: нет блока {name}")
         write(WEB / name, lib.group(1))
     html = html[:m.start()] + html[m.end():]
-    html = html.replace(IMPORT_ONE, IMPORT_SRC).replace(WORKER_ONE, WORKER_SRC)
+    for a, b in SWAPS:
+        html = html.replace(b, a)
     write(WEB / "index.html", html)
     print(f"разобрано {src.name} -> web/ ({', '.join(('index.html',) + LIBS)}); вшить в start_web.py — embed_web.py")
 

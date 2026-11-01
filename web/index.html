@@ -32,6 +32,7 @@
   .src { position: relative; background: #000; border-radius: 4px; min-height: 160px;
          display: flex; align-items: center; justify-content: center; }
   .src video { max-width: 100%; max-height: 60vh; display: block; }
+  .src [hidden] { display: none; }  /* display: block выше перебивал hidden: пустое video сдвигало превью сцены */
   .src canvas { position: absolute; cursor: crosshair; }
   .src .zoom { position: absolute; top: 6px; right: 6px; z-index: 2; padding: 2px 8px; font-size: 16px; line-height: 1.2; }
   .src .empty { color: #8b929c; padding: 40px 12px; text-align: center; }
@@ -58,6 +59,20 @@
   .net .devs small { color: var(--muted); }
   .net input { font: inherit; padding: 6px 8px; border-radius: 5px; border: 1px solid var(--line);
                background: var(--bg); color: var(--text); width: 220px; }
+  .scene { margin: -4px 0 12px; }
+  .scene[hidden] { display: none; }
+  .scene .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
+  .scene .skins button { padding: 6px; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; }
+  .scene .skins button.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .scene .skins canvas { width: 132px; border-radius: 3px; display: block; background: #000; }
+  .scene .set { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 24px; }
+  @media (max-width: 820px) { .scene .set { grid-template-columns: 1fr; } }
+  .scene input[type=text] { font: inherit; padding: 4px 6px; border-radius: 5px; border: 1px solid var(--line);
+                            background: var(--bg); color: var(--text); width: 260px; max-width: 100%; }
+  .scene input[type=color] { width: 44px; height: 26px; padding: 0 2px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); }
+  .scene .color { display: flex; gap: 6px; align-items: center; }
+  .scene .color button { padding: 2px 8px; font-size: 12px; }
+  .src #scenePrev { position: static; cursor: default; max-width: 100%; max-height: 60vh; height: auto; min-width: 0; }
   .picker { position: fixed; inset: 0; z-index: 10; background: #000; display: flex; flex-direction: column; }
   .picker[hidden] { display: none; }
   .pbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: #15181d; color: #e6e8eb; }
@@ -81,6 +96,7 @@
     <button id="btnNet" class="primary">1. Плата по Wi-Fi</button>
     <button id="btnSrc">2. Вкладка, окно или экран</button>
     <button id="btnPart">2. Часть экрана</button>
+    <button id="btnScene" title="Страница сама рисует картинку — часы и др. — и шлёт на плату только изменения">2. Сцена</button>
     <button id="btnRun" disabled>Старт</button>
     <span id="status" class="status">не подключено</span>
   </div>
@@ -100,16 +116,42 @@
       Пакеты идут через локальный сервер start_web.py: его окно не закрывайте.</div>
   </section>
 
+  <section class="panel scene" id="sceneBox" hidden>
+    <h2>Сцена</h2>
+    <div class="row" id="sceneSrcs"></div>
+    <div class="row skins" id="sceneSkins"></div>
+    <div class="set">
+      <div>
+        <label>Тема <select id="sceneTheme"></select></label>
+        <div id="sceneParams"></div>
+      </div>
+      <div>
+        <div class="row">
+          <button id="sceneReset" title="Вернуть настройки этого скина по умолчанию">Сбросить</button>
+          <button id="sceneExport" title="Сохранить источник, скин, тему и настройки в файл">Экспорт</button>
+          <button id="sceneImport" title="Загрузить настройки сцены из файла">Импорт</button>
+          <input id="sceneFile" type="file" accept=".json,application/json" hidden>
+          <button id="sceneClose">Свернуть</button>
+        </div>
+        <div class="hint">Настройки меняются на лету, в том числе во время трансляции, и запоминаются в этом браузере.
+          На плату уходят только изменившиеся области: мелкие — без потерь (RAW565), крупные — JPEG с качеством из
+          блока «Дисплей». Сцены рассчитаны на экран 480×320.</div>
+      </div>
+    </div>
+  </section>
+
   <div class="grid">
     <section class="panel">
       <h2>Источник</h2>
       <div class="src" id="srcBox">
-        <div class="empty" id="srcEmpty">«Вкладка, окно или экран» — трансляция целиком;<br>«Часть экрана» — выбрать экран и выделить на нём область</div>
+        <div class="empty" id="srcEmpty">«Вкладка, окно или экран» — трансляция целиком;<br>«Часть экрана» — выбрать экран и выделить на нём область;<br>
+          «Сцена» — часы и другие картинки, которые рисует сама страница</div>
         <video id="video" muted playsinline hidden></video>
         <canvas id="sel" hidden></canvas>
+        <canvas id="scenePrev" hidden></canvas>
         <button id="btnArea" class="zoom" title="Увеличить: точнее выбрать область на весь экран" hidden>⤢</button>
       </div>
-      <div class="hint">Тяните мышью по картинке — область; размер кратен экрану платы (×1, ×2 …), Shift — свободная рамка.
+      <div class="hint" id="srcHint">Тяните мышью по картинке — область; размер кратен экрану платы (×1, ×2 …), Shift — свободная рамка.
         Внутри рамки — переместить, за угол — изменить размер, колесо — масштаб, двойной щелчок — весь кадр.</div>
     </section>
 
@@ -190,6 +232,7 @@
 
 <script type="module">
 import * as espd from "./espd.js";
+import * as scenes from "./scenes.js";
 
 const $ = (id) => document.getElementById(id);
 const video = $("video"), sel = $("sel"), out = $("out");
@@ -203,6 +246,10 @@ let newFrame = true;        // пришёл ли новый кадр видео 
 let latest = null;          // последний VideoFrame из MediaStreamTrackProcessor (или null — берём <video>)
 let frameReader = null;
 let qMax = 92, quality = 92, ctl = null;
+let scene = null;           // scenes.Scene, когда источник — сцена (тогда stream = null)
+let sceneKick = false, sceneWakeRes = null;
+/** Разбудить sceneLoop: сменились настройки, размер экрана, Старт/Стоп. Цикл занят отправкой — перерисует сразу после. */
+function sceneWake() { sceneKick = true; sceneWakeRes?.(); }
 
 function log(msg) {
   const el = $("log");
@@ -248,6 +295,7 @@ function applyCaps(c) {
     o.hidden = s === espd.FRAME_SCALE_3_2 && !scale32Ok;  // на других платах пункта нет
   }
   if ($("scale").selectedOptions[0]?.disabled) $("scale").value = "0";
+  sceneWake?.();  // сцена перерисуется под новый размер экрана сразу, а не на следующем тике
 }
 
 // Сжатие кадра (FRAME.flags): 0 — экран платы 1:1, 1 — вдвое, 2 — вчетверо, 3 — в 1.5 раза (плата растягивает обратно)
@@ -397,6 +445,7 @@ async function openSource(surface, pick) {
       ...(controller && { controller }),
     });
     try { controller?.setFocusBehavior("no-focus-change"); } catch {}  // для экрана целиком не применимо — не страшно
+    closeScene();  // источник один: захват заменяет сцену (выбор отменили — сцена осталась бы)
     video.srcObject = stream;
     await video.play();
     video.hidden = sel.hidden = false;
@@ -715,35 +764,38 @@ const encoder = new Worker("./encoder.js", { type: "module" });
 let encId = 0;
 const encWait = new Map();
 encoder.onmessage = ({ data }) => { encWait.get(data.id)?.(data); encWait.delete(data.id); };
-function encodeJpeg(q) {
-  const { width: w, height: h } = work;
-  const pixels = wctx.getImageData(0, 0, w, h).data.buffer;
+function encodeRgba(pixels, w, h, q) {
   const id = ++encId;
   return new Promise((res) => {
     encWait.set(id, res);
     encoder.postMessage({ id, w, h, q, pixels }, [pixels]);
   });
 }
+function encodeJpeg(q) {
+  const { width: w, height: h } = work;
+  return encodeRgba(wctx.getImageData(0, 0, w, h).data.buffer, w, h, q);
+}
 
 $("btnRun").onclick = () => (running ? stop() : start());
 function updateButtons() {
-  $("btnRun").disabled = !(link && stream);
+  $("btnRun").disabled = !(link && (stream || scene));
   $("btnArea").hidden = !stream;
   $("btnRun").textContent = running ? "Стоп" : "Старт";
   $("btnRun").className = running ? "" : "primary";
 }
-function stop() { running = false; frameWake?.(); updateButtons(); }
+function stop() { running = false; frameWake?.(); sceneWake?.(); updateButtons(); }
 
 async function start() {
   running = true;
   updateButtons();
+  if (scene) { sceneWake?.(); return; }  // сцену шлёт sceneLoop — он идёт, пока сцена выбрана
   qMax = quality = +$("q").value;
   ctl = $("adapt").checked ? new espd.AdaptiveQuality(+$("fps").value, qMax, 40, qMax) : null;
   let fid = 0, lastSend = -1e9;
   let acc = newAcc(), tRep = performance.now();
   const capT = new Map();  // frameId -> время начала подготовки (для e2e)
 
-  while (running) {
+  while (running && !scene) {  // выбрали сцену — захват больше не шлём, даже если Старт нажат снова
     if (!link.alive) {
       setStatus("нет связи — переподключение", "warn");
       if (!(await reconnect())) { await sleep(1000); continue; }
@@ -814,6 +866,250 @@ function report(dt, acc, capT) {
   const devLoad = ackFps * avg(ok.map((a) => a.ack.decodeUs)) / 1e6;  // загрузка платы декодом + выводом
   if (ctl) quality = ctl.update(ackFps, busy, devLoad, acc.send / dt);
 }
+
+// ---------- сцены ----------
+// Страница рисует сцену (scenes.js) в sceneWork и шлёт на плату только изменившиеся области (scenes.dirtyRects).
+// shown — что сейчас на экране платы: область попадает в него только после ACK OK. Плата выбрасывает кадр, если
+// следом пришёл более свежий, поэтому области идут по одной, а неподтверждённая уйдёт снова при следующем сравнении.
+
+// RAW565 — без потерь, но в 4–10 раз больше JPEG: только мелкие области (по UART 1.5 Мбод 12 КБ ≈ 80 мс)
+const RAW_MAX = 12 * 1024;
+let sceneWork = null, sceneCtx = null, shown = null, shownCaps = null, sceneFid = 0;
+
+const sceneSize = () => (caps ? [caps.width, caps.height] : [480, 320]);
+
+function sceneSleep(ms) {
+  if (sceneKick) { sceneKick = false; return Promise.resolve(); }
+  const id = ++encId;  // таймер в Worker кодировщика: не урезается в фоновой вкладке
+  return new Promise((res) => {
+    const done = () => { encWait.delete(id); sceneWakeRes = null; sceneKick = false; res(); };
+    sceneWakeRes = done;
+    encWait.set(id, done);
+    encoder.postMessage({ id, sleep: Math.max(0, Math.round(ms)) });
+  });
+}
+
+$("btnScene").onclick = () => openScene();
+
+function openScene() {
+  if (!scene) {
+    if (running) stop();
+    stream?.getTracks().forEach((t) => t.stop());  // onended при stop() не приходит — убираем захват сами
+    stream = null;
+    video.srcObject = null;
+    frameReader?.cancel().catch(() => {});
+    latest?.close(); latest = null;
+    closePicker(false);
+    video.hidden = sel.hidden = true;
+    $("srcEmpty").hidden = true;
+    $("scenePrev").hidden = false;
+    $("srcHint").textContent = "Превью сцены 1:1 с экраном платы. Источник, скин и настройки — в блоке «Сцена» выше.";
+    for (const id of ["mode", "scale", "fps", "adapt"]) $(id).disabled = true;  // у сцены свой темп и полный размер
+    scene = new scenes.Scene(store);
+    log(`источник: сцена «${scene.source.name} · ${scene.skin.name}»`);
+    sceneLoop();
+    updateButtons();
+  }
+  $("sceneBox").hidden = false;
+  buildSceneUi();
+}
+
+function closeScene() {
+  if (!scene) return;
+  if (running) stop();
+  scene = null;
+  sceneWake?.();
+  $("sceneBox").hidden = true;
+  $("scenePrev").hidden = true;
+  $("srcHint").textContent = "Тяните мышью по картинке — область; размер кратен экрану платы (×1, ×2 …), Shift — свободная рамка. " +
+    "Внутри рамки — переместить, за угол — изменить размер, колесо — масштаб, двойной щелчок — весь кадр.";
+  for (const id of ["mode", "scale", "fps", "adapt"]) $(id).disabled = false;
+}
+
+async function sceneLoop() {
+  const me = scene;
+  let acc = newSceneAcc(), tRep = performance.now(), warned = false;
+  while (scene === me) {
+    const [W, H] = sceneSize();
+    if (!sceneWork || sceneWork.width !== W || sceneWork.height !== H) {
+      sceneWork = new OffscreenCanvas(W, H);
+      sceneCtx = sceneWork.getContext("2d", { willReadFrequently: true });
+      shown = null;
+      const pv = $("scenePrev");
+      pv.width = W; pv.height = H;
+      if (Math.min(W, H) < 240 && !warned) { warned = true; log(`сцены рассчитаны на экран 480×320, у платы ${W}×${H} — может выглядеть плохо`); }
+    }
+    let due = Date.now() + scene.draw(sceneCtx, W, H);
+    $("scenePrev").getContext("2d").drawImage(sceneWork, 0, 0);
+    if (running && link) {
+      if (!link.alive) {
+        setStatus("нет связи — переподключение", "warn");
+        if (!(await reconnect())) { await sleep(1000); continue; }
+      }
+      if (link.caps && link.caps !== caps) onRotated(link.caps);
+      if (caps !== shownCaps) { shown = null; shownCaps = caps; }  // переподключение или поворот: что на экране — неизвестно
+      if (W !== caps.width || H !== caps.height) continue;  // размер экрана сменился — перерисовать под новый
+      // не всё подтверждено (плата вытеснила кадр, потерялся UDP) — повторить скоро, а не через минуту у минутных скинов
+      if (!(await pushScene(W, H, acc))) due = Math.min(due, Date.now() + 300);
+    }
+    const now = performance.now();
+    if (now - tRep >= 1000) { if (running && link) sceneReport(now - tRep, acc); acc = newSceneAcc(); tRep = now; }
+    if (scene === me) await sceneSleep(due - Date.now());
+  }
+}
+
+/** Отправить изменившиеся области. true — все подтверждены (или слать было нечего). */
+async function pushScene(W, H, acc) {
+  const t0 = performance.now();
+  const px = sceneCtx.getImageData(0, 0, W, H).data;
+  shown ??= new Uint8ClampedArray(px.length);  // нули с альфой 0: не совпадут ни с одним пикселем сцены — уйдёт весь экран
+  const rects = scenes.dirtyRects(px, shown, W, H);
+  if (!rects.length) return true;
+  acc.updates++;
+  let allOk = true;
+  for (const r of rects) {
+    for (const part of await encodeRect(px, W, r)) {
+      if (!running || !link.alive || caps !== shownCaps) return false;
+      const fid = sceneFid;
+      sceneFid = (sceneFid + 1) & 0xffff;
+      const ack = link.waitAck(fid, 2000);
+      try { acc.bytes += await link.sendFrame(fid, part.payload, part.r.w, part.r.h, part.enc, 0, part.r.x, part.r.y); }
+      catch (e) { log(`отправка: ${e.message}`); return false; }
+      if (part.enc === espd.ENC_RAW565) acc.raw++; else acc.jpeg++;
+      if ((await ack) === espd.ACK_OK) scenes.copyRect(shown, px, W, part.r);
+      else { acc.lost++; allOk = false; }
+    }
+  }
+  acc.ms += performance.now() - t0;
+  outCtx.drawImage(sceneWork, 0, 0);
+  return allOk;
+}
+
+/** Область -> части для FRAME: мелкая — RAW565, крупная — JPEG; не влезла в буфер платы — пополам по высоте. */
+async function encodeRect(px, W, r) {
+  if (r.w * r.h * 2 <= Math.min(RAW_MAX, caps.maxPayload)) return [{ r, enc: espd.ENC_RAW565, payload: scenes.rgb565(px, W, r) }];
+  const { jpeg } = await encodeRgba(scenes.cropRgba(px, W, r).buffer, r.w, r.h, +$("q").value);
+  if (jpeg.byteLength <= caps.maxPayload || r.h <= 16) return [{ r, enc: espd.ENC_JPEG, payload: new Uint8Array(jpeg) }];
+  const h1 = Math.max(16, Math.round(r.h / 32) * 16);  // по границе плиток 16 px
+  return [...await encodeRect(px, W, { ...r, h: h1 }), ...await encodeRect(px, W, { x: r.x, y: r.y + h1, w: r.w, h: r.h - h1 })];
+}
+
+const newSceneAcc = () => ({ updates: 0, raw: 0, jpeg: 0, lost: 0, bytes: 0, ms: 0 });
+
+function sceneReport(dt, acc) {
+  link.takeAcks();  // ACK областей разобраны в waitAck — общий список не копим
+  const s = link.stats;
+  $("stats").textContent =
+    `сцена: ${scene.source.name} · ${scene.skin.name}, тема «${scene.theme.name}», ${sceneWork.width}×${sceneWork.height}\n` +
+    `обновлений ${acc.updates} за ${(dt / 1000).toFixed(1)} с, областей ${acc.raw + acc.jpeg} (RAW565 ${acc.raw}, JPEG ${acc.jpeg} q${$("q").value})\n` +
+    `${(acc.bytes / dt * 1000 / 1024).toFixed(1)} КБ/с, не подтверждено ${acc.lost}` +
+    (acc.updates ? `, обновление ~${(acc.ms / acc.updates).toFixed(0)} мс` : "") + "\n" +
+    (s ? `плата: CRC ${s.crcErrors}${link.kind === "wifi" ? `, потеряно UDP ${s.udpLost}` : ""}, heap ${(s.freeHeap / 1024).toFixed(0)} КБ` : "");
+  setStatus(`идёт: сцена · ${linkLabel()}`, "ok");
+}
+
+// --- окно «Сцена»: источник, скин (миниатюры), тема, параметры скина ---
+
+function buildSceneUi() {
+  const srcs = $("sceneSrcs");
+  srcs.replaceChildren();
+  for (const s of scenes.SOURCES) {
+    const b = document.createElement("button");
+    b.textContent = s.later ? `${s.name} · позже` : s.name;
+    b.disabled = !!s.later;
+    if (s.id === scene.sourceId) b.className = "primary";
+    srcs.append(b);
+  }
+  const th = $("sceneTheme");
+  th.replaceChildren(...Object.entries(scenes.THEMES).map(([id, t]) => new Option(t.name, id)));
+  th.value = scene.themeId;
+  buildSkins();
+  buildParams();
+}
+
+function buildSkins() {
+  const [W, H] = sceneSize();
+  const box = $("sceneSkins");
+  box.replaceChildren();
+  const tmp = new OffscreenCanvas(W, H), tctx = tmp.getContext("2d");
+  for (const k of scene.source.skins) {
+    const b = document.createElement("button"), cv = document.createElement("canvas");
+    cv.width = 264; cv.height = Math.round(264 * H / W);
+    scene.draw(tctx, W, H, Date.now(), k, {});
+    const c = cv.getContext("2d");
+    c.imageSmoothingQuality = "high";
+    c.drawImage(tmp, 0, 0, cv.width, cv.height);
+    b.append(cv, k.name);
+    b.title = `Скин «${k.name}»`;
+    if (k.id === scene.skinId) b.className = "on";
+    b.onclick = () => { scene.setSkin(k.id); log(`сцена: ${scene.source.name} · ${k.name}`); buildSkins(); buildParams(); sceneWake?.(); };
+    box.append(b);
+  }
+}
+
+function buildParams() {
+  const box = $("sceneParams"), p = scene.params(), saved = scene.saved();
+  box.replaceChildren();
+  const set = (key, v) => { scene.setParam(key, v); sceneWake?.(); };
+  for (const d of scene.skin.params) {
+    const lab = document.createElement("label");
+    lab.append(d.label);
+    let el;
+    if (d.type === "bool") {
+      el = document.createElement("input"); el.type = "checkbox"; el.checked = p[d.key];
+      el.onchange = () => set(d.key, el.checked);
+    } else if (d.type === "select") {
+      el = document.createElement("select");
+      for (const [v, t] of d.options) el.add(new Option(t, String(v)));
+      el.value = String(p[d.key]);
+      el.onchange = () => set(d.key, d.options.find(([v]) => String(v) === el.value)[0]);
+    } else if (d.type === "range") {
+      el = document.createElement("span");
+      const r = document.createElement("input"), v = document.createElement("b");
+      Object.assign(r, { type: "range", min: d.min, max: d.max, value: p[d.key] });
+      v.textContent = p[d.key];
+      r.oninput = () => { v.textContent = r.value; set(d.key, +r.value); };
+      el.append(r, " ", v);
+    } else if (d.type === "color") {
+      el = document.createElement("span"); el.className = "color";
+      const c = document.createElement("input"), own = !!saved[d.key];
+      c.type = "color"; c.value = p[d.key];
+      const reset = document.createElement("button");
+      reset.textContent = "из темы"; reset.title = "Цвет темы вместо своего"; reset.hidden = !own;
+      c.oninput = () => { set(d.key, c.value); reset.hidden = false; };
+      reset.onclick = () => { set(d.key, ""); reset.hidden = true; c.value = scene.params()[d.key]; };
+      el.append(reset, c);
+    } else if (d.type === "text") {
+      el = document.createElement("input"); el.type = "text"; el.value = p[d.key]; el.spellcheck = false;
+      el.onchange = () => set(d.key, el.value);
+    }
+    lab.append(el);
+    box.append(lab);
+  }
+}
+
+$("sceneTheme").onchange = () => { scene.setTheme($("sceneTheme").value); buildSkins(); buildParams(); sceneWake?.(); };
+$("sceneReset").onclick = () => { scene.resetParams(); buildSkins(); buildParams(); sceneWake?.(); };
+$("sceneClose").onclick = () => { $("sceneBox").hidden = true; };  // сцена остаётся источником; «2. Сцена» — открыть снова
+$("sceneExport").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(scene.exportObj(), null, 2)], { type: "application/json" }));
+  a.download = `espdisp-scene-${scene.sourceId}-${scene.skinId}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$("sceneImport").onclick = () => $("sceneFile").click();
+$("sceneFile").onchange = async () => {
+  const f = $("sceneFile").files[0];
+  $("sceneFile").value = "";
+  if (!f) return;
+  try {
+    scene.importObj(JSON.parse(await f.text()));
+    log(`сцена из файла: ${scene.source.name} · ${scene.skin.name}, тема «${scene.theme.name}»`);
+    buildSceneUi();
+    sceneWake?.();
+  } catch (e) { log(`импорт сцены: ${e.message}`); }
+};
 
 // ---------- Wi-Fi платы ----------
 

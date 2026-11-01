@@ -1,0 +1,669 @@
+// Сцены: страница сама рисует картинку (часы и др.) и шлёт на плату только изменившиеся области.
+// Источник даёт состояние, скин его рисует. Тема — общие цвета всех скинов, параметры скина — по схеме params:
+// по ней страница строит форму настроек. Устройство и план — docs/scenes.md.
+// Модуль без DOM: рисует в переданный 2D-контекст, сравнение и RGB565 — над массивами (тесты — web/tests/scenes.test.mjs).
+
+const SANS = 'system-ui, "Segoe UI", -apple-system, sans-serif';
+const MONO = 'ui-monospace, Consolas, "Cascadia Mono", "Courier New", monospace';
+
+// Тёмный фон — основа: у TN-панели ILI9486 узкие углы обзора, на светлых заливках видна засветка («Бумага» — для любителей).
+// dim — погашенные элементы и дорожки, card — подложки (карточки flip, колбы nixie).
+export const THEMES = {
+  night: { name: "Ночь", bg: "#000000", fg: "#ffffff", muted: "#8b929c", dim: "#1e2228", card: "#16191e", accent: "#ffb000", accent2: "#4cc2ff", font: SANS },
+  amber: { name: "Янтарь", bg: "#000000", fg: "#ffb000", muted: "#a86f00", dim: "#2b1c00", card: "#1a1200", accent: "#ffd27a", accent2: "#ff6a00", font: SANS },
+  term: { name: "Терминал", bg: "#000000", fg: "#3dff6e", muted: "#1f9e40", dim: "#06260f", card: "#04170a", accent: "#b8ffcc", accent2: "#33ccff", font: MONO },
+  contrast: { name: "Контраст", bg: "#000000", fg: "#ffffff", muted: "#ffff00", dim: "#333333", card: "#202020", accent: "#ffff00", accent2: "#00ffff", font: SANS },
+  paper: { name: "Бумага", bg: "#f2efe6", fg: "#111111", muted: "#6b6760", dim: "#d9d4c7", card: "#e4dfd2", accent: "#c0392b", accent2: "#1f5fa8", font: SANS },
+};
+
+// ---------- рисование ----------
+
+const P2 = (n) => String(n).padStart(2, "0");
+const hour = (H, h24) => (h24 ? H : (H + 11) % 12 + 1);
+const font = (c, px, th, weight = 500, fam = th.font) => { c.font = `${weight} ${Math.max(6, Math.round(px))}px ${fam}`; };
+const dateRu = (d) => d.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" });
+
+function rgb(hex) { const n = parseInt(hex.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
+const rgba = (hex, a) => `rgba(${rgb(hex).join(",")},${a})`;
+/** Цвет между a и b (t = 0 — a, 1 — b): плоские оттенки вместо прозрачности и градиентов (в RGB565 они дают полосы). */
+function mix(a, b, t) {
+  const x = rgb(a), y = rgb(b);
+  return `#${x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** Ширина знакоместа цифры текущим шрифтом: цифры одной ширины — время не «прыгает». */
+function cell(c) { let w = 0; for (const ch of "0123456789") w = Math.max(w, c.measureText(ch).width); return w; }
+const narrow = (ch) => ch === ":" || ch === "." || ch === " ";
+const narrowW = (c) => c.measureText(":").width * 1.4;
+
+function digitsWidth(c, text) {
+  const cw = cell(c), nw = narrowW(c);
+  let w = 0;
+  for (const ch of text) w += narrow(ch) ? nw : cw;
+  return w;
+}
+
+/** Цифры от левого края x0 по базовой линии y, color(i, ch) — цвет знака. Возвращает ширину. */
+function drawDigits(c, text, x0, y, color) {
+  const cw = cell(c), nw = narrowW(c);
+  let x = x0;
+  c.textAlign = "center";
+  [...text].forEach((ch, i) => {
+    const w = narrow(ch) ? nw : cw;
+    c.fillStyle = color(i, ch);
+    c.fillText(ch, Math.round(x + w / 2), y);
+    x += w;
+  });
+  return x - x0;
+}
+
+/** Базовая линия, при которой цифры текущего шрифта стоят по центру cy. */
+function baseFor(c, cy) {
+  const m = c.measureText("0");
+  return Math.round(cy + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+}
+
+/** Кегль, при котором text (цифры — digits) не шире maxW и не больше maxPx. */
+function fitPx(c, text, maxW, maxPx, th, weight = 500, digits = false) {
+  font(c, 100, th, weight);
+  const w = digits ? digitsWidth(c, text) : c.measureText(text).width;
+  return Math.max(6, Math.min(maxPx, Math.floor(100 * maxW / Math.max(1, w))));
+}
+
+/** Слова по строкам шириной не больше maxW (текущим шрифтом). */
+function wrap(c, text, maxW) {
+  const lines = [];
+  let line = "";
+  for (const word of text.split(" ")) {
+    const t = line ? `${line} ${word}` : word;
+    if (line && c.measureText(t).width > maxW) { lines.push(line); line = word; } else line = t;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.roundRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h), r);
+}
+
+// ---------- часы словами ----------
+
+const H_NOM = ["двенадцать", "час", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять", "десять", "одиннадцать"];
+const H_GEN = ["двенадцатого", "первого", "второго", "третьего", "четвёртого", "пятого", "шестого", "седьмого", "восьмого",
+  "девятого", "десятого", "одиннадцатого"];
+const MIN_NOM = { 5: "пять минут", 10: "десять минут", 20: "двадцать минут", 25: "двадцать пять минут" };
+const MIN_GEN = { 5: "пяти", 10: "десяти", 20: "двадцати", 25: "двадцати пяти" };
+const partOfDay = (h) => (h < 4 ? "ночи" : h < 12 ? "утра" : h < 17 ? "дня" : "вечера");
+
+/** «без четверти шесть вечера»: время H:M словами с точностью step минут (5 или 15); part — добавить «утра/дня…». */
+export function phrase(H, M, step = 5, part = false) {
+  let m = Math.round(M / step) * step, h = H;
+  if (m === 60) { m = 0; h = (h + 1) % 24; }
+  const next = (h + 1) % 24;
+  const special = (hh) => (hh === 0 ? "полночь" : hh === 12 ? "полдень" : null);
+  const tail = (hh) => (part && !special(hh) ? ` ${partOfDay(hh)}` : "");
+  if (m === 0) return special(h) ?? `ровно ${H_NOM[h % 12]}${tail(h)}`;
+  if (m === 15) return `четверть ${H_GEN[next % 12]}${tail(next)}`;
+  if (m === 30) return `половина ${H_GEN[next % 12]}${tail(next)}`;
+  if (m < 30) return `${MIN_NOM[m]} ${H_GEN[next % 12]}${tail(next)}`;
+  const word = m === 45 ? "четверти" : MIN_GEN[60 - m];
+  return `без ${word} ${special(next) ?? H_NOM[next % 12]}${tail(next)}`;
+}
+
+// ---------- семисегментные цифры ----------
+
+const SEG = ["abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg"];
+
+/** Цифра d в прямоугольнике (x, y, w, h), толщина сегмента t; off — цвет погашенных (null — не рисовать). */
+function segDigit(c, d, x, y, w, h, t, on, off) {
+  const g = t * 0.12, x0 = x + t / 2, x1 = x + w - t / 2, y0 = y + t / 2, ym = y + h / 2, y1 = y + h - t / 2, k = t / 2;
+  const hor = (xa, yy, xb) => [[xa, yy], [xa + k, yy - k], [xb - k, yy - k], [xb, yy], [xb - k, yy + k], [xa + k, yy + k]];
+  const ver = (xx, ya, yb) => [[xx, ya], [xx + k, ya + k], [xx + k, yb - k], [xx, yb], [xx - k, yb - k], [xx - k, ya + k]];
+  const segs = {
+    a: hor(x0 + g, y0, x1 - g), g: hor(x0 + g, ym, x1 - g), d: hor(x0 + g, y1, x1 - g),
+    f: ver(x0, y0 + g, ym - g), b: ver(x1, y0 + g, ym - g), e: ver(x0, ym + g, y1 - g), c: ver(x1, ym + g, y1 - g),
+  };
+  for (const [name, pts] of Object.entries(segs)) {
+    const lit = SEG[d].includes(name);
+    if (!lit && !off) continue;
+    c.fillStyle = lit ? on : off;
+    c.beginPath();
+    pts.forEach(([px, py], i) => (i ? c.lineTo(px, py) : c.moveTo(px, py)));
+    c.closePath();
+    c.fill();
+  }
+}
+
+// ---------- скины часов ----------
+// draw(c, t, p, th, W, H, mem): t — состояние источника, p — параметры (цвета уже из темы, если свои не заданы),
+// mem — память скина между кадрами (анимация flip). Вернуть число — перерисовать через столько мс (анимация).
+// period(p) — как часто меняется картинка без анимации: 1000 — с секундами, 60000 — без.
+
+const H24 = { key: "h24", type: "bool", label: "24 часа", def: true };
+
+const CLOCK_SKINS = [
+  {
+    id: "big", name: "Крупные цифры",
+    params: [
+      H24,
+      { key: "seconds", type: "select", label: "Секунды", options: [["bar", "полоса"], ["digits", "цифры"], ["no", "нет"]], def: "bar" },
+      { key: "date", type: "bool", label: "Дата", def: true },
+      { key: "blink", type: "bool", label: "Мигать двоеточием", def: true },
+      { key: "size", type: "range", label: "Размер цифр, %", min: 60, max: 100, def: 100 },
+      { key: "color", type: "color", label: "Цвет цифр", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет даты и секунд", theme: "accent" },
+    ],
+    period: (p) => (p.seconds !== "no" || p.blink ? 1000 : 60000),
+    draw(c, t, p, th, W, H) {
+      const hm = `${P2(hour(t.H, p.h24))}:${P2(t.M)}`, secs = p.seconds === "digits";
+      const cy = p.date ? H * 0.42 : H * 0.48;
+      let px = fitPx(c, hm, W * 0.92 * (secs ? 0.8 : 1), H * 0.5, th, 600, true) * p.size / 100;
+      font(c, px, th, 600);
+      const wMain = digitsWidth(c, hm);
+      let wSec = 0;
+      if (secs) { font(c, px * 0.38, th, 600); wSec = digitsWidth(c, "00") + px * 0.08; font(c, px, th, 600); }
+      const x0 = Math.round((W - wMain - wSec) / 2), y = baseFor(c, cy);
+      const colon = p.blink && t.S % 2 ? th.dim : p.color;
+      drawDigits(c, hm, x0, y, (i, ch) => (ch === ":" ? colon : p.color));
+      if (secs) {
+        font(c, px * 0.38, th, 600);
+        drawDigits(c, P2(t.S), x0 + wMain + px * 0.08, y, () => p.accent);
+      }
+      if (p.date) {
+        const s = dateRu(t.d);
+        font(c, fitPx(c, s, W * 0.9, H * 0.085, th), th);
+        c.fillStyle = p.accent;
+        c.textAlign = "center";
+        c.fillText(s, Math.round(W / 2), Math.round(H * 0.8));
+      }
+      if (p.seconds === "bar") {
+        const bw = Math.round(W * 0.84), bh = Math.max(3, Math.round(H * 0.015)), bx = Math.round((W - bw) / 2), by = H - bh - Math.round(H * 0.05);
+        c.fillStyle = th.dim; c.fillRect(bx, by, bw, bh);
+        c.fillStyle = p.accent; c.fillRect(bx, by, Math.round(bw * t.S / 59), bh);
+      }
+    },
+  },
+  {
+    id: "seg", name: "7-сегмент",
+    params: [
+      H24,
+      { key: "seconds", type: "bool", label: "Секунды", def: false },
+      { key: "off", type: "bool", label: "Погашенные сегменты", def: true },
+      { key: "slant", type: "bool", label: "Наклон", def: true },
+      { key: "color", type: "color", label: "Цвет сегментов", theme: "accent" },
+    ],
+    period: (p) => (p.seconds ? 1000 : 60000),
+    draw(c, t, p, th, W, H) {
+      // ширина в долях высоты цифры: 4 цифры по 0.5, промежутки 0.12, двоеточие 0.26; секунды — вдвое меньше
+      const unit = 4 * 0.5 + 2 * 0.12 + 0.26 + (p.seconds ? 0.1 + 2 * 0.25 + 0.06 : 0);
+      const dh = Math.min(H * 0.62, (W * 0.9) / unit), dw = dh * 0.5, gap = dh * 0.12, t2 = dh * 0.13;
+      const off = p.off ? mix(th.bg, p.color, 0.1) : null;
+      let x = (W - unit * dh) / 2;
+      const y = (H - dh) / 2;
+      c.save();
+      if (p.slant) c.transform(1, 0, -0.07, 1, 0.07 * H / 2, 0);
+      const hh = P2(hour(t.H, p.h24)), mm = P2(t.M);
+      for (const [i, ch] of [...hh + mm].entries()) {
+        if (i === 2) {
+          const cx = x + dh * 0.13 - t2 / 2;
+          c.fillStyle = p.color;
+          c.fillRect(Math.round(cx), Math.round(y + dh * 0.3 - t2 / 2), Math.round(t2), Math.round(t2));
+          c.fillRect(Math.round(cx), Math.round(y + dh * 0.7 - t2 / 2), Math.round(t2), Math.round(t2));
+          x += dh * 0.26;
+        }
+        segDigit(c, +ch, x, y, dw, dh, t2, p.color, off);
+        x += dw + (i === 1 ? 0 : gap);
+      }
+      if (p.seconds) {
+        x += dh * 0.1 - gap;
+        const sh = dh * 0.5;
+        for (const ch of P2(t.S)) { segDigit(c, +ch, x, y + dh - sh, sh * 0.5, sh, t2 * 0.6, p.color, off); x += sh * 0.5 + dh * 0.06; }
+      }
+      c.restore();
+    },
+  },
+  {
+    id: "analog", name: "Аналог",
+    params: [
+      { key: "seconds", type: "bool", label: "Секундная стрелка", def: true },
+      { key: "numbers", type: "select", label: "Цифры", options: [["4", "12, 3, 6, 9"], ["12", "все"], ["no", "нет"]], def: "4" },
+      { key: "minutes", type: "bool", label: "Минутные метки", def: true },
+      { key: "date", type: "bool", label: "Число", def: true },
+      { key: "color", type: "color", label: "Цвет стрелок", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет секундной", theme: "accent" },
+    ],
+    period: (p) => (p.seconds ? 1000 : 60000),
+    draw(c, t, p, th, W, H) {
+      const cx = W / 2, cy = H / 2, r = Math.min(W, H) * 0.46;
+      const at = (a, rr) => [cx + Math.sin(a) * rr, cy - Math.cos(a) * rr];
+      c.lineCap = "round";
+      for (let i = 0; i < 60; i++) {
+        const big = i % 5 === 0;
+        if (!big && !p.minutes) continue;
+        const a = (i * Math.PI) / 30, l = big ? r * 0.12 : r * 0.04;
+        c.strokeStyle = big ? p.color : th.muted;
+        c.lineWidth = big ? Math.max(2, r * 0.035) : Math.max(1, r * 0.012);
+        c.beginPath(); c.moveTo(...at(a, r - l)); c.lineTo(...at(a, r)); c.stroke();
+      }
+      if (p.numbers !== "no") {
+        font(c, r * 0.17, th, 500);
+        c.fillStyle = th.muted; c.textAlign = "center";
+        for (let n = 1; n <= 12; n++) {
+          if (p.numbers === "4" && n % 3) continue;
+          const [x, y] = at((n * Math.PI) / 6, r * 0.72);
+          c.fillText(String(n), Math.round(x), baseFor(c, y));
+        }
+      }
+      if (p.date) {
+        font(c, r * 0.12, th, 500);
+        const s = String(t.d.getDate());
+        c.fillStyle = th.accent2; c.textAlign = "center";
+        c.fillText(s, Math.round(cx + r * 0.42), baseFor(c, cy));
+      }
+      const hand = (a, len, w, color, tail = 0) => {
+        c.strokeStyle = color; c.lineWidth = w;
+        c.beginPath(); c.moveTo(...at(a + Math.PI, tail)); c.lineTo(...at(a, len)); c.stroke();
+      };
+      hand(((t.H % 12) + t.M / 60) * (Math.PI / 6), r * 0.5, Math.max(4, r * 0.075), p.color);
+      hand((t.M + (p.seconds ? t.S / 60 : 0)) * (Math.PI / 30), r * 0.8, Math.max(3, r * 0.05), p.color);
+      if (p.seconds) hand(t.S * (Math.PI / 30), r * 0.88, Math.max(1.5, r * 0.018), p.accent, r * 0.15);
+      c.fillStyle = p.seconds ? p.accent : p.color;
+      c.beginPath(); c.arc(cx, cy, Math.max(3, r * 0.045), 0, Math.PI * 2); c.fill();
+    },
+  },
+  {
+    id: "words", name: "Словами",
+    params: [
+      { key: "step", type: "select", label: "Точность", options: [[5, "5 минут"], [15, "15 минут"]], def: 5 },
+      { key: "part", type: "bool", label: "Утра / дня / вечера", def: true },
+      { key: "digits", type: "bool", label: "Цифры внизу", def: true },
+      { key: "color", type: "color", label: "Цвет текста", theme: "fg" },
+    ],
+    period: () => 60000,
+    draw(c, t, p, th, W, H) {
+      const text = phrase(t.H, t.M, p.step, p.part);
+      const boxW = W * 0.88, boxH = H * (p.digits ? 0.58 : 0.7), cy = H * (p.digits ? 0.44 : 0.5);
+      let px = Math.min(H * 0.22, W * 0.2), lines;
+      for (; ; px -= 2) {  // крупнейший кегль, при котором фраза помещается в рамку
+        font(c, px, th, 600);
+        lines = wrap(c, text, boxW);
+        if ((lines.length * px * 1.15 <= boxH && lines.every((l) => c.measureText(l).width <= boxW)) || px <= 12) break;
+      }
+      c.fillStyle = p.color; c.textAlign = "center";
+      const lh = px * 1.15, y0 = cy - (lines.length - 1) * lh / 2;
+      lines.forEach((l, i) => c.fillText(l, Math.round(W / 2), baseFor(c, y0 + i * lh)));
+      if (p.digits) {
+        font(c, H * 0.08, th, 500);
+        c.fillStyle = th.muted;
+        const s = `${P2(t.H)}:${P2(t.M)}`;
+        drawDigits(c, s, Math.round((W - digitsWidth(c, s)) / 2), baseFor(c, H * 0.86), () => th.muted);
+      }
+    },
+  },
+  {
+    id: "rings", name: "Кольца",
+    params: [
+      H24,
+      { key: "seconds", type: "bool", label: "Кольцо секунд", def: true },
+      { key: "width", type: "range", label: "Толщина колец", min: 6, max: 24, def: 14 },
+      { key: "time", type: "bool", label: "Время в центре", def: true },
+    ],
+    period: (p) => (p.seconds ? 1000 : 60000),
+    draw(c, t, p, th, W, H) {
+      const cx = W / 2, cy = H / 2, R = Math.min(W, H) * 0.45 - p.width / 2, step = p.width * 1.6;
+      const rings = [[((t.H % 12) + t.M / 60) / 12, th.accent], [t.M / 60, th.accent2]];
+      if (p.seconds) rings.push([t.S / 60, th.fg]);
+      c.lineWidth = p.width; c.lineCap = "round";
+      rings.forEach(([f, color], i) => {
+        const rr = R - i * step;
+        c.strokeStyle = th.dim;
+        c.beginPath(); c.arc(cx, cy, rr, 0, Math.PI * 2); c.stroke();
+        if (f <= 0) return;
+        c.strokeStyle = color;
+        c.beginPath(); c.arc(cx, cy, rr, -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2); c.stroke();
+      });
+      if (p.time) {
+        const inner = R - rings.length * step;
+        const s = `${P2(hour(t.H, p.h24))}:${P2(t.M)}`;
+        font(c, fitPx(c, s, inner * 1.5, inner * 0.7, th, 600, true), th, 600);
+        drawDigits(c, s, Math.round(cx - digitsWidth(c, s) / 2), baseFor(c, cy), () => th.fg);
+      }
+    },
+  },
+  {
+    id: "flip", name: "Flip",
+    params: [
+      H24,
+      { key: "date", type: "bool", label: "Дата", def: true },
+      { key: "anim", type: "bool", label: "Переворот (3 кадра)", def: true },
+      { key: "card", type: "color", label: "Цвет карточек", theme: "card" },
+      { key: "color", type: "color", label: "Цвет цифр", theme: "fg" },
+    ],
+    period: () => 60000,
+    draw(c, t, p, th, W, H, mem) {
+      const vals = [P2(hour(t.H, p.h24)), P2(t.M)];
+      const gap = W * 0.04, cw = Math.min(W * 0.42, (H * 0.68) / 1.05), ch = Math.min(H * (p.date ? 0.62 : 0.72), cw * 1.05);
+      const x0 = (W - 2 * cw - gap) / 2, y0 = (H - ch) / 2 - (p.date ? H * 0.06 : 0);
+      const DUR = 360;
+      let again = 0;
+      mem.cards ??= [];
+      vals.forEach((v, i) => {
+        const m = (mem.cards[i] ??= { v, old: v, t0: 0 });
+        if (m.v !== v) { m.old = m.v; m.v = v; m.t0 = t.now; }
+        const k = p.anim ? Math.min(1, (t.now - m.t0) / DUR) : 1;
+        if (k < 1) again = 120;  // ~3 кадра на переворот: плавная анимация на плате всё равно не выйдет
+        flipCard(c, x0 + i * (cw + gap), y0, cw, ch, m.v, m.old, k, th, p);
+      });
+      if (p.date) {
+        const s = dateRu(t.d);
+        font(c, fitPx(c, s, W * 0.9, H * 0.08, th), th);
+        c.fillStyle = th.muted; c.textAlign = "center";
+        c.fillText(s, Math.round(W / 2), Math.round(y0 + ch + H * 0.11));
+      }
+      return again;
+    },
+  },
+  {
+    id: "nixie", name: "Nixie",
+    params: [
+      H24,
+      { key: "seconds", type: "bool", label: "Секунды", def: true },
+      { key: "stack", type: "bool", label: "Видны погашенные цифры", def: true },
+      { key: "color", type: "color", label: "Цвет свечения", theme: "accent" },
+    ],
+    period: (p) => (p.seconds ? 1000 : 60000),
+    draw(c, t, p, th, W, H) {
+      const ds = P2(hour(t.H, p.h24)) + P2(t.M) + (p.seconds ? P2(t.S) : "");
+      const n = ds.length, pairs = n / 2, dot = W * 0.035;
+      const tw = Math.min((W * 0.94 - (pairs - 1) * dot) / n * 0.92, H * 0.42), tg = tw * 0.08, th2 = Math.min(H * 0.72, tw * 2.1);
+      const total = n * tw + (n - pairs) * tg + (pairs - 1) * dot;
+      let x = (W - total) / 2;
+      const y = (H - th2) / 2, glass = mix(th.bg, p.color, 0.05), edge = mix(th.bg, p.color, 0.22);
+      const px = th2 * 0.62, base = y + th2 * 0.5;
+      [...ds].forEach((d, i) => {
+        roundRect(c, x, y, tw, th2, tw * 0.4);
+        c.fillStyle = glass; c.fill();
+        c.strokeStyle = edge; c.lineWidth = 1.5; c.stroke();
+        c.strokeStyle = mix(th.bg, p.color, 0.08); c.lineWidth = 1;  // сетка-анод
+        for (let gx = x + 5; gx < x + tw - 3; gx += 6) { c.beginPath(); c.moveTo(Math.round(gx) + 0.5, y + th2 * 0.12); c.lineTo(Math.round(gx) + 0.5, y + th2 * 0.88); c.stroke(); }
+        font(c, px, th, 300, SANS);
+        c.textAlign = "center";
+        const bx = Math.round(x + tw / 2), by = baseFor(c, base);
+        if (p.stack) {
+          c.strokeStyle = mix(th.bg, p.color, 0.13); c.lineWidth = 1;
+          for (const o of "0123456789") if (o !== d) c.strokeText(o, bx, by);
+        }
+        c.lineJoin = "round";
+        c.strokeStyle = mix(th.bg, p.color, 0.3); c.lineWidth = Math.max(3, px * 0.12); c.strokeText(d, bx, by);
+        c.strokeStyle = mix(th.bg, p.color, 0.6); c.lineWidth = Math.max(2, px * 0.06); c.strokeText(d, bx, by);
+        c.fillStyle = mix(p.color, "#ffffff", 0.35); c.fillText(d, bx, by);
+        x += tw;
+        if (i % 2 === 1 && i < n - 1) {
+          c.fillStyle = p.color;
+          for (const fy of [0.38, 0.62]) { c.beginPath(); c.arc(x + dot / 2, y + th2 * fy, Math.max(2, dot * 0.16), 0, Math.PI * 2); c.fill(); }
+          x += dot;
+        } else x += tg;
+      });
+    },
+  },
+  {
+    id: "world", name: "Мировое время",
+    params: [
+      H24,
+      { key: "zones", type: "text", label: "Города (Имя=Зона; …)", def: "Лондон=Europe/London; Нью-Йорк=America/New_York; Токио=Asia/Tokyo" },
+      { key: "color", type: "color", label: "Цвет местного времени", theme: "fg" },
+    ],
+    period: () => 60000,
+    draw(c, t, p, th, W, H) {
+      const local = `${P2(hour(t.H, p.h24))}:${P2(t.M)}`;
+      font(c, fitPx(c, local, W * 0.6, H * 0.34, th, 600, true), th, 600);
+      drawDigits(c, local, Math.round((W - digitsWidth(c, local)) / 2), baseFor(c, H * 0.24), () => p.color);
+      const ds = dateRu(t.d);
+      font(c, fitPx(c, ds, W * 0.9, H * 0.065, th), th);
+      c.fillStyle = th.muted; c.textAlign = "center";
+      c.fillText(ds, Math.round(W / 2), Math.round(H * 0.45));
+      const zones = parseZones(p.zones).slice(0, 3);
+      if (!zones.length) return;
+      const colW = W / zones.length, dayOf = (d, tz) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+      const today = dayOf(t.d, undefined);
+      zones.forEach(({ name, tz }, i) => {
+        const cx = colW * i + colW / 2;
+        let s = "--:--", day = "";
+        try {
+          const parts = new Intl.DateTimeFormat("ru-RU", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: p.h24 ? "h23" : "h12" }).formatToParts(t.d);
+          s = `${parts.find((x) => x.type === "hour").value.padStart(2, "0")}:${parts.find((x) => x.type === "minute").value}`;
+          const other = dayOf(t.d, tz);
+          day = other > today ? "+1 день" : other < today ? "−1 день" : "";
+        } catch { day = "нет зоны"; }
+        c.fillStyle = th.dim;
+        c.fillRect(Math.round(colW * i + colW * 0.08), Math.round(H * 0.53), Math.round(colW * 0.84), 2);
+        font(c, fitPx(c, name, colW * 0.86, H * 0.07, th), th);
+        c.fillStyle = th.muted; c.textAlign = "center";
+        c.fillText(name, Math.round(cx), Math.round(H * 0.63));
+        font(c, fitPx(c, s, colW * 0.8, H * 0.16, th, 600, true), th, 600);
+        drawDigits(c, s, Math.round(cx - digitsWidth(c, s) / 2), Math.round(H * 0.82), () => th.fg);
+        if (day) {
+          font(c, H * 0.055, th);
+          c.fillStyle = th.accent; c.textAlign = "center";
+          c.fillText(day, Math.round(cx), Math.round(H * 0.93));
+        }
+      });
+    },
+  },
+];
+
+/** «Лондон=Europe/London; Токио=Asia/Tokyo» -> [{name, tz}]. */
+export function parseZones(s) {
+  return String(s || "").split(/[;\n]/).map((x) => x.trim()).filter(Boolean).map((x) => {
+    const [name, tz] = x.includes("=") ? x.split("=").map((y) => y.trim()) : [x.split("/").pop().replace(/_/g, " "), x];
+    return { name, tz };
+  });
+}
+
+/** Карточка flip: k — фаза переворота 0..1 (1 — покой). До середины падает верхняя половина старой цифры,
+ *  после — опускается нижняя половина новой. */
+function flipCard(c, x, y, w, h, cur, old, k, th, p) {
+  const mid = Math.round(y + h / 2), r = Math.max(4, w * 0.06);
+  font(c, h * 0.78, th, 600);
+  const base = baseFor(c, y + h / 2);
+  const half = (text, top, sy = 1) => {
+    c.save();
+    c.beginPath();
+    top ? c.rect(x, y, w, mid - y) : c.rect(x, mid, w, y + h - mid);
+    c.clip();
+    c.translate(0, mid); c.scale(1, sy); c.translate(0, -mid);
+    roundRect(c, x, y, w, h, r);
+    c.fillStyle = p.card; c.fill();
+    c.fillStyle = p.color; c.textAlign = "center";
+    const dw = digitsWidth(c, text);
+    drawDigits(c, text, Math.round(x + (w - dw) / 2), base, () => p.color);
+    c.restore();
+  };
+  half(cur, true);
+  half(k < 1 ? old : cur, false);
+  if (k < 0.5) half(old, true, Math.max(0.05, 1 - 2 * k));
+  else if (k < 1) half(cur, false, Math.max(0.05, 2 * k - 1));
+  c.fillStyle = th.bg;
+  c.fillRect(Math.round(x), mid - 1, Math.round(w), Math.max(2, Math.round(h * 0.012)));
+}
+
+// ---------- источники ----------
+// later — источник появится позже (кнопка в окне «Сцена» неактивна). state(now) — состояние для скинов.
+
+export const SOURCES = [
+  {
+    id: "clock", name: "Часы", skins: CLOCK_SKINS,
+    state: (now) => { const d = new Date(now); return { now, d, H: d.getHours(), M: d.getMinutes(), S: d.getSeconds() }; },
+  },
+  { id: "notify", name: "Уведомления", later: true },
+  { id: "sensors", name: "Сенсоры ПК", later: true },
+  { id: "media", name: "Сейчас играет", later: true },
+  { id: "weather", name: "Погода", later: true },
+];
+
+const COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+/** Значение параметра из файла/хранилища, если оно допустимо по схеме d; иначе undefined. */
+function validParam(d, v) {
+  if (d.type === "bool") return typeof v === "boolean" ? v : undefined;
+  if (d.type === "range") return Number.isFinite(v) ? Math.min(d.max, Math.max(d.min, Math.round(v))) : undefined;
+  if (d.type === "select") return d.options.some(([o]) => o === v) ? v : undefined;
+  if (d.type === "color") return v === "" || (typeof v === "string" && COLOR_RE.test(v)) ? v : undefined;
+  if (d.type === "text") return typeof v === "string" ? v.slice(0, 500) : undefined;
+  return undefined;
+}
+
+/** Выбранная сцена: источник, скин, тема и параметры. Всё запоминается в store ({get, set} поверх localStorage). */
+export class Scene {
+  constructor(store) {
+    this.store = store;
+    let s = {};
+    try { s = JSON.parse(store.get("espd.scene") || "{}"); } catch {}
+    this.sourceId = SOURCES.some((x) => x.id === s.source && !x.later) ? s.source : "clock";
+    this.skinId = this.source.skins.some((k) => k.id === s.skin) ? s.skin : this.source.skins[0].id;
+    this.themeId = THEMES[s.theme] ? s.theme : "night";
+    this.mem = {};
+  }
+
+  get source() { return SOURCES.find((x) => x.id === this.sourceId); }
+  get skin() { return this.source.skins.find((k) => k.id === this.skinId); }
+  get theme() { return THEMES[this.themeId]; }
+
+  _save() { this.store.set("espd.scene", JSON.stringify({ source: this.sourceId, skin: this.skinId, theme: this.themeId })); }
+  _key(skin) { return `espd.scene.${this.sourceId}.${skin.id}`; }
+
+  /** Сохранённые пользователем значения (только допустимые); цвет "" — из темы. */
+  saved(skin = this.skin) {
+    let raw = {};
+    try { raw = JSON.parse(this.store.get(this._key(skin)) || "{}"); } catch {}
+    const out = {};
+    for (const d of skin.params) { const v = validParam(d, raw[d.key]); if (v !== undefined) out[d.key] = v; }
+    return out;
+  }
+
+  /** Параметры для отрисовки: умолчания + сохранённое, пустые цвета — из темы. */
+  params(skin = this.skin) {
+    const s = this.saved(skin), th = this.theme, p = {};
+    for (const d of skin.params) {
+      const v = d.key in s ? s[d.key] : d.def;
+      p[d.key] = d.type === "color" ? v || th[d.theme] : v;
+    }
+    return p;
+  }
+
+  setSkin(id) { if (this.source.skins.some((k) => k.id === id)) { this.skinId = id; this.mem = {}; this._save(); } }
+  setTheme(id) { if (THEMES[id]) { this.themeId = id; this._save(); } }
+
+  setParam(key, value) {
+    const d = this.skin.params.find((x) => x.key === key), v = d && validParam(d, value);
+    if (v === undefined) return;
+    this.store.set(this._key(this.skin), JSON.stringify({ ...this.saved(), [key]: v }));
+  }
+
+  resetParams() { this.store.set(this._key(this.skin), "{}"); }
+
+  /** Настройки сцены файлом: перенести на другой компьютер или сохранить удачный вариант. */
+  exportObj() {
+    return { espdisp: "scene", version: 1, source: this.sourceId, skin: this.skinId, theme: this.themeId, params: this.saved() };
+  }
+
+  importObj(o) {
+    if (o?.espdisp !== "scene") throw new Error("это не файл сцены espdisp");
+    const src = SOURCES.find((x) => x.id === o.source && !x.later);
+    if (!src) throw new Error(`источник «${o.source}» не поддерживается`);
+    const skin = src.skins.find((k) => k.id === o.skin);
+    if (!skin) throw new Error(`скин «${o.skin}» не найден`);
+    this.sourceId = src.id; this.skinId = skin.id; this.mem = {};
+    if (THEMES[o.theme]) this.themeId = o.theme;
+    this._save();
+    const p = {};
+    for (const d of skin.params) { const v = validParam(d, o.params?.[d.key]); if (v !== undefined) p[d.key] = v; }
+    this.store.set(this._key(skin), JSON.stringify(p));
+  }
+
+  /** Нарисовать сцену W×H на момент now (мс). Возвращает, через сколько мс картинка изменится. */
+  draw(c, W, H, now = Date.now(), skin = this.skin, mem = this.mem) {
+    const th = this.theme, p = this.params(skin);
+    c.save();
+    c.fillStyle = th.bg;
+    c.fillRect(0, 0, W, H);
+    c.textBaseline = "alphabetic";
+    const again = skin.draw(c, this.source.state(now), p, th, W, H, mem);
+    c.restore();
+    const per = skin.period?.(p) ?? 1000;
+    const next = per - (now % per) + 15;  // чуть позже границы секунды или минуты
+    return again ? Math.min(again, next) : next;
+  }
+}
+
+// ---------- что слать на плату ----------
+
+/** Изменившиеся области кадра: плитки tile×tile, где cur и prev (RGBA, ширина W) различаются, слитые
+ *  не больше чем в maxRects прямоугольников {x, y, w, h}. prev = null — весь экран. Слияние жадное: пары
+ *  с наименьшим приростом площади, пока прямоугольников слишком много или прирост мал (≤ merge от площади пары). */
+export function dirtyRects(cur, prev, W, H, { tile = 16, maxRects = 6, merge = 0.25 } = {}) {
+  if (!prev) return [{ x: 0, y: 0, w: W, h: H }];
+  const a = new Uint32Array(cur.buffer, cur.byteOffset, W * H), b = new Uint32Array(prev.buffer, prev.byteOffset, W * H);
+  const cols = Math.ceil(W / tile), rows = Math.ceil(H / tile);
+  const differs = (tx, ty) => {
+    const x0 = tx * tile, x1 = Math.min(W, x0 + tile), y1 = Math.min(H, (ty + 1) * tile);
+    for (let y = ty * tile; y < y1; y++) for (let i = y * W + x0, e = y * W + x1; i < e; i++) if (a[i] !== b[i]) return true;
+    return false;
+  };
+  // полосы изменившихся плиток по строкам, одинаковые соседние по вертикали — в одну
+  let rs = [];
+  for (let ty = 0; ty < rows; ty++) {
+    let run = -1;
+    for (let tx = 0; tx <= cols; tx++) {
+      const d = tx < cols && differs(tx, ty);
+      if (d && run < 0) run = tx;
+      if (!d && run >= 0) {
+        const up = rs.find((r) => r.x0 === run && r.x1 === tx && r.y1 === ty);
+        if (up) up.y1 = ty + 1; else rs.push({ x0: run, x1: tx, y0: ty, y1: ty + 1 });
+        run = -1;
+      }
+    }
+  }
+  const area = (r) => (r.x1 - r.x0) * (r.y1 - r.y0);
+  const box = (r, s) => ({ x0: Math.min(r.x0, s.x0), x1: Math.max(r.x1, s.x1), y0: Math.min(r.y0, s.y0), y1: Math.max(r.y1, s.y1) });
+  // сменился скин или тема: изменилось почти всё — одна общая рамка (и без перебора пар, он квадратичный)
+  if (rs.length > 48 || rs.reduce((s, r) => s + area(r), 0) > 0.5 * cols * rows) rs = rs.length ? [rs.reduce(box)] : [];
+  while (rs.length > 1) {
+    let best = null;
+    for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+      const m = box(rs[i], rs[j]), extra = area(m) - area(rs[i]) - area(rs[j]);
+      if (!best || extra < best.extra) best = { i, j, m, extra, pair: area(rs[i]) + area(rs[j]) };
+    }
+    if (rs.length <= maxRects && best.extra > merge * best.pair) break;
+    rs = rs.filter((_, k) => k !== best.i && k !== best.j);
+    rs.push(best.m);
+  }
+  return rs.map((r) => ({ x: r.x0 * tile, y: r.y0 * tile, w: Math.min(W, r.x1 * tile) - r.x0 * tile, h: Math.min(H, r.y1 * tile) - r.y0 * tile }));
+}
+
+/** Область r кадра RGBA (ширина W) в RGB565 big-endian — ESPD_ENC_RAW565. */
+export function rgb565(px, W, r) {
+  const out = new Uint8Array(r.w * r.h * 2);
+  let o = 0;
+  for (let y = r.y; y < r.y + r.h; y++) {
+    for (let i = (y * W + r.x) * 4, e = i + r.w * 4; i < e; i += 4) {
+      const v = ((px[i] & 0xf8) << 8) | ((px[i + 1] & 0xfc) << 3) | (px[i + 2] >> 3);
+      out[o++] = v >> 8;
+      out[o++] = v & 0xff;
+    }
+  }
+  return out;
+}
+
+/** Область r кадра RGBA (ширина W) отдельным массивом RGBA — для JPEG в Worker. */
+export function cropRgba(px, W, r) {
+  const out = new Uint8ClampedArray(r.w * r.h * 4);
+  for (let y = 0; y < r.h; y++) out.set(px.subarray(((r.y + y) * W + r.x) * 4, ((r.y + y) * W + r.x + r.w) * 4), y * r.w * 4);
+  return out;
+}
+
+/** Скопировать область r из src в dst (оба RGBA ширины W): «на экране платы теперь это». */
+export function copyRect(dst, src, W, r) {
+  for (let y = r.y; y < r.y + r.h; y++) dst.set(src.subarray((y * W + r.x) * 4, (y * W + r.x + r.w) * 4), (y * W + r.x) * 4);
+}

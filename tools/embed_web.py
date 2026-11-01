@@ -1,4 +1,4 @@
-"""Вшивает страницу web/ (index.html, espd.js, encoder.js) в start_web.py — после правок страницы запустить:
+"""Вшивает страницу web/ (index.html, espd.js, scenes.js, encoder.js) в start_web.py — после правок страницы запустить:
 
   python tools/embed_web.py
 """
@@ -8,7 +8,7 @@ import re
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-FILES = ("index.html", "espd.js", "encoder.js")
+FILES = ("index.html", "espd.js", "scenes.js", "encoder.js")
 
 lines = ["# <<EMBED", "ASSETS = {"]
 for name in FILES:
