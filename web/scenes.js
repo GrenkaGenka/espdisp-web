@@ -1003,14 +1003,68 @@ function validParam(d, v) {
   return undefined;
 }
 
-// Уведомления поверх сцены: по умолчанию включены, свежее уведомление держится secs секунд
-const OVERLAY_DEF = { on: true, secs: 8 }, OVERLAY_MIN = 3, OVERLAY_MAX = 120;
+// Уведомления поверх изображения (сцены или трансляции экрана): по умолчанию включены, свежее уведомление держится
+// secs секунд; style — полоса снизу / сверху (картинку почти не закрывает) или карточка на весь экран
+export const OVERLAY_STYLES = [["bottom", "полоса снизу"], ["top", "полоса сверху"], ["full", "карточка на весь экран"]];
+const OVERLAY_DEF = { on: true, secs: 8, style: "bottom" }, OVERLAY_MIN = 3, OVERLAY_MAX = 120, OVERLAY_KEY = "espd.scene.overlay";
+
+/** Настройки показа поверх: допустимые значения из o, остальное — из base. */
+function normOverlay(o, base = OVERLAY_DEF) {
+  o = o && typeof o === "object" ? o : {};
+  return {
+    on: typeof o.on === "boolean" ? o.on : base.on,
+    secs: Number.isFinite(o.secs) ? Math.min(OVERLAY_MAX, Math.max(OVERLAY_MIN, Math.round(o.secs))) : base.secs,
+    style: OVERLAY_STYLES.some(([v]) => v === o.style) ? o.style : base.style,
+  };
+}
+
+/** Настройки показа поверх из store: общие для сцен и трансляции экрана. */
+export function readOverlay(store) {
+  let o = {};
+  try { o = JSON.parse(store.get(OVERLAY_KEY) || "{}"); } catch {}
+  return normOverlay(o);
+}
+
+/** Уведомление полосой внизу (top — вверху) экрана W×H поверх уже нарисованного: приложение и «N мин назад»,
+ *  заголовок, строка текста. Фон сплошной: на видео полупрозрачная плашка в RGB565 и JPEG читалась бы плохо. */
+export function drawNoteStrip(c, n, th, W, H, top, now) {
+  const u = Math.min(W, H), h = Math.round(Math.max(36, u * 0.32)), y = top ? 0 : H - h, line = Math.max(2, Math.round(h * 0.035));
+  const m = Math.round(Math.max(4, u * 0.035)), body = clean(n.body, 300), title = clean(n.title, 300) || body;
+  const ap = h * 0.17, tp = h * (body && body !== title ? 0.25 : 0.32), bp = h * 0.19;
+  c.save();
+  c.textBaseline = "alphabetic";
+  c.fillStyle = th.bg;
+  c.fillRect(0, y, W, h);
+  c.fillStyle = th.accent;
+  c.fillRect(0, top ? y + h - line : y, W, line);  // черта со стороны картинки
+  let by = y + (top ? 0 : line) + m * 0.6 + ap;
+  font(c, ap, th, 500);
+  const ago = agoRu(now - (n.time || now)), agoW = c.measureText(ago).width;
+  c.fillStyle = th.muted; c.textAlign = "right";
+  c.fillText(ago, W - m, Math.round(by));
+  font(c, ap, th, 600);
+  c.fillStyle = th.accent; c.textAlign = "left";
+  c.fillText(ellipsize(c, n.app || "Уведомление", W - 3 * m - agoW), m, Math.round(by));
+  by += ap * 0.35 + tp;
+  font(c, tp, th, 700);
+  c.fillStyle = th.fg;
+  c.fillText(ellipsize(c, title, W - 2 * m), m, Math.round(by));
+  if (body && body !== title) {
+    by += tp * 0.3 + bp;
+    font(c, bp, th, 500);
+    c.fillStyle = mix(th.muted, th.fg, 0.5);
+    c.fillText(ellipsize(c, body, W - 2 * m), m, Math.round(by));
+  }
+  c.restore();
+}
 
 /** Выбранная сцена: источник, скин (свой у каждого источника), тема и параметры. Всё запоминается в store ({get, set}
  *  поверх localStorage): espd.scene = {source, skins: {источник: скин}, theme}; старый вид {source, skin, theme} читается. */
 export class Scene {
-  constructor(store) {
+  /** stream — сцена только для уведомлений поверх трансляции экрана: показывает их при любом выбранном источнике. */
+  constructor(store, { stream = false } = {}) {
     this.store = store;
+    this.stream = stream;
     let s = {};
     try { s = JSON.parse(store.get("espd.scene") || "{}") ?? {}; } catch {}
     this.sourceId = SOURCES.some((x) => x.id === s.source && !x.later) ? s.source : "clock";
@@ -1020,32 +1074,52 @@ export class Scene {
     this.themeId = THEMES[s.theme] ? s.theme : "night";
     this.mem = {};
     this.data = {};  // живые данные источников: scene.feed(id, data)
-    let o = {};
-    try { o = JSON.parse(store.get("espd.scene.overlay") || "{}") ?? {}; } catch {}
-    this.overlay = { ...OVERLAY_DEF };
-    this.setOverlay(o, false);
-    this.popUntil = 0;  // до какого момента (мс) поверх сцены показано свежее уведомление
+    this.popUntil = 0;  // до какого момента (мс) поверх изображения показано свежее уведомление
     this.popMem = {};
   }
 
-  /** Уведомления поверх любой сцены: on — включено, secs — сколько секунд показывать пришедшее. */
-  setOverlay({ on, secs } = {}, save = true) {
-    if (typeof on === "boolean") this.overlay.on = on;
-    if (Number.isFinite(secs)) this.overlay.secs = Math.min(OVERLAY_MAX, Math.max(OVERLAY_MIN, Math.round(secs)));
-    if (!this.overlay.on) this.popUntil = 0;
-    if (save) this.store.set("espd.scene.overlay", JSON.stringify(this.overlay));
+  /** Настройки показа поверх: {on, secs, style}. Читаются из store каждый раз — общие у сцены и трансляции. */
+  get overlay() { return readOverlay(this.store); }
+
+  /** Изменить настройки показа поверх (допустимые значения из o; остальное как было). */
+  setOverlay(o) {
+    const v = normOverlay(o, this.overlay);
+    this.store.set(OVERLAY_KEY, JSON.stringify(v));
+    if (!v.on) this.popUntil = 0;
   }
 
-  /** Пришло свежее разрешённое уведомление: показать его поверх сцены на overlay.secs (скином источника «Уведомления»).
-   *  Если выбран сам источник «Уведомления» — он и так его покажет. Следующее уведомление продлевает показ. */
+  /** Пришло свежее разрешённое уведомление: показать его поверх изображения на overlay.secs. У источника
+   *  «Уведомления» — не нужно, он и так его покажет. Следующее уведомление продлевает показ. */
   popup(now = Date.now()) {
-    if (!this.overlay.on || this.sourceId === "notify") return;
+    const o = this.overlay;
+    if (!o.on || (!this.stream && this.sourceId === "notify")) return;
     if (now >= this.popUntil) this.popMem = {};
-    this.popUntil = now + this.overlay.secs * 1000;
+    this.popUntil = now + o.secs * 1000;
   }
 
-  /** Сейчас поверх сцены показано уведомление. */
-  popping(now = Date.now()) { return this.overlay.on && this.sourceId !== "notify" && now < this.popUntil; }
+  /** Сейчас поверх изображения показано уведомление. */
+  popping(now = Date.now(), o = this.overlay) { return o.on && (this.stream || this.sourceId !== "notify") && now < this.popUntil; }
+
+  /** Уведомление поверх уже нарисованного W×H (кадр трансляции экрана): полосой или карточкой на весь экран. */
+  drawPopup(c, W, H, now = Date.now()) {
+    const o = this.overlay;
+    if (!this.popping(now, o)) return;
+    if (o.style === "full") this._drawCard(c, W, H, now, o);
+    else this._drawStrip(c, W, H, now, o);
+  }
+
+  /** Карточка поверх — скином и настройками источника «Уведомления»; возвращает, когда перерисовать. */
+  _drawCard(c, W, H, now, o) {
+    const src = SOURCES.find((x) => x.id === "notify"), skin = src.skins.find((k) => k.id === this.skinIds.notify);
+    const p = this.params(skin, "notify");
+    if ("hold" in p) p.hold = Math.max(p.hold, o.secs);  // карточка не должна погаснуть раньше показа
+    return this._paint(c, W, H, now, src, skin, p, this.popMem, false);
+  }
+
+  _drawStrip(c, W, H, now, o) {
+    const n = notifyState(now, this.data.notify).items?.[0];
+    if (n) drawNoteStrip(c, n, this.theme, W, H, o.style === "top", now);
+  }
 
   get source() { return SOURCES.find((x) => x.id === this.sourceId); }
   get skinId() { return this.skinIds[this.sourceId]; }
@@ -1117,18 +1191,20 @@ export class Scene {
   }
 
   /** Нарисовать сцену W×H на момент now (мс). Возвращает, через сколько мс картинка изменится.
-   *  demo — образец данных источника (миниатюры скинов), а не живые данные. Пока поверх сцены показано уведомление
-   *  (popup), рисуется оно — скином и настройками источника «Уведомления». */
+   *  demo — образец данных источника (миниатюры скинов), а не живые данные. Пока показано свежее уведомление (popup),
+   *  оно поверх сцены — полосой или карточкой на весь экран (overlay.style). */
   draw(c, W, H, now = Date.now(), skin = this.skin, mem = this.mem, demo = false) {
-    const pop = !demo && skin === this.skin && this.popping(now);
-    let src = this.source, p;
-    if (pop) {
-      src = SOURCES.find((x) => x.id === "notify");
-      skin = src.skins.find((k) => k.id === this.skinIds.notify);
-      mem = this.popMem;
-      p = this.params(skin, "notify");
-      if ("hold" in p) p.hold = Math.max(p.hold, this.overlay.secs);  // карточка не должна погаснуть раньше показа
-    } else p = this.params(skin);
+    const o = this.overlay, pop = !demo && skin === this.skin && this.popping(now, o);
+    let next;
+    if (pop && o.style === "full") next = this._drawCard(c, W, H, now, o);
+    else {
+      next = this._paint(c, W, H, now, this.source, skin, this.params(skin), mem, demo);
+      if (pop) this._drawStrip(c, W, H, now, o);
+    }
+    return pop ? Math.min(next, this.popUntil - now + 15) : next;  // вернуться к сцене сразу, как кончится показ
+  }
+
+  _paint(c, W, H, now, src, skin, p, mem, demo) {
     const th = this.theme;
     const st = demo && src.sample ? src.sample(now) : src.state(now, this.data[src.id]);
     c.save();
@@ -1138,8 +1214,7 @@ export class Scene {
     const again = skin.draw(c, st, p, th, W, H, mem);
     c.restore();
     const per = skin.period?.(p, st) ?? 1000;
-    let next = per - (now % per) + 15;  // чуть позже границы секунды или минуты
-    if (pop) next = Math.min(next, this.popUntil - now + 15);  // вернуться к сцене сразу, как кончится показ
+    const next = per - (now % per) + 15;  // чуть позже границы секунды или минуты
     return again ? Math.min(again, next) : next;
   }
 }

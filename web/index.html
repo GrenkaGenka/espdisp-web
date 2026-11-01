@@ -72,14 +72,19 @@
   .scene input[type=color] { width: 44px; height: 26px; padding: 0 2px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); }
   .scene .color { display: flex; gap: 6px; align-items: center; }
   .scene .color button { padding: 2px 8px; font-size: 12px; }
-  .scene .live { margin: 0 0 10px; line-height: 1.5; }
-  .scene .live .ok { color: var(--ok); } .scene .live .warn { color: var(--warn); } .scene .live .err { color: var(--err); }
-  .scene .live code { display: inline-block; max-width: 100%; margin: 4px 6px 0 0; padding: 2px 6px; border-radius: 4px;
+  .live { margin: 0 0 10px; line-height: 1.5; }
+  .live .ok { color: var(--ok); } .live .warn { color: var(--warn); } .live .err { color: var(--err); }
+  .live code { display: inline-block; max-width: 100%; margin: 4px 6px 0 0; padding: 2px 6px; border-radius: 4px;
                       background: var(--bg); border: 1px solid var(--line); font: 12px/1.5 ui-monospace, Consolas, monospace;
                       user-select: all; overflow-wrap: anywhere; }
-  .scene .live button { padding: 2px 8px; font-size: 12px; }
-  .scene h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 0 4px; font-weight: 600; }
+  .live button { padding: 2px 8px; font-size: 12px; }
+  .panel h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 0 4px; font-weight: 600; }
   #liveAppList { max-height: 190px; overflow: auto; }
+  .scene .head { justify-content: space-between; }
+  .scene .head .row { margin: 0; }
+  #sceneState.dirty { color: var(--warn); font-weight: 600; }
+  #draftPrev { width: 100%; max-width: 360px; height: auto; background: #000; border-radius: 4px; display: block; }
+  .panel h2 .out { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--text); }
   .src #scenePrev { position: static; cursor: default; max-width: 100%; max-height: 60vh; height: auto; min-width: 0; }
   .picker { position: fixed; inset: 0; z-index: 10; background: #000; display: flex; flex-direction: column; }
   .picker[hidden] { display: none; }
@@ -104,7 +109,8 @@
     <button id="btnNet" class="primary">1. Плата по Wi-Fi</button>
     <button id="btnSrc">2. Вкладка, окно или экран</button>
     <button id="btnPart">2. Часть экрана</button>
-    <button id="btnScene" title="Страница сама рисует картинку — часы и др. — и шлёт на плату только изменения">2. Сцена</button>
+    <button id="btnScene" title="Настроить сцену — часы, музыку, уведомления; на плату она попадёт по «Применить»">2. Сцена</button>
+    <button id="btnCapBack" hidden>↩ Захват на плату</button>
     <button id="btnRun" disabled>Старт</button>
     <span id="status" class="status">не подключено</span>
   </div>
@@ -126,7 +132,14 @@
 
   <section class="panel scene" id="sceneBox" hidden>
     <h2>Сцена</h2>
-    <div class="row" id="sceneSrcs"></div>
+    <div class="row head">
+      <div class="row" id="sceneSrcs"></div>
+      <div class="row">
+        <span id="sceneState" class="hint"></span>
+        <button id="sceneCancel" title="Вернуть настройки, которые сейчас на плате">Отменить</button>
+        <button id="sceneApply" class="primary">Применить</button>
+      </div>
+    </div>
     <div class="row skins" id="sceneSkins"></div>
     <div class="set">
       <div>
@@ -134,6 +147,8 @@
         <div id="sceneParams"></div>
       </div>
       <div>
+        <canvas id="draftPrev"></canvas>
+        <div class="hint" id="draftHint">Превью настроек. На плату они попадут по «Применить».</div>
         <div class="row">
           <button id="sceneReset" title="Вернуть настройки этого скина по умолчанию">Сбросить</button>
           <button id="sceneExport" title="Сохранить источник, скин, тему и настройки в файл">Экспорт</button>
@@ -141,34 +156,22 @@
           <input id="sceneFile" type="file" accept=".json,application/json" hidden>
           <button id="sceneClose">Свернуть</button>
         </div>
-        <div id="sceneOverlay" hidden>
-          <label title="Свежее уведомление от отмеченного приложения ненадолго заменяет выбранную сцену, потом сцена возвращается">
-            Уведомления поверх сцены <input id="ovOn" type="checkbox"></label>
-          <label>Показывать, с <span><input id="ovSecs" type="range" min="3" max="60" step="1"> <b id="ovSecsV"></b></span></label>
-          <div class="hint">Вид — скин и настройки источника «Уведомления».</div>
-        </div>
         <div id="sceneLive" hidden>
           <div class="live" id="liveStatus"></div>
-          <div id="liveApps" hidden>
-            <h3>Приложения</h3>
-            <div id="liveAppList"></div>
-            <div class="hint">Показываются только отмеченные приложения — по умолчанию не отмечено ни одно. Список складывается из
-              пришедших уведомлений. Текст уведомлений хранится только в памяти и в журнал страницы не пишется.<br>
-              Telegram Desktop по умолчанию показывает свои окна, и Windows их не видит: в Telegram включите системные
-              уведомления (Настройки → Уведомления и звуки → «Использовать системные уведомления»). Пока окно Telegram
-              активно, он уведомлений не шлёт.</div>
-          </div>
+          <div class="hint" id="liveNotifyHint" hidden>Какие приложения показывать и показ поверх изображения — в блоке
+            «Уведомления» ниже.</div>
         </div>
-        <div class="hint">Настройки меняются на лету, в том числе во время трансляции, и запоминаются в этом браузере.
-          На плату уходят только изменившиеся области: мелкие — без потерь (RAW565), крупные — JPEG с качеством из
-          блока «Дисплей». Сцены рассчитаны на экран 480×320.</div>
+        <div class="hint">Правки копятся здесь и видны в превью выше; «Применить» выводит сцену на плату (захват экрана
+          при этом встаёт на паузу — вернуть его: «↩ Захват на плату»), «Отменить» возвращает то, что на плате.
+          Передача («Старт») при переключениях не прерывается. На плату уходят только изменившиеся области: мелкие — без
+          потерь (RAW565), крупные — JPEG с качеством из блока «Дисплей». Сцены рассчитаны на экран 480×320.</div>
       </div>
     </div>
   </section>
 
   <div class="grid">
     <section class="panel">
-      <h2>Источник</h2>
+      <h2>Источник <span class="out" id="outName"></span></h2>
       <div class="src" id="srcBox">
         <div class="empty" id="srcEmpty">«Вкладка, окно или экран» — трансляция целиком;<br>«Часть экрана» — выбрать экран и выделить на нём область;<br>
           «Сцена» — часы и другие картинки, которые рисует сама страница</div>
@@ -210,6 +213,30 @@
       <div class="stats" id="stats">—</div>
     </section>
   </div>
+
+  <section class="panel" id="notifyBox" style="margin-top:12px">
+    <h2>Уведомления</h2>
+    <div class="wifi">
+      <div>
+        <label title="Свежее уведомление от отмеченного приложения ненадолго показывается поверх трансляции экрана или сцены">
+          Показывать поверх изображения <input id="ovOn" type="checkbox"></label>
+        <label>Вид <select id="ovStyle"></select></label>
+        <label>Показывать, с <span><input id="ovSecs" type="range" min="3" max="60" step="1"> <b id="ovSecsV"></b></span></label>
+        <div class="live" id="noteStatus"></div>
+        <div class="hint">Работает и при трансляции экрана, и в сценах (кроме источника «Уведомления» — он показывает их сам).
+          Полоса почти не закрывает картинку; карточка — скин и настройки источника «Уведомления» из блока «Сцена».
+          Нужен start_web.py с пакетом PyWinRT (Windows) — состояние выше.</div>
+      </div>
+      <div>
+        <h3 style="margin-top:0">Приложения</h3>
+        <div id="liveAppList"></div>
+        <div class="hint">Показываются только отмеченные приложения — по умолчанию не отмечено ни одно. Список складывается из
+          пришедших уведомлений. Текст уведомлений хранится только в памяти и в журнал страницы не пишется.<br>
+          Telegram Desktop по умолчанию показывает свои окна, и Windows их не видит: в Telegram включите системные
+          уведомления (Настройки → Уведомления и звуки). Пока окно Telegram активно, он уведомлений не шлёт.</div>
+      </div>
+    </div>
+  </section>
 
   <section class="panel" style="margin-top:12px">
     <h2>Wi-Fi платы</h2>
@@ -272,7 +299,10 @@ let newFrame = true;        // пришёл ли новый кадр видео 
 let latest = null;          // последний VideoFrame из MediaStreamTrackProcessor (или null — берём <video>)
 let frameReader = null;
 let qMax = 92, quality = 92, ctl = null;
-let scene = null;           // scenes.Scene, когда источник — сцена (тогда stream = null)
+// На плату идёт одно: сцена (scene) или захват экрана (stream). Захват при сцене на плате не закрывается, а стоит на
+// паузе — вернуть его можно без повторного выбора окна. Редактор сцены правит черновик (draft) — на плату он попадает
+// только по «Применить»: так правки не мешают тому, что сейчас показывается (как Preview/Program в видеомикшерах).
+let scene = null;           // scenes.Scene на плате; null — на плате захват (или ничего)
 let sceneKick = false, sceneWakeRes = null;
 /** Разбудить sceneLoop: сменились настройки, размер экрана, Старт/Стоп. Цикл занят отправкой — перерисует сразу после. */
 function sceneWake() { sceneKick = true; sceneWakeRes?.(); }
@@ -471,21 +501,20 @@ async function openSource(surface, pick) {
       ...(controller && { controller }),
     });
     try { controller?.setFocusBehavior("no-focus-change"); } catch {}  // для экрана целиком не применимо — не страшно
-    closeScene();  // источник один: захват заменяет сцену (выбор отменили — сцена осталась бы)
     video.srcObject = stream;
     await video.play();
-    video.hidden = sel.hidden = false;
-    $("srcEmpty").hidden = true;
     region = null;
     const track = stream.getVideoTracks()[0];
     log(`источник: ${track.label || "без имени"} ${video.videoWidth}×${video.videoHeight}`);
     track.onended = () => {
-      log("источник остановлен"); stop(); closePicker(false);
-      video.hidden = sel.hidden = true; $("srcEmpty").hidden = false; stream = null; updateButtons();
+      log("источник остановлен"); closePicker(false);
+      stream = null;
+      if (!scene) stop();  // на плате сцена — она и идёт дальше: пропал только захват на паузе
+      showOutput();
+      updateButtons();
     };
     watchFrames(track);
-    requestAnimationFrame(drawSel);
-    updateButtons();
+    outputCapture();  // новый захват — сразу на плату (сцена, если была на плате, уступает место)
     if (pick) openPicker();
   } catch (e) {
     log(`захват: ${e.message}`);
@@ -775,6 +804,7 @@ function renderFrame() {
   wctx.imageSmoothingQuality = "high";
   const d = downscale(latest || video, sx, sy, sw, sh, dw, dh);
   wctx.drawImage(d.src, d.x, d.y, d.w, d.h, dx, dy, dw, dh);
+  if (!scene) noteScene?.drawPopup(wctx, W, H);  // свежее уведомление — поверх кадра (полосой или карточкой)
   return s;
 }
 
@@ -805,23 +835,92 @@ function encodeJpeg(q) {
 $("btnRun").onclick = () => (running ? stop() : start());
 function updateButtons() {
   $("btnRun").disabled = !(link && (stream || scene));
-  $("btnArea").hidden = !stream;
+  $("btnArea").hidden = !stream || !!scene;
   $("btnRun").textContent = running ? "Стоп" : "Старт";
   $("btnRun").className = running ? "" : "primary";
 }
 function stop() { running = false; frameWake?.(); sceneWake?.(); updateButtons(); }
 
-async function start() {
+/** Начать передачу того, что на плате: сцены или захвата. */
+function start() {
   running = true;
   updateButtons();
-  if (scene) { sceneWake?.(); return; }  // сцену шлёт sceneLoop — он идёт, пока сцена выбрана
+  if (scene) sceneLoop(); else captureLoop();
+}
+
+// --- что на плате: захват или сцена; переключение не прерывает передачу ---
+
+const trackLabel = () => {  // имя окна или вкладки бывает длинным — в заголовок только начало
+  const s = stream?.getVideoTracks()[0]?.label || "экран";
+  return s.length > 48 ? `${s.slice(0, 47)}…` : s;
+};
+
+/** Источник и подписи под то, что сейчас на плате. */
+function showOutput() {
+  const cap = !scene && !!stream;
+  video.hidden = sel.hidden = !cap;
+  $("scenePrev").hidden = !scene;
+  $("srcEmpty").hidden = !!(scene || stream);
+  $("btnCapBack").hidden = !(scene && stream);
+  $("btnCapBack").title = stream ? `Вернуть на плату захват «${trackLabel()}»` : "";
+  $("srcHint").textContent = scene
+    ? "Сцена на плате (превью 1:1). Править — «2. Сцена»; захват экрана на паузе — «↩ Захват на плату»."
+    : "Тяните мышью по картинке — область; размер кратен экрану платы (×1, ×2 …), Shift — свободная рамка. " +
+      "Внутри рамки — переместить, за угол — изменить размер, колесо — масштаб, двойной щелчок — весь кадр.";
+  for (const id of ["mode", "scale", "fps", "adapt"]) $(id).disabled = !!scene;  // у сцены свой темп и полный размер
+  $("outName").textContent = scene ? `— на плате сцена «${scene.source.name} · ${scene.skin.name}»`
+    : stream ? `— на плате захват «${trackLabel()}»` : "";
+  if (cap) requestAnimationFrame(drawSel);
+  renderEditorState();
+}
+
+/** На плату — захват экрана (он уже в stream). Сцена уходит с платы, но остаётся в редакторе. */
+function outputCapture() {
+  if (scene) {
+    scene = null;
+    noteScene = null;  // уведомления поверх трансляции — заново, с темой и скином, которые были у сцены
+    sceneWake();
+    log(`на плате: захват «${trackLabel()}»`);
+  }
+  newFrame = true;
+  showOutput();
+  updateButtons();
+  feedLive("notify");
+  if (running) captureLoop();
+}
+$("btnCapBack").onclick = () => outputCapture();
+
+/** На плату — сцена с применёнными настройками (store). Захват, если был, встаёт на паузу. */
+function outputScene() {
+  const was = scene;
+  scene = new scenes.Scene(store);
+  const pop = was ?? noteScene;  // уведомление, которое сейчас показано поверх, — досмотреть
+  if (pop) { scene.popUntil = pop.popUntil; scene.popMem = pop.popMem; }
+  if (!was) shown = null;  // на плате был кадр захвата — что на экране, неизвестно: уйдёт весь экран
+  feedLive("media");
+  feedLive("notify");
+  showOutput();
+  updateButtons();
+  syncEvents();
+  frameWake?.();  // захват (если шёл) увидит, что на плате сцена, и закончит
+  sceneLoop();  // идёт и без передачи: превью сцены на плате обновляется; при «Старт» — шлёт
+}
+
+let captureLoopOn = false;
+async function captureLoop() {
+  if (captureLoopOn) { frameWake?.(); return; }
+  captureLoopOn = true;
+  try { await captureRun(); } finally { captureLoopOn = false; }
+}
+
+async function captureRun() {
   qMax = quality = +$("q").value;
   ctl = $("adapt").checked ? new espd.AdaptiveQuality(+$("fps").value, qMax, 40, qMax) : null;
   let fid = 0, lastSend = -1e9;
   let acc = newAcc(), tRep = performance.now();
   const capT = new Map();  // frameId -> время начала подготовки (для e2e)
 
-  while (running && !scene) {  // выбрали сцену — захват больше не шлём, даже если Старт нажат снова
+  while (running && !scene && stream) {  // на плату вывели сцену или захват закрыли — дальше шлёт sceneLoop или никто
     if (!link.alive) {
       setStatus("нет связи — переподключение", "warn");
       if (!(await reconnect())) { await sleep(1000); continue; }
@@ -915,74 +1014,44 @@ function sceneSleep(ms) {
   });
 }
 
-$("btnScene").onclick = () => openScene();
-
-function openScene() {
-  if (!scene) {
-    if (running) stop();
-    stream?.getTracks().forEach((t) => t.stop());  // onended при stop() не приходит — убираем захват сами
-    stream = null;
-    video.srcObject = null;
-    frameReader?.cancel().catch(() => {});
-    latest?.close(); latest = null;
-    closePicker(false);
-    video.hidden = sel.hidden = true;
-    $("srcEmpty").hidden = true;
-    $("scenePrev").hidden = false;
-    $("srcHint").textContent = "Превью сцены 1:1 с экраном платы. Источник, скин и настройки — в блоке «Сцена» выше.";
-    for (const id of ["mode", "scale", "fps", "adapt"]) $(id).disabled = true;  // у сцены свой темп и полный размер
-    scene = new scenes.Scene(store);
-    log(`источник: сцена «${scene.source.name} · ${scene.skin.name}»`);
-    sceneLoop();
-    updateButtons();
-  }
-  $("sceneBox").hidden = false;
-  buildSceneUi();
-  syncEvents();
-}
-
-function closeScene() {
-  if (!scene) return;
-  if (running) stop();
-  scene = null;
-  syncEvents();
-  sceneWake?.();
-  $("sceneBox").hidden = true;
-  $("scenePrev").hidden = true;
-  $("srcHint").textContent = "Тяните мышью по картинке — область; размер кратен экрану платы (×1, ×2 …), Shift — свободная рамка. " +
-    "Внутри рамки — переместить, за угол — изменить размер, колесо — масштаб, двойной щелчок — весь кадр.";
-  for (const id of ["mode", "scale", "fps", "adapt"]) $(id).disabled = false;
-}
-
+/** Цикл сцены на плате: рисует её, обновляет превью и при «Старт» шлёт изменения. Один на страницу: смена сцены
+ *  (применили правки) подхватывается на следующем витке; scene = null (на плату вернули захват) — цикл заканчивается. */
+let sceneLoopOn = false;
 async function sceneLoop() {
-  const me = scene;
+  if (sceneLoopOn) { sceneWake(); return; }
+  sceneLoopOn = true;
   let acc = newSceneAcc(), tRep = performance.now(), warned = false;
-  while (scene === me) {
-    const [W, H] = sceneSize();
-    if (!sceneWork || sceneWork.width !== W || sceneWork.height !== H) {
-      sceneWork = new OffscreenCanvas(W, H);
-      sceneCtx = sceneWork.getContext("2d", { willReadFrequently: true });
-      shown = null;
-      const pv = $("scenePrev");
-      pv.width = W; pv.height = H;
-      if (Math.min(W, H) < 240 && !warned) { warned = true; log(`сцены рассчитаны на экран 480×320, у платы ${W}×${H} — может выглядеть плохо`); }
-    }
-    let due = Date.now() + scene.draw(sceneCtx, W, H);
-    $("scenePrev").getContext("2d").drawImage(sceneWork, 0, 0);
-    if (running && link) {
-      if (!link.alive) {
-        setStatus("нет связи — переподключение", "warn");
-        if (!(await reconnect())) { await sleep(1000); continue; }
+  try {
+    while (scene) {
+      const [W, H] = sceneSize();
+      if (!sceneWork || sceneWork.width !== W || sceneWork.height !== H) {
+        sceneWork = new OffscreenCanvas(W, H);
+        sceneCtx = sceneWork.getContext("2d", { willReadFrequently: true });
+        shown = null;
+        const pv = $("scenePrev");
+        pv.width = W; pv.height = H;
+        if (Math.min(W, H) < 240 && !warned) { warned = true; log(`сцены рассчитаны на экран 480×320, у платы ${W}×${H} — может выглядеть плохо`); }
       }
-      if (link.caps && link.caps !== caps) onRotated(link.caps);
-      if (caps !== shownCaps) { shown = null; shownCaps = caps; }  // переподключение или поворот: что на экране — неизвестно
-      if (W !== caps.width || H !== caps.height) continue;  // размер экрана сменился — перерисовать под новый
-      // не всё подтверждено (плата вытеснила кадр, потерялся UDP) — повторить скоро, а не через минуту у минутных скинов
-      if (!(await pushScene(W, H, acc))) due = Math.min(due, Date.now() + 300);
+      let due = Date.now() + scene.draw(sceneCtx, W, H);
+      $("scenePrev").getContext("2d").drawImage(sceneWork, 0, 0);
+      if (running && link) {
+        if (captureLoopOn) { await sleep(30); continue; }  // захват досылает последний кадр — сцена после него
+        if (!link.alive) {
+          setStatus("нет связи — переподключение", "warn");
+          if (!(await reconnect())) { await sleep(1000); continue; }
+        }
+        if (link.caps && link.caps !== caps) onRotated(link.caps);
+        if (caps !== shownCaps) { shown = null; shownCaps = caps; }  // переподключение или поворот: что на экране — неизвестно
+        if (W !== caps.width || H !== caps.height) continue;  // размер экрана сменился — перерисовать под новый
+        // не всё подтверждено (плата вытеснила кадр, потерялся UDP) — повторить скоро, а не через минуту у минутных скинов
+        if (!(await pushScene(W, H, acc))) due = Math.min(due, Date.now() + 300);
+      }
+      const now = performance.now();
+      if (now - tRep >= 1000) { if (running && link && scene) sceneReport(now - tRep, acc); acc = newSceneAcc(); tRep = now; }
+      if (scene) await sceneSleep(due - Date.now());
     }
-    const now = performance.now();
-    if (now - tRep >= 1000) { if (running && link) sceneReport(now - tRep, acc); acc = newSceneAcc(); tRep = now; }
-    if (scene === me) await sceneSleep(due - Date.now());
+  } finally {
+    sceneLoopOn = false;
   }
 }
 
@@ -997,7 +1066,7 @@ async function pushScene(W, H, acc) {
   let allOk = true;
   for (const r of rects) {
     for (const part of await encodeRect(px, W, r)) {
-      if (!running || !link.alive || caps !== shownCaps) return false;
+      if (!running || !scene || !link.alive || caps !== shownCaps) return false;
       const fid = sceneFid;
       sceneFid = (sceneFid + 1) & 0xffff;
       const ack = link.waitAck(fid, 2000);
@@ -1036,7 +1105,85 @@ function sceneReport(dt, acc) {
   setStatus(`идёт: сцена · ${linkLabel()}`, "ok");
 }
 
-// --- окно «Сцена»: источник, скин (миниатюры), тема, параметры скина ---
+// --- редактор «Сцена»: черновик (draft) отдельно от того, что на плате ---
+// Черновик пишет настройки не в store, а в draftMem поверх него: сцена на плате их не видит до «Применить».
+// Показ уведомлений поверх — общая настройка блока «Уведомления», она меняется сразу и в черновик не попадает.
+
+const draftMem = new Map();
+const draftStore = {
+  get: (k) => (draftMem.has(k) ? draftMem.get(k) : store.get(k)),
+  set: (k, v) => (k === "espd.scene.overlay" ? store.set(k, v) : draftMem.set(k, v)),
+};
+let draft = null, draftWakeFn = null, draftLoopOn = false;
+const dirty = () => [...draftMem].some(([k, v]) => (store.get(k) || "") !== v);
+const editorOpen = () => !$("sceneBox").hidden;
+
+$("btnScene").onclick = () => openEditor();
+
+/** Открыть редактор. То, что на плате (захват или сцена), и передача не меняются. */
+function openEditor() {
+  draft ??= new scenes.Scene(draftStore);
+  $("sceneBox").hidden = false;
+  buildSceneUi();
+  syncEvents();
+  feedLive("media");
+  feedLive("notify");
+  if (!scene && !stream) outputScene();  // на плате ещё ничего — сцене мешать нечему, показываем сразу
+  draftLoop();
+}
+
+/** Превью черновика в редакторе: свой цикл, пока редактор открыт. */
+async function draftLoop() {
+  if (draftLoopOn) { draftWakeFn?.(); return; }
+  draftLoopOn = true;
+  const pv = $("draftPrev");
+  try {
+    while (draft && editorOpen()) {
+      const [W, H] = sceneSize();
+      if (pv.width !== W || pv.height !== H) { pv.width = W; pv.height = H; }
+      const delay = draft.draw(pv.getContext("2d"), W, H);
+      await new Promise((r) => { draftWakeFn = r; setTimeout(r, Math.max(30, delay)); });
+    }
+  } finally {
+    draftLoopOn = false;
+  }
+}
+
+/** Черновик изменился: перерисовать превью, обновить «Отменить»/«Применить». */
+function edited() {
+  renderEditorState();
+  draftWakeFn?.();
+}
+
+/** Кнопки и подпись редактора: есть ли неприменённые правки и что сейчас на плате. */
+function renderEditorState() {
+  if (!draft) return;
+  const d = dirty(), st = $("sceneState");
+  st.className = d ? "hint dirty" : "hint";
+  st.textContent = d ? "есть неприменённые правки" : scene ? "на плате — эта сцена" : stream ? "на плате — захват экрана" : "";
+  $("sceneApply").textContent = scene ? "Применить" : "Показать на плате";
+  $("sceneApply").disabled = !!scene && !d;
+  $("sceneApply").title = scene ? "Вывести правки на плату" : "Вывести сцену на плату; захват экрана встанет на паузу";
+  $("sceneCancel").disabled = !d;
+  $("draftHint").textContent = d ? "Превью с правками — на плате их ещё нет: «Применить»."
+    : scene ? "Превью: так сцена выглядит на плате." : "Превью сцены. На плату — «Показать на плате».";
+}
+
+$("sceneApply").onclick = () => {
+  for (const [k, v] of draftMem) store.set(k, v);
+  draftMem.clear();
+  outputScene();
+  log(`на плате: сцена «${scene.source.name} · ${scene.skin.name}», тема «${scene.theme.name}»`);
+};
+$("sceneCancel").onclick = () => {
+  draftMem.clear();
+  draft = new scenes.Scene(draftStore);  // снова как на плате (store)
+  buildSceneUi();
+  syncEvents();
+  feedLive("media");
+  feedLive("notify");
+  edited();
+};
 
 function buildSceneUi() {
   const srcs = $("sceneSrcs");
@@ -1045,46 +1192,28 @@ function buildSceneUi() {
     const b = document.createElement("button");
     b.textContent = s.later ? `${s.name} · позже` : s.name;
     b.disabled = !!s.later;
-    if (s.id === scene.sourceId) b.className = "primary";
+    if (s.id === draft.sourceId) b.className = "primary";
     if (!s.later) b.onclick = () => pickSource(s.id);
     srcs.append(b);
   }
   const th = $("sceneTheme");
   th.replaceChildren(...Object.entries(scenes.THEMES).map(([id, t]) => new Option(t.name, id)));
-  th.value = scene.themeId;
+  th.value = draft.themeId;
   buildSkins();
   buildParams();
-  renderOverlay();
   renderLive();
+  renderEditorState();
 }
-
-/** Переключатель «Уведомления поверх сцены»: у источника «Уведомления» не нужен — он и так их показывает. */
-function renderOverlay() {
-  $("sceneOverlay").hidden = scene.sourceId === "notify";
-  $("ovOn").checked = scene.overlay.on;
-  $("ovSecs").value = scene.overlay.secs;
-  $("ovSecsV").textContent = scene.overlay.secs;
-  $("ovSecs").disabled = !scene.overlay.on;
-}
-$("ovOn").onchange = () => {
-  scene.setOverlay({ on: $("ovOn").checked });
-  log(`уведомления поверх сцены: ${scene.overlay.on ? "включены" : "выключены"}`);
-  renderOverlay();
-  syncEvents();
-  renderLive();
-  sceneWake();
-};
-$("ovSecs").oninput = () => { scene.setOverlay({ secs: +$("ovSecs").value }); $("ovSecsV").textContent = scene.overlay.secs; };
 
 /** Другой источник сцены: свой список скинов и настроек; живые данные подключаются при необходимости. */
 function pickSource(id) {
-  if (id === scene.sourceId) return;
-  scene.setSource(id);
-  log(`сцена: ${scene.source.name} · ${scene.skin.name}`);
+  if (id === draft.sourceId) return;
+  draft.setSource(id);
   buildSceneUi();
   syncEvents();
-  feedLive();
-  sceneWake?.();
+  feedLive("media");
+  feedLive("notify");
+  edited();
 }
 
 function buildSkins() {
@@ -1092,26 +1221,26 @@ function buildSkins() {
   const box = $("sceneSkins");
   box.replaceChildren();
   const tmp = new OffscreenCanvas(W, H), tctx = tmp.getContext("2d");
-  for (const k of scene.source.skins) {
+  for (const k of draft.source.skins) {
     const b = document.createElement("button"), cv = document.createElement("canvas");
     cv.width = 264; cv.height = Math.round(264 * H / W);
-    scene.draw(tctx, W, H, Date.now(), k, {}, true);  // на образце данных: на живых миниатюры были бы одинаковыми заглушками
+    draft.draw(tctx, W, H, Date.now(), k, {}, true);  // на образце данных: на живых миниатюры были бы одинаковыми заглушками
     const c = cv.getContext("2d");
     c.imageSmoothingQuality = "high";
     c.drawImage(tmp, 0, 0, cv.width, cv.height);
     b.append(cv, k.name);
     b.title = `Скин «${k.name}»`;
-    if (k.id === scene.skinId) b.className = "on";
-    b.onclick = () => { scene.setSkin(k.id); log(`сцена: ${scene.source.name} · ${k.name}`); buildSkins(); buildParams(); sceneWake?.(); };
+    if (k.id === draft.skinId) b.className = "on";
+    b.onclick = () => { draft.setSkin(k.id); buildSkins(); buildParams(); edited(); };
     box.append(b);
   }
 }
 
 function buildParams() {
-  const box = $("sceneParams"), p = scene.params(), saved = scene.saved();
+  const box = $("sceneParams"), p = draft.params(), saved = draft.saved();
   box.replaceChildren();
-  const set = (key, v) => { scene.setParam(key, v); sceneWake?.(); };
-  for (const d of scene.skin.params) {
+  const set = (key, v) => { draft.setParam(key, v); edited(); };
+  for (const d of draft.skin.params) {
     const lab = document.createElement("label");
     lab.append(d.label);
     let el;
@@ -1137,7 +1266,7 @@ function buildParams() {
       const reset = document.createElement("button");
       reset.textContent = "из темы"; reset.title = "Цвет темы вместо своего"; reset.hidden = !own;
       c.oninput = () => { set(d.key, c.value); reset.hidden = false; };
-      reset.onclick = () => { set(d.key, ""); reset.hidden = true; c.value = scene.params()[d.key]; };
+      reset.onclick = () => { set(d.key, ""); reset.hidden = true; c.value = draft.params()[d.key]; };
       el.append(reset, c);
     } else if (d.type === "text") {
       el = document.createElement("input"); el.type = "text"; el.value = p[d.key]; el.spellcheck = false;
@@ -1148,13 +1277,13 @@ function buildParams() {
   }
 }
 
-$("sceneTheme").onchange = () => { scene.setTheme($("sceneTheme").value); buildSkins(); buildParams(); sceneWake?.(); };
-$("sceneReset").onclick = () => { scene.resetParams(); buildSkins(); buildParams(); sceneWake?.(); };
-$("sceneClose").onclick = () => { $("sceneBox").hidden = true; };  // сцена остаётся источником; «2. Сцена» — открыть снова
+$("sceneTheme").onchange = () => { draft.setTheme($("sceneTheme").value); buildSkins(); buildParams(); edited(); };
+$("sceneReset").onclick = () => { draft.resetParams(); buildSkins(); buildParams(); edited(); };
+$("sceneClose").onclick = () => { $("sceneBox").hidden = true; syncEvents(); };  // правки черновика сохраняются до «Применить»/«Отменить»
 $("sceneExport").onclick = () => {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(scene.exportObj(), null, 2)], { type: "application/json" }));
-  a.download = `espdisp-scene-${scene.sourceId}-${scene.skinId}.json`;
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(draft.exportObj(), null, 2)], { type: "application/json" }));
+  a.download = `espdisp-scene-${draft.sourceId}-${draft.skinId}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
@@ -1164,18 +1293,19 @@ $("sceneFile").onchange = async () => {
   $("sceneFile").value = "";
   if (!f) return;
   try {
-    scene.importObj(JSON.parse(await f.text()));
-    log(`сцена из файла: ${scene.source.name} · ${scene.skin.name}, тема «${scene.theme.name}»`);
+    draft.importObj(JSON.parse(await f.text()));  // в черновик: на плату — по «Применить»
+    log(`сцена из файла: ${draft.source.name} · ${draft.skin.name}, тема «${draft.theme.name}» — «Применить», чтобы показать`);
     buildSceneUi();
     syncEvents();
-    feedLive();
-    sceneWake?.();
+    feedLive("media");
+    feedLive("notify");
+    edited();
   } catch (e) { log(`импорт сцены: ${e.message}`); }
 };
 
 // ---------- живые данные сцен: /api/events ----------
 // «Сейчас играет» и «Уведомления» берут данные у start_web.py (Server-Sent Events). Соединение одно и открыто, пока выбрана
-// сцена с таким источником или включены уведомления поверх сцены. Тексты уведомлений и треков в журнал страницы не пишем.
+// сцена с таким источником или включены уведомления поверх изображения. Тексты уведомлений и треков в журнал не пишем.
 
 const NOTES_MAX = 50;
 let events = null, eventsErr = false;
@@ -1185,27 +1315,33 @@ let seenApps = jget("espd.notify.seen", {});  // {appId: имя}: приложе
 if (Array.isArray(seenApps)) seenApps = {};
 const allowApps = new Set(jget("espd.notify.allow", []));  // белый список: показываются только они
 
-/** Отдать сцене то, что накоплено по источнику id (по умолчанию — выбранному), и перерисовать. */
-function feedLive(id = scene?.sourceId) {
-  if (!scene) return;
+// Уведомления поверх изображения: в сцене их рисует сама сцена, при трансляции экрана — отдельный экземпляр Scene
+// (stream), который только рисует уведомление поверх кадра. Настройки общие — в store.
+let noteScene = null;
+const noteHost = () => scene ?? (noteScene ??= new scenes.Scene(store, { stream: true }));
+const overlay = () => scenes.readOverlay(store);
+
+/** Отдать то, что накоплено по источнику id («media» или «notify»), сцене на плате (или уведомлениям поверх захвата)
+ *  и черновику в редакторе, и перерисовать. */
+function feedLive(id) {
   const status = eventsErr ? { available: false, reason: "нет связи с start_web.py" } : live.status[id];
   const known = !!status;  // пока источник не ответил, сцена показывает «Подключение…», а не «пусто»
-  if (id === "media") scene.feed("media", { status, media: known ? live.media : null, cover: live.cover, coverId: live.coverId });
-  else if (id === "notify") {
-    scene.feed("notify", { status, items: known ? scenes.allowedNotes(live.notes, [...allowApps]) : undefined, allowed: allowApps.size });
-  }
+  const data = id === "media" ? { status, media: known ? live.media : null, cover: live.cover, coverId: live.coverId }
+    : { status, items: known ? scenes.allowedNotes(live.notes, [...allowApps]) : undefined, allowed: allowApps.size };
+  for (const s of [noteHost(), draft]) s?.feed(id, data);
   sceneWake();
+  draftWakeFn?.();
 }
 
-/** Уведомления нужны: выбран их источник или они показываются поверх сцены. */
-const wantNotes = () => !!scene && (scene.sourceId === "notify" || scene.overlay.on);
-
+/** Соединение с start_web.py нужно: сцене на плате или в открытом редакторе с живыми данными, либо для уведомлений
+ *  поверх изображения. */
 function syncEvents() {
-  const need = !!scene && (scene.source.live || scene.overlay.on);
+  const need = overlay().on || !!scene?.source.live || (!!draft?.source.live && editorOpen());
   if (need && !events) {
     events = new EventSource("/api/events");  // сам переподключается; после обрыва сервер заново шлёт снимок
-    events.onopen = () => { if (eventsErr) { eventsErr = false; renderLive(); feedLive(); } };
-    events.onerror = () => { if (!eventsErr) { eventsErr = true; renderLive(); feedLive(); } };
+    const again = () => { renderLive(); renderNotes(); feedLive("media"); feedLive("notify"); };
+    events.onopen = () => { if (eventsErr) { eventsErr = false; again(); } };
+    events.onerror = () => { if (!eventsErr) { eventsErr = true; again(); } };
     for (const [name, fn] of Object.entries({ status: onStatus, media: onMedia, notify: onNote, "notify-snapshot": onSnapshot })) {
       events.addEventListener(name, (e) => { try { fn(JSON.parse(e.data)); } catch {} });
     }
@@ -1214,10 +1350,10 @@ function syncEvents() {
     events.close();
     events = null;
     eventsErr = false;
-    scene?.feed("media", undefined);  // в данных сцены не должно остаться закрытой обложки
-    scene?.feed("notify", undefined);
+    for (const s of [scene, noteScene]) { s?.feed("media", undefined); s?.feed("notify", undefined); }  // ни закрытой обложки, ни текстов
     live.cover?.close();
     Object.assign(live, { status: {}, media: null, cover: null, coverId: null, coverWant: null, notes: [] });  // чужие тексты в памяти не держим
+    renderNotes();
   }
 }
 
@@ -1229,14 +1365,15 @@ function onStatus(d) {
     const name = scenes.SOURCES.find((x) => x.id === d.source)?.name ?? d.source;
     log(`«${name}»: ${st.available ? "доступен" : `недоступен — ${st.reason}`}`);
   }
-  if (d.source === scene?.sourceId || d.source === "notify") renderLive();
+  if (d.source === draft?.sourceId) renderLive();
+  if (d.source === "notify") renderNotes();
   feedLive(d.source);
 }
 
 function onMedia(d) {
   const hadTitle = !!live.media?.title;
   live.media = d;
-  if (hadTitle !== !!d.title && scene?.sourceId === "media") renderLive();  // подсказка «Windows не видит плеер» — по делу
+  if (hadTitle !== !!d.title && draft?.sourceId === "media") renderLive();  // подсказка «Windows не видит плеер» — по делу
   if ((d.coverId || null) !== live.coverWant) { live.coverWant = d.coverId || null; loadCover(live.coverWant); }
   feedLive("media");
 }
@@ -1270,7 +1407,7 @@ function addNote(d) {
   if (!(key in seenApps)) {
     seenApps[key] = n.app || n.appId || "Без названия";
     store.set("espd.notify.seen", JSON.stringify(seenApps));
-    if (wantNotes()) renderApps();
+    renderApps();
   }
   return true;
 }
@@ -1278,7 +1415,10 @@ function addNote(d) {
 function onNote(d) {
   if (!addNote(d)) return;
   const n = live.notes[live.notes.length - 1];  // только что добавленное
-  if (n.recv && scenes.allowedNotes([n], [...allowApps]).length) scene?.popup();  // свежее и разрешённое — поверх сцены
+  if (n.recv && scenes.allowedNotes([n], [...allowApps]).length) {  // свежее и разрешённое — поверх изображения
+    noteHost().popup();
+    if (!scene) { newFrame = true; frameWake?.(); }  // трансляция: кадр с уведомлением — сразу, не ждать нового кадра видео
+  }
   feedLive("notify");
 }
 function onSnapshot(list) {
@@ -1286,21 +1426,17 @@ function onSnapshot(list) {
   feedLive("notify");
 }
 
-// --- панель: состояние источника и белый список приложений ---
+// --- состояние источников, блок «Уведомления» и белый список приложений ---
 
-function renderLive() {
-  const box = $("sceneLive");
-  box.hidden = !scene || !(scene.source.live || scene.overlay.on);
-  if (box.hidden) return;
-  // у часов с уведомлениями поверх — состояние источника уведомлений
-  const src = scene.source.live ? scene.source : scenes.SOURCES.find((x) => x.id === "notify");
-  const st = eventsErr ? { available: false, reason: "нет связи с start_web.py", hint: "" } : live.status[src.id];
-  const el = $("liveStatus"), head = document.createElement("b");
+/** Состояние источника sourceId в el: доступен / недоступен с подсказкой (команду pip можно скопировать). */
+function paintStatus(el, sourceId, okText) {
+  const st = eventsErr ? { available: false, reason: "нет связи с start_web.py", hint: "" } : live.status[sourceId];
+  const head = document.createElement("b");
   el.replaceChildren(head);
-  if (!st) { head.className = "warn"; head.textContent = "Подключение…"; }
+  if (!st) { head.className = "warn"; head.textContent = events ? "Подключение…" : "Выключено"; }
   else if (st.available) {
-    head.className = "ok"; head.textContent = src === scene.source ? "● Источник доступен" : "● Уведомления доступны";
-    if (src.id === "media" && live.media && !live.media.title) {  // частый вопрос: музыка играет, а экран пустой
+    head.className = "ok"; head.textContent = okText;
+    if (sourceId === "media" && live.media && !live.media.title) {  // частый вопрос: музыка играет, а экран пустой
       el.append(document.createElement("br"), "Сейчас Windows не видит ни одного плеера. Источник берёт трек из системной " +
         "панели медиа (клавиши громкости, значок звука): Edge, Chrome, Spotify, Яндекс Музыка-приложение туда пишут; " +
         "некоторые браузеры (например, Яндекс Браузер) — нет. Проверьте, появляется ли трек в этой панели.");
@@ -1322,9 +1458,40 @@ function renderLive() {
       } else el.append(st.hint);
     }
   }
-  $("liveApps").hidden = !wantNotes();
-  if (wantNotes()) renderApps();
 }
+
+/** В редакторе «Сцена» — состояние источника с живыми данными («Сейчас играет», «Уведомления»). */
+function renderLive() {
+  const box = $("sceneLive");
+  box.hidden = !draft?.source.live;
+  if (box.hidden) return;
+  paintStatus($("liveStatus"), draft.sourceId, "● Источник доступен");
+  $("liveNotifyHint").hidden = draft.sourceId !== "notify";
+}
+
+/** Блок «Уведомления»: показ поверх изображения, состояние источника, приложения. */
+function renderNotes() {
+  const o = overlay();
+  $("ovOn").checked = o.on;
+  $("ovStyle").value = o.style;
+  $("ovSecs").value = o.secs;
+  $("ovSecsV").textContent = o.secs;
+  $("ovStyle").disabled = $("ovSecs").disabled = !o.on;
+  paintStatus($("noteStatus"), "notify", "● Уведомления доступны");
+  renderApps();
+}
+
+for (const [v, t] of scenes.OVERLAY_STYLES) $("ovStyle").add(new Option(t, v));
+const setOverlay = (o) => { noteHost().setOverlay(o); renderNotes(); newFrame = true; sceneWake(); };
+$("ovOn").onchange = () => {
+  setOverlay({ on: $("ovOn").checked });
+  log(`уведомления поверх изображения: ${overlay().on ? "включены" : "выключены"}`);
+  syncEvents();
+};
+$("ovStyle").onchange = () => setOverlay({ style: $("ovStyle").value });
+$("ovSecs").oninput = () => setOverlay({ secs: +$("ovSecs").value });
+renderNotes();
+syncEvents();  // уведомления поверх по умолчанию включены — слушаем ПК сразу, ещё до выбора источника
 
 function renderApps() {
   const box = $("liveAppList");

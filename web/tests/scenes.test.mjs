@@ -124,7 +124,7 @@ for (const src of sc.SOURCES.filter((x) => !x.later)) for (const k of src.skins)
   assert.deepEqual([c.sourceId, c.skinId, c.themeId], ["notify", "feed", "amber"]);
   assert.throws(() => c.importObj({ espdisp: "scene", source: "media", skin: "card" }));
   assert.deepEqual(JSON.parse(JSON.stringify(c.exportObj())), { espdisp: "scene", version: 1, source: "notify", skin: "feed", theme: "amber", params: {},
-    overlay: { on: true, secs: 8 } });
+    overlay: { on: true, secs: 8, style: "bottom" } });
 }
 
 // ---------- «Сейчас играет»: позиция досчитывается ----------
@@ -346,11 +346,13 @@ for (const [id, datas] of [["media", mediaData], ["notify", noteData]]) {
 {
   const mm = new Map(), st = { get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) };
   const s6 = new sc.Scene(st);
-  assert.deepEqual(s6.overlay, { on: true, secs: 8 });  // по умолчанию включено
+  assert.deepEqual(s6.overlay, { on: true, secs: 8, style: "bottom" });  // по умолчанию включено, полосой снизу
   s6.setOverlay({ secs: 1000 }); assert.equal(s6.overlay.secs, 120);
   s6.setOverlay({ secs: 0 }); assert.equal(s6.overlay.secs, 3);
-  s6.setOverlay({ secs: 10, on: "да" }); assert.deepEqual(s6.overlay, { on: true, secs: 10 });  // не bool — не меняет
-  assert.deepEqual(new sc.Scene(st).overlay, { on: true, secs: 10 });  // запомнилось
+  s6.setOverlay({ secs: 10, on: "да", style: "сбоку" }); assert.deepEqual(s6.overlay, { on: true, secs: 10, style: "bottom" });  // неверное — не меняет
+  s6.setOverlay({ style: "full" });
+  assert.deepEqual(new sc.Scene(st).overlay, { on: true, secs: 10, style: "full" });  // запомнилось, общее для всех экземпляров
+  assert.deepEqual(sc.readOverlay(st), s6.overlay);
   // часы; приходит уведомление — 10 с рисуется карточка, потом снова часы
   const note = { status: { available: true }, allowed: 1, items: [mkNote(1, "Новое сообщение", "Привет", "Telegram", { recv: nowT })] };
   s6.feed("notify", note);
@@ -374,11 +376,41 @@ for (const [id, datas] of [["media", mediaData], ["notify", noteData]]) {
   // выключено — popup ничего не делает; у источника «Уведомления» — тоже (он и так их показывает)
   s6.setOverlay({ on: false }); s6.popup(nowT); assert.ok(!s6.popping(nowT + 1));
   s6.setOverlay({ on: true }); s6.setSource("notify"); s6.popup(nowT); assert.ok(!s6.popping(nowT + 1));
+  // полоса: часы остаются, уведомление внизу или вверху, текст внутри полосы
+  s6.setSource("clock");
+  for (const [style, top] of [["bottom", false], ["top", true]]) {
+    s6.setOverlay({ style }); s6.popup(nowT);
+    for (const [W, H] of [[480, 320], [320, 480]]) {
+      c = ctx(); s6.draw(c, W, H, nowT + 500);
+      const t = c.calls.text, mine = t.filter((x) => x.t.includes("Новое сообщение"));
+      assert.equal(mine.length, 1, `${style}: заголовок в полосе`);
+      assert.ok(t.some((x) => /^\d$/.test(x.t)), `${style}: часы под полосой остались`);  // цифры часов — по одной
+      const h = Math.max(36, Math.min(W, H) * 0.32);
+      assert.ok(top ? mine[0].y <= h : mine[0].y >= H - h, `${style} ${W}x${H}: заголовок в своей полосе (y ${mine[0].y})`);
+      for (const x of t) assert.ok(x.x0 >= -1 && x.x1 <= W + 1, `${style}: за краем «${x.t}»`);
+    }
+  }
+  // длинные и пустые строки в полосе не вылезают
+  for (const n of [mkNote(1, LONG, LONG, LONG), mkNote(2, "", "", ""), mkNote(3, "😀".repeat(50), "", "A")]) {
+    c = ctx(); sc.drawNoteStrip(c, n, sc.THEMES.night, 480, 320, false, nowT);
+    for (const x of c.calls.text) assert.ok(x.x0 >= -1 && x.x1 <= 481 && x.y >= 320 - 103, `полоса: «${x.t.slice(0, 20)}»`);
+  }
+  // трансляция экрана: отдельный экземпляр показывает поверх при любом выбранном источнике, рисует поверх кадра
+  const s8 = new sc.Scene(st, { stream: true });
+  s8.setSource("notify"); s8.feed("notify", note); s8.setOverlay({ on: true, style: "bottom" });
+  s8.popup(nowT); assert.ok(s8.popping(nowT + 1));
+  c = ctx(); s8.drawPopup(c, 320, 213, nowT + 100);
+  assert.ok(c.calls.text.some((x) => x.t.includes("Новое сообщение")), "поверх кадра трансляции");
+  c = ctx(); s8.drawPopup(c, 320, 213, nowT + 20000);
+  assert.equal(c.calls.text.length, 0, "показ кончился — кадр не трогаем");
+  s8.setOverlay({ style: "full" }); s8.popup(nowT);
+  c = ctx(); s8.drawPopup(c, 480, 320, nowT + 100);
+  assert.ok(c.calls.text.some((x) => x.t.includes("Новое сообщение")), "карточкой поверх кадра");
   // экспорт и импорт переносят настройку
-  s6.setSource("clock"); s6.setOverlay({ on: false, secs: 20 });
+  s6.setSource("clock"); s6.setOverlay({ on: false, secs: 20, style: "top" });
   const e = s6.exportObj(), mm2 = new Map(), s7 = new sc.Scene({ get: (k) => mm2.get(k) || "", set: (k, v) => mm2.set(k, v) });
   s7.importObj(JSON.parse(JSON.stringify(e)));
-  assert.deepEqual(s7.overlay, { on: false, secs: 20 });
+  assert.deepEqual(s7.overlay, { on: false, secs: 20, style: "top" });
 }
 // Telegram в белом списке — заранее, по имени или идентификатору
 {
