@@ -1,3 +1,5 @@
 # Страница одним файлом (tools/build_web_single.py)
 dist/
 __pycache__/
+.idea
+/.claude/launch.json
