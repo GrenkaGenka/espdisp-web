@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>espdisp — из браузера</title>
+<title>espdisp — трансляция на дисплей</title>
 <style>
   :root {
     --bg: #f6f7f9; --panel: #ffffff; --text: #1c1f24; --muted: #646b75; --line: #d9dde3;
@@ -16,257 +16,349 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
-  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
-  h1 { font-size: 20px; margin: 4px 0 2px; }
-  .sub { color: var(--muted); margin: 0 0 16px; }
-  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  [hidden] { display: none !important; }
   button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line);
            background: var(--panel); color: var(--text); cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button:disabled { opacity: .5; cursor: default; }
-  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; }
-  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
-  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
-              margin: 0 0 8px; font-weight: 600; }
-  .src { position: relative; background: #000; border-radius: 4px; min-height: 160px;
-         display: flex; align-items: center; justify-content: center; }
-  .src video { max-width: 100%; max-height: 60vh; display: block; }
-  .src [hidden] { display: none; }  /* display: block выше перебивал hidden: пустое video сдвигало превью сцены */
-  .src canvas { position: absolute; cursor: crosshair; }
-  .src .zoom { position: absolute; top: 6px; right: 6px; z-index: 2; padding: 2px 8px; font-size: 16px; line-height: 1.2; }
-  .src .empty { color: #8b929c; padding: 40px 12px; text-align: center; }
-  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
-  label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0; }
-  select, input[type=number] { font: inherit; padding: 4px 6px; border-radius: 5px; border: 1px solid var(--line);
-                               background: var(--bg); color: var(--text); width: 150px; }
-  input[type=range] { width: 150px; }
-  #out { image-rendering: pixelated; width: 320px; max-width: 100%; background: #000;
-         border-radius: 4px; display: block; margin: 0 auto; }
-  .stats { font: 12px/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap; margin-top: 8px; }
+  button.link { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; font-size: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .grow { flex: 1; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+
+  /* шапка: разделы и то, что нужно всегда, — состояние и «Старт» */
+  .top { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); }
+  .top .in { max-width: 1240px; margin: 0 auto; padding: 8px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  .brand { font-size: 17px; font-weight: 700; }
+  .tabs { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+          overflow-x: auto; max-width: 100%; }
+  .tabs [role=tab] { border: 0; background: none; padding: 6px 14px; border-radius: 6px; font-weight: 600; color: var(--muted);
+                     display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .tabs [role=tab][aria-selected=true] { background: var(--accent); color: #fff; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); display: inline-block; flex: none; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.err { background: var(--err); }
+  .tabs [aria-selected=true] .dot { box-shadow: 0 0 0 1.5px #fff; }
+  .top .run { display: flex; align-items: center; gap: 10px; margin-left: auto; }
   .status { font-weight: 600; }
   .status.ok { color: var(--ok); } .status.warn { color: var(--warn); } .status.err { color: var(--err); }
-  .wifi { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 16px; }
-  @media (max-width: 820px) { .wifi { grid-template-columns: 1fr; } }
-  .wifi input[type=text], .wifi input[type=password], .wifi select { width: 100%; max-width: 280px; }
-  .wifi .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
-  #wifiState { font-weight: 600; }
-  #wifiState.ok { color: var(--ok); } #wifiState.warn { color: var(--warn); } #wifiState.err { color: var(--err); }
-  .net { margin: -4px 0 12px; }
-  .net[hidden] { display: none; }
-  .net .devs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-  .net .devs button { text-align: left; line-height: 1.3; }
-  .net .devs small { color: var(--muted); }
-  .net input { font: inherit; padding: 6px 8px; border-radius: 5px; border: 1px solid var(--line);
-               background: var(--bg); color: var(--text); width: 220px; }
-  .scene { margin: -4px 0 12px; }
-  .scene[hidden] { display: none; }
-  .scene .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
-  .scene .skins button { padding: 6px; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; }
-  .scene .skins button.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-  .scene .skins canvas { width: 132px; border-radius: 3px; display: block; background: #000; }
-  .scene .set { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 24px; }
-  @media (max-width: 820px) { .scene .set { grid-template-columns: 1fr; } }
-  .scene input[type=text] { font: inherit; padding: 4px 6px; border-radius: 5px; border: 1px solid var(--line);
-                            background: var(--bg); color: var(--text); width: 260px; max-width: 100%; }
-  .scene input[type=color] { width: 44px; height: 26px; padding: 0 2px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); }
+
+  /* слева — раздел, справа — монитор: что выбрано и что на плате (как Preview/Program в видеомикшерах) */
+  main { max-width: 1240px; margin: 0 auto; padding: 12px 16px 24px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 440px); gap: 12px; align-items: start; }
+  .stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .monitor { position: sticky; top: 64px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } .monitor { position: static; order: -1; } .top { position: static; } }
+  @media (max-width: 900px) and (min-width: 560px) {
+    .monitor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+    .monitor .panel + .panel { margin-top: 0; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+              margin: 0 0 8px; font-weight: 600; }
+  .panel h2 .out { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--text); }
+  .panel h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 4px; font-weight: 600; }
+  .panel h3:first-child { margin-top: 0; }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 24px; }
+  @media (max-width: 1100px) { .cols { grid-template-columns: 1fr; } }
+  .form { max-width: 440px; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0; }
+  select, input[type=number], input[type=text], input[type=password], input:not([type]) {
+    font: inherit; padding: 4px 6px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  select, input[type=number] { width: 170px; }
+  input[type=range] { width: 130px; }
+  input[type=color] { width: 44px; height: 26px; padding: 0 2px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); }
+
+  /* монитор */
+  .src { position: relative; background: #000; border-radius: 4px; min-height: 160px;
+         display: flex; align-items: center; justify-content: center; }
+  .src video { max-width: 100%; max-height: 42vh; display: block; }
+  .src video.off { position: absolute; width: 2px; height: 2px; opacity: 0; pointer-events: none; }  /* захват идёт, но превью другое */
+  .src #sel { position: absolute; cursor: crosshair; }
+  .src .prev { max-width: 100%; max-height: 42vh; height: auto; display: block; }
+  .src .zoom { position: absolute; top: 6px; right: 6px; z-index: 2; padding: 2px 8px; font-size: 16px; line-height: 1.2; }
+  .src .empty { color: #8b929c; padding: 32px 12px; text-align: center; }
+  .src .empty button { margin-top: 10px; }
+  #out { image-rendering: pixelated; width: 320px; max-width: 100%; background: #000;
+         border-radius: 4px; display: block; margin: 0 auto; }
+  .monitor .panel + .panel { margin-top: 12px; }
+  .stats { font: 12px/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap; margin-top: 8px; overflow-wrap: anywhere; }
+
+  /* источники: экран и сцены — один список */
+  .srcs { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-bottom: 10px; }
+  .srcs button { text-align: left; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; line-height: 1.3; font-weight: 600; }
+  .srcs button[aria-checked=true] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .srcs small { color: var(--muted); font-size: 12px; font-weight: 400; }
+  .srcs small.on { color: var(--ok); font-weight: 600; } .srcs small.pause { color: var(--warn); }
+  .head { border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 10px; }
+  #srcState.dirty { color: var(--warn); font-weight: 600; }
+  .skins button { padding: 6px; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; }
+  .skins button.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .skins canvas { width: 132px; border-radius: 3px; display: block; background: #000; }
+  .scene input[type=text] { width: 260px; max-width: 100%; }
   .scene .color { display: flex; gap: 6px; align-items: center; }
   .scene .color button { padding: 2px 8px; font-size: 12px; }
+
   .live { margin: 0 0 10px; line-height: 1.5; }
   .live .ok { color: var(--ok); } .live .warn { color: var(--warn); } .live .err { color: var(--err); }
   .live code { display: inline-block; max-width: 100%; margin: 4px 6px 0 0; padding: 2px 6px; border-radius: 4px;
-                      background: var(--bg); border: 1px solid var(--line); font: 12px/1.5 ui-monospace, Consolas, monospace;
-                      user-select: all; overflow-wrap: anywhere; }
+               background: var(--bg); border: 1px solid var(--line); font: 12px/1.5 ui-monospace, Consolas, monospace;
+               user-select: all; overflow-wrap: anywhere; }
   .live button { padding: 2px 8px; font-size: 12px; }
-  .panel h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 0 4px; font-weight: 600; }
   #liveAppList { max-height: 190px; overflow: auto; }
-  .scene .head { justify-content: space-between; }
-  .scene .head .row { margin: 0; }
-  #sceneState.dirty { color: var(--warn); font-weight: 600; }
-  #draftPrev { width: 100%; max-width: 360px; height: auto; background: #000; border-radius: 4px; display: block; }
-  .panel h2 .out { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--text); }
-  .src #scenePrev { position: static; cursor: default; max-width: 100%; max-height: 60vh; height: auto; min-width: 0; }
+
+  /* подключение */
+  .devs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .devs button { text-align: left; line-height: 1.3; }
+  .devs small { color: var(--muted); }
+  #netHost { width: 230px; padding: 6px 8px; }
+  #connInfo b.ok, #wifiState.ok { color: var(--ok); }
+  #connInfo b.warn, #wifiState.warn { color: var(--warn); }
+  #connInfo b.err, #wifiState.err { color: var(--err); }
+  #wifiState { font-weight: 600; }
+  .wifi input[type=text], .wifi input[type=password], .wifi select { width: 100%; max-width: 260px; }
+
+  .logbox { margin-top: 12px; }
+  .logbox summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap;
+                    overflow: hidden; text-overflow: ellipsis; }
+  .logbox summary span { font-weight: 400; margin-left: 8px; }
+  .logbox[open] summary span { display: none; }
+  #log { font: 12px/1.5 ui-monospace, Consolas, monospace; max-height: 220px; overflow: auto;
+         color: var(--muted); white-space: pre-wrap; margin: 8px 0 0; }
+
   .picker { position: fixed; inset: 0; z-index: 10; background: #000; display: flex; flex-direction: column; }
-  .picker[hidden] { display: none; }
   .pbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: #15181d; color: #e6e8eb; }
-  .pbar .grow { flex: 1; }
   .pbar b { font-variant-numeric: tabular-nums; }
   .pbar button { background: #23272e; color: #e6e8eb; border-color: #3a404a; }
   .pbar button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   #pcv { flex: 1; min-height: 0; width: 100%; cursor: crosshair; touch-action: none; outline: none; }
   .phint { color: #9aa1ab; font-size: 12px; padding: 6px 12px 10px; background: #15181d; }
-  #log { font: 12px/1.5 ui-monospace, Consolas, monospace; max-height: 140px; overflow: auto;
-         color: var(--muted); white-space: pre-wrap; margin: 0; }
 </style>
 </head>
 <body>
-<main>
-  <h1>espdisp — трансляция из браузера</h1>
-  <p class="sub">Вкладка, окно или экран → дисплей ESP32-C6 по USB (Web Serial, Chrome/Edge). Тот же протокол ESPD, что у host-приложения.</p>
+<header class="top">
+  <div class="in">
+    <span class="brand">espdisp</span>
+    <nav class="tabs" role="tablist" aria-label="Разделы">
+      <button role="tab" id="tabConn" data-tab="conn" aria-controls="pConn">Подключение <i class="dot" id="connDot"></i></button>
+      <button role="tab" id="tabSrc" data-tab="src" aria-controls="pSrc">Источник</button>
+      <button role="tab" id="tabSet" data-tab="set" aria-controls="pSet">Настройки</button>
+    </nav>
+    <div class="run">
+      <span id="status" class="status">не подключено</span>
+      <button id="btnRun" disabled>Старт</button>
+    </div>
+  </div>
+</header>
 
-  <div class="bar">
-    <button id="btnPort" class="primary">1. Плата по USB</button>
-    <button id="btnNet" class="primary">1. Плата по Wi-Fi</button>
-    <button id="btnSrc">2. Вкладка, окно или экран</button>
-    <button id="btnPart">2. Часть экрана</button>
-    <button id="btnScene" title="Настроить сцену — часы, музыку, уведомления; на плату она попадёт по «Применить»">2. Сцена</button>
-    <button id="btnCapBack" hidden>↩ Захват на плату</button>
-    <button id="btnRun" disabled>Старт</button>
-    <span id="status" class="status">не подключено</span>
+<main>
+<div class="layout">
+  <div class="stack">
+    <div role="tabpanel" id="pConn" aria-labelledby="tabConn" class="stack">
+      <section class="panel">
+        <h2>Плата</h2>
+        <div class="live" id="connInfo"><b>не подключена</b> — выберите порт USB или плату в сети</div>
+        <div class="cols">
+          <div>
+            <h3>По USB</h3>
+            <button id="btnPort" class="primary">Выбрать порт USB…</button>
+            <div class="hint">Chrome или Edge (Web Serial). Кабель вынули и вставили — страница переподключится сама.
+              COM-порт платы занимает одна программа: эта страница или host-приложение espdisp.</div>
+          </div>
+          <div>
+            <h3>По Wi-Fi</h3>
+            <div id="netInfo" class="hint" style="margin-top:0">Поиск плат в сети…</div>
+            <div class="devs" id="netList"></div>
+            <div class="row">
+              <input id="netHost" placeholder="espdisp.local или 192.168.1.84" spellcheck="false" autocomplete="off" aria-label="Адрес платы">
+              <button id="netGo" class="primary">Подключить</button>
+              <button id="netFind">Искать снова</button>
+            </div>
+            <div class="hint">Плата должна быть в той же сети, что и компьютер; сеть платы задаётся по USB —
+              <button class="link" data-goto="set">Настройки → Wi-Fi платы</button>. Пакеты идут через локальный сервер
+              start_web.py: его окно не закрывайте.</div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div role="tabpanel" id="pSrc" aria-labelledby="tabSrc" hidden>
+      <section class="panel">
+        <h2>Источник изображения</h2>
+        <div class="srcs" id="srcList" role="radiogroup" aria-label="Источник изображения"></div>
+        <div class="row head">
+          <span id="srcState" class="hint" style="margin:0"></span>
+          <span class="grow"></span>
+          <button id="srcCancel" title="Вернуть настройки, которые сейчас на плате">Отменить</button>
+          <button id="srcApply" class="primary">Применить</button>
+        </div>
+
+        <div id="capBox">
+          <div class="row" style="margin-top:0"><span id="capInfo"></span>
+            <button id="btnSrc" title="Выбрать другую вкладку, окно или экран">Сменить…</button></div>
+          <h3>Область</h3>
+          <div class="row"><span id="regionInfo">весь кадр</span>
+            <span class="grow"></span>
+            <button id="btnArea" title="Выбрать область на весь экран компьютера — точнее, чем в превью">Выбрать область ⤢</button>
+            <button id="btnFull" title="Транслировать кадр целиком">Весь кадр</button></div>
+          <h3>Кадр для платы</h3>
+          <div class="form">
+            <label>Режим
+              <select id="mode">
+                <option value="fit">fit — вписать с полями</option>
+                <option value="fill">fill — заполнить, обрезать</option>
+                <option value="stretch">stretch — растянуть</option>
+              </select></label>
+            <label title="Кадр сжимается на ПК и передаётся меньше экрана; плата растягивает его на весь экран — меньше байт и декода, выше fps">Разрешение
+              <select id="scale">
+                <option value="0">максимальное</option>
+                <option value="3">в 1.5 раза меньше</option>
+                <option value="1">в 2 раза меньше</option>
+                <option value="2">в 4 раза меньше</option>
+              </select></label>
+            <label>Кадров/с <input id="fps" type="number" min="1" max="60" value="30"></label>
+          </div>
+          <div class="hint">Область можно выделить прямо в превью «Источник»: тяните мышью — размер кратен экрану платы
+            (×1 — пиксель в пиксель, ×2 …), Shift — свободная рамка; внутри рамки — переместить, за угол — изменить размер,
+            колесо — масштаб, двойной щелчок — весь кадр. Качество JPEG — в
+            <button class="link" data-goto="set">Настройки → Дисплей и передача</button>.</div>
+        </div>
+
+        <div id="sceneBox" class="scene" hidden>
+          <h3>Скин</h3>
+          <div class="row skins" id="sceneSkins"></div>
+          <div class="cols">
+            <div>
+              <h3>Вид</h3>
+              <div class="form">
+                <label>Тема <select id="sceneTheme"></select></label>
+                <div id="sceneParams"></div>
+              </div>
+              <div class="row">
+                <button id="sceneReset" title="Вернуть настройки этого скина по умолчанию">Сбросить</button>
+                <button id="sceneExport" title="Сохранить источник, скин, тему и настройки в файл">Экспорт</button>
+                <button id="sceneImport" title="Загрузить настройки сцены из файла">Импорт</button>
+                <input id="sceneFile" type="file" accept=".json,application/json" hidden>
+              </div>
+            </div>
+            <div>
+              <div id="sceneLive" hidden>
+                <h3>Данные с компьютера</h3>
+                <div class="live" id="liveStatus"></div>
+                <div class="hint" id="liveNotifyHint" hidden>Какие приложения показывать и показ поверх изображения —
+                  <button class="link" data-goto="set">Настройки → Уведомления</button>.</div>
+              </div>
+              <div class="hint">Правки копятся здесь и видны в превью «Источник»; «Применить» выводит сцену на плату
+                (захват экрана при этом встаёт на паузу — вернуть его: источник «Экран» → «Показать на плате»),
+                «Отменить» возвращает то, что на плате. Передача («Старт») при переключениях не прерывается. На плату
+                уходят только изменившиеся области: мелкие — без потерь (RAW565), крупные — JPEG. Сцены рассчитаны на
+                экран 480×320.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div role="tabpanel" id="pSet" aria-labelledby="tabSet" class="stack" hidden>
+      <section class="panel">
+        <h2>Дисплей и передача</h2>
+        <div class="form">
+          <label>Ориентация
+            <select id="rot">
+              <option value="1">ландшафт</option>
+              <option value="3">ландшафт 180°</option>
+              <option value="0">портрет</option>
+              <option value="2">портрет 180°</option>
+            </select></label>
+          <label>Качество JPEG <span><input id="q" type="range" min="40" max="95" value="92"> <b id="qv">92</b></span></label>
+          <label title="Снижать качество, если плата или канал не успевают (трансляция экрана)">Адаптивное качество
+            <input id="adapt" type="checkbox" checked></label>
+        </div>
+        <div class="hint">Ориентация меняется на плате сразу (нужно подключение). Качество JPEG — для трансляции экрана
+          и крупных областей сцен; адаптивное качество при трансляции экрана опускает его, пока плата или канал не успевают.</div>
+      </section>
+
+      <section class="panel" id="notifyBox">
+        <h2>Уведомления</h2>
+        <div class="cols">
+          <div>
+            <div class="form">
+              <label title="Свежее уведомление от отмеченного приложения ненадолго показывается поверх трансляции экрана или сцены">
+                Показывать поверх изображения <input id="ovOn" type="checkbox"></label>
+              <label>Вид <select id="ovStyle"></select></label>
+              <label>Показывать, с <span><input id="ovSecs" type="range" min="3" max="60" step="1"> <b id="ovSecsV"></b></span></label>
+            </div>
+            <div class="live" id="noteStatus"></div>
+            <div class="hint">Работает и при трансляции экрана, и в сценах (кроме источника «Уведомления» — он показывает их сам).
+              Полоса почти не закрывает картинку; карточка — скин и настройки источника «Уведомления»
+              (<button class="link" data-goto="src" data-src="notify">Источник → Уведомления</button>).
+              Нужен start_web.py с пакетом PyWinRT (Windows) — состояние выше.</div>
+          </div>
+          <div>
+            <h3>Приложения</h3>
+            <div id="liveAppList"></div>
+            <div class="hint">Показываются только отмеченные приложения — по умолчанию не отмечено ни одно. Список складывается из
+              пришедших уведомлений. Текст уведомлений хранится только в памяти и в журнал страницы не пишется.<br>
+              Telegram Desktop по умолчанию показывает свои окна, и Windows их не видит: в Telegram включите системные
+              уведомления (Настройки → Уведомления и звуки). Пока окно Telegram активно, он уведомлений не шлёт.</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel wifi">
+        <h2>Wi-Fi платы</h2>
+        <div class="row" style="margin-top:0">
+          <span id="wifiState">подключите плату по USB</span>
+          <span class="grow"></span>
+          <button id="wifiRefresh" disabled>Обновить</button>
+          <button id="wifiPower" disabled title="По USB плата сама выключает Wi-Fi — он мешает потоку. Включить — на время работы с платой">Включить wifi</button>
+        </div>
+        <div class="cols">
+          <div>
+            <div class="row"><button id="wifiScan" disabled>Найти сети</button>
+              <select id="wifiList" hidden aria-label="Найденные сети"><option value="">— выберите сеть —</option></select></div>
+            <label>Имя сети <input id="wifiSsid" type="text" maxlength="32" autocomplete="off" spellcheck="false"></label>
+            <label>Пароль <input id="wifiPass" type="password" maxlength="64" autocomplete="new-password"></label>
+            <label>Показать пароль <input id="wifiShow" type="checkbox"></label>
+            <div class="row"><button id="wifiSave" class="primary" disabled>Сохранить и подключить</button>
+              <button id="wifiForget" disabled>Забыть сеть</button></div>
+          </div>
+          <div class="hint">Настройка — только по USB. Сеть сохраняется в памяти платы (NVS), переживает перезагрузку и
+            перепрошивку и важнее include/secrets.h; пароль плата обратно не отдаёт. Пустой пароль — открытая сеть.
+            По USB плата радио не использует: при подключении оно выключается (так поток стабильнее). «Включить wifi» —
+            запустить его на время работы с платой; следующее подключение по USB выключит его снова.
+            «Забыть сеть» — вернуться к include/secrets.h (если он был при сборке).
+            После подключения трансляция по Wi-Fi: <code>python -m espdisp --host espdisp.local</code>.</div>
+        </div>
+      </section>
+    </div>
   </div>
 
-  <section class="panel net" id="netBox" hidden>
-    <h2>Плата по Wi-Fi</h2>
-    <div id="netInfo" class="hint">Поиск плат в сети…</div>
-    <div class="devs" id="netList"></div>
-    <div class="bar" style="margin:0">
-      <input id="netHost" placeholder="espdisp.local или 192.168.1.84" spellcheck="false" autocomplete="off">
-      <button id="netGo" class="primary">Подключить</button>
-      <button id="netFind">Искать снова</button>
-      <button id="wifiPower" disabled title="По USB плата сама выключает Wi-Fi — он мешает потоку. Работает при подключении платы по USB">Включить wifi</button>
-      <button id="netCancel">Закрыть</button>
-    </div>
-    <div class="hint">Плата должна быть в той же сети, что и компьютер (сеть задаётся по USB — блок «Wi-Fi платы» ниже).
-      Пакеты идут через локальный сервер start_web.py: его окно не закрывайте.</div>
-  </section>
-
-  <section class="panel scene" id="sceneBox" hidden>
-    <h2>Сцена</h2>
-    <div class="row head">
-      <div class="row" id="sceneSrcs"></div>
-      <div class="row">
-        <span id="sceneState" class="hint"></span>
-        <button id="sceneCancel" title="Вернуть настройки, которые сейчас на плате">Отменить</button>
-        <button id="sceneApply" class="primary">Применить</button>
-      </div>
-    </div>
-    <div class="row skins" id="sceneSkins"></div>
-    <div class="set">
-      <div>
-        <label>Тема <select id="sceneTheme"></select></label>
-        <div id="sceneParams"></div>
-      </div>
-      <div>
-        <canvas id="draftPrev"></canvas>
-        <div class="hint" id="draftHint">Превью настроек. На плату они попадут по «Применить».</div>
-        <div class="row">
-          <button id="sceneReset" title="Вернуть настройки этого скина по умолчанию">Сбросить</button>
-          <button id="sceneExport" title="Сохранить источник, скин, тему и настройки в файл">Экспорт</button>
-          <button id="sceneImport" title="Загрузить настройки сцены из файла">Импорт</button>
-          <input id="sceneFile" type="file" accept=".json,application/json" hidden>
-          <button id="sceneClose">Свернуть</button>
-        </div>
-        <div id="sceneLive" hidden>
-          <div class="live" id="liveStatus"></div>
-          <div class="hint" id="liveNotifyHint" hidden>Какие приложения показывать и показ поверх изображения — в блоке
-            «Уведомления» ниже.</div>
-        </div>
-        <div class="hint">Правки копятся здесь и видны в превью выше; «Применить» выводит сцену на плату (захват экрана
-          при этом встаёт на паузу — вернуть его: «↩ Захват на плату»), «Отменить» возвращает то, что на плате.
-          Передача («Старт») при переключениях не прерывается. На плату уходят только изменившиеся области: мелкие — без
-          потерь (RAW565), крупные — JPEG с качеством из блока «Дисплей». Сцены рассчитаны на экран 480×320.</div>
-      </div>
-    </div>
-  </section>
-
-  <div class="grid">
+  <aside class="monitor" aria-label="Превью">
     <section class="panel">
-      <h2>Источник <span class="out" id="outName"></span></h2>
+      <h2>Источник <span class="out" id="prevName"></span></h2>
       <div class="src" id="srcBox">
-        <div class="empty" id="srcEmpty">«Вкладка, окно или экран» — трансляция целиком;<br>«Часть экрана» — выбрать экран и выделить на нём область;<br>
-          «Сцена» — часы и другие картинки, которые рисует сама страница</div>
-        <video id="video" muted playsinline hidden></video>
+        <div class="empty" id="srcEmpty">Вкладка, окно или экран ещё не выбраны<br>
+          <button id="srcPick" class="primary">Выбрать вкладку, окно или экран…</button></div>
+        <video id="video" class="off" muted playsinline></video>
         <canvas id="sel" hidden></canvas>
-        <canvas id="scenePrev" hidden></canvas>
-        <button id="btnArea" class="zoom" title="Увеличить: точнее выбрать область на весь экран" hidden>⤢</button>
+        <canvas id="draftPrev" class="prev" hidden></canvas>
+        <button id="btnZoom" class="zoom" title="Увеличить: точнее выбрать область на весь экран" hidden>⤢</button>
       </div>
-      <div class="hint" id="srcHint">Тяните мышью по картинке — область; размер кратен экрану платы (×1, ×2 …), Shift — свободная рамка.
-        Внутри рамки — переместить, за угол — изменить размер, колесо — масштаб, двойной щелчок — весь кадр.</div>
+      <div class="hint" id="srcHint"></div>
     </section>
-
     <section class="panel">
-      <h2>Дисплей</h2>
+      <h2>На плате <span class="out" id="outName"></span></h2>
       <canvas id="out" width="320" height="240"></canvas>
-      <label>Режим
-        <select id="mode">
-          <option value="fit">fit — вписать с полями</option>
-          <option value="fill">fill — заполнить, обрезать</option>
-          <option value="stretch">stretch — растянуть</option>
-        </select></label>
-      <label>Ориентация
-        <select id="rot">
-          <option value="1">ландшафт</option>
-          <option value="3">ландшафт 180°</option>
-          <option value="0">портрет</option>
-          <option value="2">портрет 180°</option>
-        </select></label>
-      <label title="Кадр сжимается на ПК и передаётся меньше экрана; плата растягивает его на весь экран — меньше байт и декода, выше fps">Разрешение
-        <select id="scale">
-          <option value="0">максимальное</option>
-          <option value="3">в 1.5 раза меньше</option>
-          <option value="1">в 2 раза меньше</option>
-          <option value="2">в 4 раза меньше</option>
-        </select></label>
-      <label>Кадров/с <input id="fps" type="number" min="1" max="60" value="30"></label>
-      <label>Качество JPEG <span><input id="q" type="range" min="40" max="95" value="92"> <b id="qv">92</b></span></label>
-      <label>Адаптивное качество <input id="adapt" type="checkbox" checked></label>
+      <div class="hint" id="outRun"></div>
       <div class="stats" id="stats">—</div>
     </section>
-  </div>
+  </aside>
+</div>
 
-  <section class="panel" id="notifyBox" style="margin-top:12px">
-    <h2>Уведомления</h2>
-    <div class="wifi">
-      <div>
-        <label title="Свежее уведомление от отмеченного приложения ненадолго показывается поверх трансляции экрана или сцены">
-          Показывать поверх изображения <input id="ovOn" type="checkbox"></label>
-        <label>Вид <select id="ovStyle"></select></label>
-        <label>Показывать, с <span><input id="ovSecs" type="range" min="3" max="60" step="1"> <b id="ovSecsV"></b></span></label>
-        <div class="live" id="noteStatus"></div>
-        <div class="hint">Работает и при трансляции экрана, и в сценах (кроме источника «Уведомления» — он показывает их сам).
-          Полоса почти не закрывает картинку; карточка — скин и настройки источника «Уведомления» из блока «Сцена».
-          Нужен start_web.py с пакетом PyWinRT (Windows) — состояние выше.</div>
-      </div>
-      <div>
-        <h3 style="margin-top:0">Приложения</h3>
-        <div id="liveAppList"></div>
-        <div class="hint">Показываются только отмеченные приложения — по умолчанию не отмечено ни одно. Список складывается из
-          пришедших уведомлений. Текст уведомлений хранится только в памяти и в журнал страницы не пишется.<br>
-          Telegram Desktop по умолчанию показывает свои окна, и Windows их не видит: в Telegram включите системные
-          уведомления (Настройки → Уведомления и звуки). Пока окно Telegram активно, он уведомлений не шлёт.</div>
-      </div>
-    </div>
-  </section>
-
-  <section class="panel" style="margin-top:12px">
-    <h2>Wi-Fi платы</h2>
-    <div class="row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <span id="wifiState">подключите плату по USB</span>
-      <button id="wifiRefresh" disabled>Обновить</button>
-    </div>
-    <div class="wifi">
-      <div>
-        <div class="row"><button id="wifiScan" disabled>Найти сети</button>
-          <select id="wifiList" hidden><option value="">— выберите сеть —</option></select></div>
-        <label>Имя сети <input id="wifiSsid" type="text" maxlength="32" autocomplete="off" spellcheck="false"></label>
-        <label>Пароль <input id="wifiPass" type="password" maxlength="64" autocomplete="new-password"></label>
-        <label>Показать пароль <input id="wifiShow" type="checkbox"></label>
-        <div class="row"><button id="wifiSave" class="primary" disabled>Сохранить и подключить</button>
-          <button id="wifiForget" disabled>Забыть сеть</button></div>
-      </div>
-      <div class="hint">Сеть сохраняется в памяти платы (NVS), переживает перезагрузку и перепрошивку и важнее
-        include/secrets.h. Настройка — только по USB; пароль плата обратно не отдаёт.
-        По USB плата радио не использует: при подключении оно выключается (так поток стабильнее). «Включить wifi» (блок «Плата по Wi-Fi»
-        выше) — запустить Wi-Fi на время работы с платой; следующее подключение по USB выключит его снова.
-        «Забыть сеть» — вернуться к include/secrets.h (если он был при сборке). Пустой пароль — открытая сеть.
-        После подключения трансляция по Wi-Fi: <code>python -m espdisp --host espdisp.local</code>.</div>
-    </div>
-  </section>
-
-  <section class="panel" style="margin-top:12px">
-    <h2>Журнал</h2>
-    <pre id="log"></pre>
-  </section>
+<details class="panel logbox" id="logBox">
+  <summary>Журнал<span id="logLast"></span></summary>
+  <pre id="log"></pre>
+</details>
 </main>
 
 <div class="picker" id="picker" hidden>
@@ -303,16 +395,54 @@ let qMax = 92, quality = 92, ctl = null;
 // паузе — вернуть его можно без повторного выбора окна. Редактор сцены правит черновик (draft) — на плату он попадает
 // только по «Применить»: так правки не мешают тому, что сейчас показывается (как Preview/Program в видеомикшерах).
 let scene = null;           // scenes.Scene на плате; null — на плате захват (или ничего)
+let srcSel = "screen";      // источник, выбранный во вкладке «Источник»: "screen" (захват) или id источника сцены
 let sceneKick = false, sceneWakeRes = null;
 /** Разбудить sceneLoop: сменились настройки, размер экрана, Старт/Стоп. Цикл занят отправкой — перерисует сразу после. */
 function sceneWake() { sceneKick = true; sceneWakeRes?.(); }
 
 function log(msg) {
-  const el = $("log");
-  el.textContent += `${new Date().toLocaleTimeString()}  ${msg}\n`;
+  const el = $("log"), line = `${new Date().toLocaleTimeString()}  ${msg}`;
+  el.textContent += `${line}\n`;
   el.scrollTop = el.scrollHeight;
+  $("logLast").textContent = line;  // журнал свёрнут — последняя запись видна в заголовке
 }
-function setStatus(text, cls = "") { const s = $("status"); s.textContent = text; s.className = `status ${cls}`; }
+function setStatus(text, cls = "") {
+  const s = $("status"); s.textContent = text; s.className = `status ${cls}`;
+  $("connDot").className = `dot ${cls}`;
+}
+
+// ---------- разделы: «Подключение», «Источник», «Настройки» ----------
+// Монитор справа («Источник» и «На плате») виден всегда; вкладки меняют только левую часть.
+
+const tabs = [...document.querySelectorAll("[role=tab]")];
+let tabNow = null;
+function showTab(name, focus = false) {
+  tabNow = name;
+  for (const t of tabs) {
+    const on = t.dataset.tab === name;
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+    $(t.getAttribute("aria-controls")).hidden = !on;
+    if (on && focus) t.focus();
+  }
+}
+for (const t of tabs) {
+  t.onclick = () => showTab(t.dataset.tab);
+  t.onkeydown = (e) => {  // стрелки, Home/End — как у вкладок по WAI-ARIA
+    const i = tabs.indexOf(t), n = tabs.length;
+    const j = { ArrowRight: i + 1, ArrowLeft: i - 1 + n, Home: 0, End: n - 1 }[e.key];
+    if (j === undefined) return;
+    e.preventDefault();
+    showTab(tabs[j % n].dataset.tab, true);
+  };
+}
+// ссылки между разделами: «Настройки → Wi-Fi платы» и т. п.; data-src — сразу выбрать источник
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("[data-goto]");
+  if (!a) return;
+  if (a.dataset.src) selectSource(a.dataset.src);
+  showTab(a.dataset.goto);
+});
 
 if (!("serial" in navigator)) {
   setStatus("USB недоступен (Web Serial — только Chrome/Edge); по Wi-Fi — можно", "warn");
@@ -379,6 +509,8 @@ async function connectLink() {
   applyCaps(caps);
   log(`подключено (${linkLabel()}): ${caps.firmware}, ${caps.profile}, ${caps.width}×${caps.height} rot ${caps.rotation}, буферов ${caps.rxBuffers}`);
   setStatus(`плата: ${caps.width}×${caps.height} · ${linkLabel()}`, "ok");
+  showConn("ok", `подключена ${link.kind === "wifi" ? `по Wi-Fi (${link.name})` : "по USB"}`,
+           `${caps.firmware} · ${caps.profile} · ${caps.width}×${caps.height}`);
   drawSel();
   if (link.kind === "usb") {
     wifiEnable(true);
@@ -396,8 +528,18 @@ async function useTarget(t) {
   link = null;
   target = t;
   setStatus("подключение…", "warn");
-  await connectLink();
+  showConn("warn", "подключение…");
+  try { await connectLink(); }
+  catch (e) { showConn("err", "не подключена", e.message); throw e; }
   updateButtons();
+  if (tabNow === "conn") showTab("src");  // следующий шаг — источник
+}
+
+/** Строка состояния во вкладке «Подключение». */
+function showConn(cls, head, more = "") {
+  const b = document.createElement("b");
+  b.className = cls; b.textContent = `● ${head}`;
+  $("connInfo").replaceChildren(b, more ? ` — ${more}` : "");
 }
 
 $("btnPort").onclick = async () => {
@@ -407,7 +549,6 @@ $("btnPort").onclick = async () => {
       filters: [{ usbVendorId: 0x303a }, { usbVendorId: 0x10c4 }, { usbVendorId: 0x1a86 }],
     });
     port = p;
-    $("netBox").hidden = true;
     await useTarget({ kind: "usb" });
   } catch (e) {
     log(`порт: ${e.message}`);
@@ -417,8 +558,7 @@ $("btnPort").onclick = async () => {
 
 // ---------- плата по Wi-Fi: поиск через start_web.py и подключение ----------
 
-$("btnNet").onclick = () => { $("netBox").hidden = false; $("netHost").value ||= store.get("espdisp.host"); findBoards(); };
-$("netCancel").onclick = () => { $("netBox").hidden = true; };
+$("netHost").value = store.get("espdisp.host");
 $("netFind").onclick = () => findBoards();
 $("netGo").onclick = () => connectWifi($("netHost").value.trim());
 $("netHost").addEventListener("keydown", (e) => { if (e.key === "Enter") $("netGo").click(); });
@@ -452,7 +592,6 @@ async function connectWifi(host) {
   try {
     await useTarget({ kind: "wifi", host });
     store.set("espdisp.host", host);
-    $("netBox").hidden = true;
   } catch (e) {
     log(`Wi-Fi: ${e.message}`);
     setStatus("не подключено", "err");
@@ -463,6 +602,7 @@ async function connectWifi(host) {
 navigator.serial?.addEventListener("disconnect", (e) => {
   if (e.target === port && link?.kind === "usb") {
     log("плата отключена"); setStatus("плата отключена — жду", "warn"); link && (link.alive = false);
+    showConn("warn", "плата отключена", "вставьте кабель — страница переподключится сама");
     wifiEnable(false); showWifi(null, "плата отключена");
   }
 });
@@ -484,11 +624,11 @@ async function reconnect() {
 
 // ---------- источник ----------
 
-$("btnSrc").onclick = () => openSource("browser", false);
-$("btnPart").onclick = () => openSource("monitor", true);
-$("btnArea").onclick = () => openPicker();
+$("btnSrc").onclick = $("srcPick").onclick = () => openSource();
+$("btnArea").onclick = $("btnZoom").onclick = () => openPicker();
+$("btnFull").onclick = () => setRegion(null);
 
-async function openSource(surface, pick) {
+async function openSource(surface = "browser") {
   try {
     stream?.getTracks().forEach((t) => t.stop());
     // CaptureController: после «Поделиться» Chrome по умолчанию переключается на захваченное окно/вкладку,
@@ -514,8 +654,8 @@ async function openSource(surface, pick) {
       updateButtons();
     };
     watchFrames(track);
+    srcSel = "screen";
     outputCapture();  // новый захват — сразу на плату (сцена, если была на плате, уступает место)
-    if (pick) openPicker();
   } catch (e) {
     log(`захват: ${e.message}`);
   }
@@ -674,7 +814,8 @@ function selScale() {
 }
 
 function drawSel() {
-  if (video.hidden) return;
+  $("regionInfo").textContent = stream ? describe(region) : "—";
+  if (video.classList.contains("off")) return;
   const { r } = selScale();
   const box = $("srcBox").getBoundingClientRect();
   sel.style.left = `${r.left - box.left}px`; sel.style.top = `${r.top - box.top}px`;
@@ -696,7 +837,7 @@ function setRegion(r) {
 attachSelector(sel, (e) => { const { k } = selScale(); return { x: e.offsetX * k, y: e.offsetY * k }; }, () => region, setRegion, () => selScale().k);
 sel.addEventListener("dblclick", () => setRegion(null));
 
-// --- полноэкранный выбор области («Часть экрана», кнопка ⤢ на превью) ---
+// --- полноэкранный выбор области (кнопка ⤢ на превью, «Выбрать область ⤢» у источника «Экран») ---
 
 const picker = $("picker"), pcv = $("pcv");
 let pRegion = null, pView = { s: 0, ox: 0, oy: 0, dpr: 1 }, pRaf = 0;  // s = 0 — ещё не нарисовано: мышь игнорируется
@@ -835,9 +976,10 @@ function encodeJpeg(q) {
 $("btnRun").onclick = () => (running ? stop() : start());
 function updateButtons() {
   $("btnRun").disabled = !(link && (stream || scene));
-  $("btnArea").hidden = !stream || !!scene;
   $("btnRun").textContent = running ? "Стоп" : "Старт";
   $("btnRun").className = running ? "" : "primary";
+  $("outRun").textContent = running ? "" : !link ? "Плата не подключена — «Подключение»."
+    : stream || scene ? "Передача остановлена — «Старт»." : "Выберите источник.";
 }
 function stop() { running = false; frameWake?.(); sceneWake?.(); updateButtons(); }
 
@@ -855,23 +997,82 @@ const trackLabel = () => {  // имя окна или вкладки бывае�
   return s.length > 48 ? `${s.slice(0, 47)}…` : s;
 };
 
-/** Источник и подписи под то, что сейчас на плате. */
+/** Превью «Источник» (выбранный источник), настройки выбранного источника, список источников и подпись «На плате». */
 function showOutput() {
-  const cap = !scene && !!stream;
-  video.hidden = sel.hidden = !cap;
-  $("scenePrev").hidden = !scene;
-  $("srcEmpty").hidden = !!(scene || stream);
-  $("btnCapBack").hidden = !(scene && stream);
-  $("btnCapBack").title = stream ? `Вернуть на плату захват «${trackLabel()}»` : "";
-  $("srcHint").textContent = scene
-    ? "Сцена на плате (превью 1:1). Править — «2. Сцена»; захват экрана на паузе — «↩ Захват на плату»."
-    : "Тяните мышью по картинке — область; размер кратен экрану платы (×1, ×2 …), Shift — свободная рамка. " +
-      "Внутри рамки — переместить, за угол — изменить размер, колесо — масштаб, двойной щелчок — весь кадр.";
-  for (const id of ["mode", "scale", "fps", "adapt"]) $(id).disabled = !!scene;  // у сцены свой темп и полный размер
-  $("outName").textContent = scene ? `— на плате сцена «${scene.source.name} · ${scene.skin.name}»`
-    : stream ? `— на плате захват «${trackLabel()}»` : "";
+  const scr = srcSel === "screen", cap = scr && !!stream;
+  video.classList.toggle("off", !cap);  // захват идёт и тогда, когда в превью сцена
+  sel.hidden = !cap;
+  $("btnZoom").hidden = !cap;
+  $("draftPrev").hidden = scr;
+  $("srcEmpty").hidden = !scr || !!stream;
+  $("capBox").hidden = !scr;
+  $("sceneBox").hidden = scr;
+  $("btnSrc").hidden = !stream;  // без захвата выбирает главная кнопка источника
+  $("btnArea").disabled = $("btnFull").disabled = !stream;
+  $("capInfo").textContent = stream ? `Захват: «${trackLabel()}» ${srcSize().w}×${srcSize().h}` : "Вкладка, окно или экран ещё не выбраны.";
+  $("outName").textContent = scene ? `— сцена «${scene.source.name} · ${scene.skin.name}»`
+    : stream ? `— захват «${trackLabel()}»` : "— ничего";
+  buildSrcList();
   if (cap) requestAnimationFrame(drawSel);
+  else drawSel();
   renderEditorState();
+}
+
+const plural = (n, one, few, many) => {
+  const a = n % 10, b = n % 100;
+  return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
+};
+
+/** Список источников: «Экран» и источники сцен — одна группа радиокнопок; под именем — что с источником сейчас. */
+function buildSrcList() {
+  const box = $("srcList");
+  const all = [{ id: "screen", name: "Экран" }, ...scenes.SOURCES.filter((s) => !s.later), ...scenes.SOURCES.filter((s) => s.later)];
+  box.replaceChildren();
+  for (const s of all) {
+    const b = document.createElement("button"), sub = document.createElement("small");
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", String(s.id === srcSel));
+    b.tabIndex = s.id === srcSel ? 0 : -1;
+    b.dataset.id = s.id;
+    if (s.later) { b.disabled = true; sub.textContent = "позже"; }
+    else if (s.id === "screen") {
+      sub.textContent = !stream ? "вкладка, окно, экран" : scene ? "на паузе" : "● на плате";
+      sub.className = !stream ? "" : scene ? "pause" : "on";
+    } else if (scene?.sourceId === s.id) { sub.textContent = "● на плате"; sub.className = "on"; }
+    else sub.textContent = `${s.skins.length} ${plural(s.skins.length, "скин", "скина", "скинов")}`;
+    b.append(s.name, sub);
+    b.onclick = () => selectSource(s.id);
+    box.append(b);
+  }
+}
+$("srcList").addEventListener("keydown", (e) => {  // стрелки — по источникам, как в группе радиокнопок
+  const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+  if (!d) return;
+  e.preventDefault();
+  const ids = [...$("srcList").querySelectorAll("button:not(:disabled)")].map((b) => b.dataset.id);
+  const id = ids[(ids.indexOf(srcSel) + d + ids.length) % ids.length];
+  selectSource(id);
+  $("srcList").querySelector(`[data-id="${id}"]`)?.focus();
+});
+
+/** Выбрать источник во вкладке «Источник». Сцена правится в черновике; если на плате ещё ничего нет — сразу на плату. */
+function selectSource(id) {
+  const ok = id === "screen" || scenes.SOURCES.some((s) => s.id === id && !s.later);
+  if (!ok) return;
+  srcSel = id;
+  store.set("espd.ui.src", id);
+  if (id !== "screen") {
+    draft ??= new scenes.Scene(draftStore);
+    if (id !== draft.sourceId) draft.setSource(id);
+    buildSceneUi();
+    if (!scene && !stream) applyDraft();  // на плате ещё ничего — сцене мешать нечему
+    draftLoop();
+  }
+  syncEvents();
+  feedLive("media");
+  feedLive("notify");
+  showOutput();
+  draftWakeFn?.();
 }
 
 /** На плату — захват экрана (он уже в stream). Сцена уходит с платы, но остаётся в редакторе. */
@@ -888,7 +1089,6 @@ function outputCapture() {
   feedLive("notify");
   if (running) captureLoop();
 }
-$("btnCapBack").onclick = () => outputCapture();
 
 /** На плату — сцена с применёнными настройками (store). Захват, если был, встаёт на паузу. */
 function outputScene() {
@@ -1028,12 +1228,11 @@ async function sceneLoop() {
         sceneWork = new OffscreenCanvas(W, H);
         sceneCtx = sceneWork.getContext("2d", { willReadFrequently: true });
         shown = null;
-        const pv = $("scenePrev");
-        pv.width = W; pv.height = H;
+        if (!caps) { out.width = W; out.height = H; }  // плата ещё не подключена — «На плате» показывает сцену в её размере
         if (Math.min(W, H) < 240 && !warned) { warned = true; log(`сцены рассчитаны на экран 480×320, у платы ${W}×${H} — может выглядеть плохо`); }
       }
       let due = Date.now() + scene.draw(sceneCtx, W, H);
-      $("scenePrev").getContext("2d").drawImage(sceneWork, 0, 0);
+      outCtx.drawImage(sceneWork, 0, 0, out.width, out.height);  // «На плате»: сцена видна и без «Старт»
       if (running && link) {
         if (captureLoopOn) { await sleep(30); continue; }  // захват досылает последний кадр — сцена после него
         if (!link.alive) {
@@ -1078,7 +1277,6 @@ async function pushScene(W, H, acc) {
     }
   }
   acc.ms += performance.now() - t0;
-  outCtx.drawImage(sceneWork, 0, 0);
   return allOk;
 }
 
@@ -1105,9 +1303,9 @@ function sceneReport(dt, acc) {
   setStatus(`идёт: сцена · ${linkLabel()}`, "ok");
 }
 
-// --- редактор «Сцена»: черновик (draft) отдельно от того, что на плате ---
+// --- источник: черновик сцены (draft) отдельно от того, что на плате ---
 // Черновик пишет настройки не в store, а в draftMem поверх него: сцена на плате их не видит до «Применить».
-// Показ уведомлений поверх — общая настройка блока «Уведомления», она меняется сразу и в черновик не попадает.
+// Показ уведомлений поверх — общая настройка «Настройки → Уведомления», она меняется сразу и в черновик не попадает.
 
 const draftMem = new Map();
 const draftStore = {
@@ -1116,29 +1314,15 @@ const draftStore = {
 };
 let draft = null, draftWakeFn = null, draftLoopOn = false;
 const dirty = () => [...draftMem].some(([k, v]) => (store.get(k) || "") !== v);
-const editorOpen = () => !$("sceneBox").hidden;
+const draftShown = () => srcSel !== "screen";  // черновик сцены — в превью «Источник»
 
-$("btnScene").onclick = () => openEditor();
-
-/** Открыть редактор. То, что на плате (захват или сцена), и передача не меняются. */
-function openEditor() {
-  draft ??= new scenes.Scene(draftStore);
-  $("sceneBox").hidden = false;
-  buildSceneUi();
-  syncEvents();
-  feedLive("media");
-  feedLive("notify");
-  if (!scene && !stream) outputScene();  // на плате ещё ничего — сцене мешать нечему, показываем сразу
-  draftLoop();
-}
-
-/** Превью черновика в редакторе: свой цикл, пока редактор открыт. */
+/** Превью черновика в «Источник»: свой цикл, пока выбран источник сцены. */
 async function draftLoop() {
   if (draftLoopOn) { draftWakeFn?.(); return; }
   draftLoopOn = true;
   const pv = $("draftPrev");
   try {
-    while (draft && editorOpen()) {
+    while (draft && draftShown()) {
       const [W, H] = sceneSize();
       if (pv.width !== W || pv.height !== H) { pv.width = W; pv.height = H; }
       const delay = draft.draw(pv.getContext("2d"), W, H);
@@ -1155,47 +1339,60 @@ function edited() {
   draftWakeFn?.();
 }
 
-/** Кнопки и подпись редактора: есть ли неприменённые правки и что сейчас на плате. */
+const CAP_HINT = "Тяните мышью по картинке — область; размер кратен экрану платы (×1, ×2 …), Shift — свободная рамка. " +
+  "Внутри рамки — переместить, за угол — изменить размер, колесо — масштаб, двойной щелчок — весь кадр.";
+
+/** Строка действий источника и подписи превью: что выбрано, есть ли неприменённые правки, что сейчас на плате. */
 function renderEditorState() {
+  const st = $("srcState"), apply = $("srcApply"), cancel = $("srcCancel");
+  if (srcSel === "screen") {
+    cancel.hidden = true;
+    st.className = "hint";
+    apply.hidden = !!stream && !scene;
+    apply.disabled = false;
+    apply.textContent = stream ? "Показать на плате" : "Выбрать вкладку, окно или экран…";
+    apply.title = stream ? `Вернуть на плату захват «${trackLabel()}»` : "";
+    st.textContent = !stream ? "захват не выбран" : scene ? "захват на паузе — на плате сцена" : "на плате — этот захват";
+    $("prevName").textContent = stream ? `— «${trackLabel()}»` : "— экран";
+    $("srcHint").textContent = stream ? CAP_HINT : "";
+    return;
+  }
   if (!draft) return;
-  const d = dirty(), st = $("sceneState");
+  const d = dirty();
+  cancel.hidden = false;
+  apply.hidden = false;
   st.className = d ? "hint dirty" : "hint";
   st.textContent = d ? "есть неприменённые правки" : scene ? "на плате — эта сцена" : stream ? "на плате — захват экрана" : "";
-  $("sceneApply").textContent = scene ? "Применить" : "Показать на плате";
-  $("sceneApply").disabled = !!scene && !d;
-  $("sceneApply").title = scene ? "Вывести правки на плату" : "Вывести сцену на плату; захват экрана встанет на паузу";
-  $("sceneCancel").disabled = !d;
-  $("draftHint").textContent = d ? "Превью с правками — на плате их ещё нет: «Применить»."
+  apply.textContent = scene ? "Применить" : "Показать на плате";
+  apply.disabled = !!scene && !d;
+  apply.title = scene ? "Вывести правки на плату" : "Вывести сцену на плату; захват экрана встанет на паузу";
+  cancel.disabled = !d;
+  $("prevName").textContent = `— ${draft.source.name} · ${draft.skin.name}`;
+  $("srcHint").textContent = d ? "Превью с правками — на плате их ещё нет: «Применить»."
     : scene ? "Превью: так сцена выглядит на плате." : "Превью сцены. На плату — «Показать на плате».";
 }
 
-$("sceneApply").onclick = () => {
+/** Черновик — на плату. */
+function applyDraft() {
   for (const [k, v] of draftMem) store.set(k, v);
   draftMem.clear();
   outputScene();
   log(`на плате: сцена «${scene.source.name} · ${scene.skin.name}», тема «${scene.theme.name}»`);
+}
+
+$("srcApply").onclick = () => {
+  if (srcSel !== "screen") applyDraft();
+  else if (stream) outputCapture();
+  else openSource();
 };
-$("sceneCancel").onclick = () => {
+$("srcCancel").onclick = () => {
   draftMem.clear();
   draft = new scenes.Scene(draftStore);  // снова как на плате (store)
-  buildSceneUi();
-  syncEvents();
-  feedLive("media");
-  feedLive("notify");
+  selectSource(draft.sourceId);
   edited();
 };
 
 function buildSceneUi() {
-  const srcs = $("sceneSrcs");
-  srcs.replaceChildren();
-  for (const s of scenes.SOURCES) {
-    const b = document.createElement("button");
-    b.textContent = s.later ? `${s.name} · позже` : s.name;
-    b.disabled = !!s.later;
-    if (s.id === draft.sourceId) b.className = "primary";
-    if (!s.later) b.onclick = () => pickSource(s.id);
-    srcs.append(b);
-  }
   const th = $("sceneTheme");
   th.replaceChildren(...Object.entries(scenes.THEMES).map(([id, t]) => new Option(t.name, id)));
   th.value = draft.themeId;
@@ -1203,17 +1400,6 @@ function buildSceneUi() {
   buildParams();
   renderLive();
   renderEditorState();
-}
-
-/** Другой источник сцены: свой список скинов и настроек; живые данные подключаются при необходимости. */
-function pickSource(id) {
-  if (id === draft.sourceId) return;
-  draft.setSource(id);
-  buildSceneUi();
-  syncEvents();
-  feedLive("media");
-  feedLive("notify");
-  edited();
 }
 
 function buildSkins() {
@@ -1279,7 +1465,6 @@ function buildParams() {
 
 $("sceneTheme").onchange = () => { draft.setTheme($("sceneTheme").value); buildSkins(); buildParams(); edited(); };
 $("sceneReset").onclick = () => { draft.resetParams(); buildSkins(); buildParams(); edited(); };
-$("sceneClose").onclick = () => { $("sceneBox").hidden = true; syncEvents(); };  // правки черновика сохраняются до «Применить»/«Отменить»
 $("sceneExport").onclick = () => {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(draft.exportObj(), null, 2)], { type: "application/json" }));
@@ -1295,10 +1480,7 @@ $("sceneFile").onchange = async () => {
   try {
     draft.importObj(JSON.parse(await f.text()));  // в черновик: на плату — по «Применить»
     log(`сцена из файла: ${draft.source.name} · ${draft.skin.name}, тема «${draft.theme.name}» — «Применить», чтобы показать`);
-    buildSceneUi();
-    syncEvents();
-    feedLive("media");
-    feedLive("notify");
+    selectSource(draft.sourceId);
     edited();
   } catch (e) { log(`импорт сцены: ${e.message}`); }
 };
@@ -1336,7 +1518,7 @@ function feedLive(id) {
 /** Соединение с start_web.py нужно: сцене на плате или в открытом редакторе с живыми данными, либо для уведомлений
  *  поверх изображения. */
 function syncEvents() {
-  const need = overlay().on || !!scene?.source.live || (!!draft?.source.live && editorOpen());
+  const need = overlay().on || !!scene?.source.live || (!!draft?.source.live && draftShown());
   if (need && !events) {
     events = new EventSource("/api/events");  // сам переподключается; после обрыва сервер заново шлёт снимок
     const again = () => { renderLive(); renderNotes(); feedLive("media"); feedLive("notify"); };
@@ -1619,6 +1801,14 @@ $("rot").onchange = async () => {
 $("mode").onchange = () => { newFrame = true; };
 $("scale").value = store.get("scale") || "0";
 $("scale").onchange = () => { store.set("scale", $("scale").value); newFrame = true; };
+
+// ---------- начало: раздел «Подключение», источник — последний выбранный ----------
+
+showTab("conn");
+findBoards();
+const srcSaved = store.get("espd.ui.src");
+selectSource(srcSaved === "screen" || scenes.SOURCES.some((s) => s.id === srcSaved && !s.later) ? srcSaved : "screen");
+updateButtons();
 </script>
 </body>
 </html>
