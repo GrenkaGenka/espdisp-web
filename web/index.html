@@ -64,7 +64,7 @@
   label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0; }
   select, input[type=number], input[type=text], input[type=password], input:not([type]) {
     font: inherit; padding: 4px 6px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
-  select, input[type=number] { width: 170px; }
+  select, input[type=number] { width: 230px; max-width: 60vw; }
   input[type=range] { width: 130px; }
   input[type=color] { width: 44px; height: 26px; padding: 0 2px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); }
 
@@ -202,6 +202,13 @@
             <button id="btnFull" title="Транслировать кадр целиком">Весь кадр</button></div>
           <h3>Кадр для платы</h3>
           <div class="form">
+            <label title="Поворот экрана платы; тот же список — в «Настройки → Дисплей и передача»">Ориентация
+              <select id="rotCap">
+                <option value="1">ландшафт</option>
+                <option value="3">ландшафт 180°</option>
+                <option value="0">портрет</option>
+                <option value="2">портрет 180°</option>
+              </select></label>
             <label>Режим
               <select id="mode">
                 <option value="fit">fit — вписать с полями</option>
@@ -463,11 +470,12 @@ function applyCaps(c) {
   caps = c;
   out.width = c.width; out.height = c.height;
   out.style.width = `${c.width * Math.max(1, Math.floor(320 / Math.max(c.width, c.height)))}px`;
-  const rot = $("rot");
-  rot.value = c.rotation;
-  for (const o of rot.options) {
-    const r = +o.value, [w, h] = (r & 1) === (c.rotation & 1) ? [c.width, c.height] : [c.height, c.width];
-    o.textContent = `${w >= h ? "ландшафт" : "портрет"}${r >= 2 ? " 180°" : ""} ${w}×${h}`;
+  for (const rot of rotSels) {
+    rot.value = c.rotation;
+    for (const o of rot.options) {
+      const r = +o.value, [w, h] = (r & 1) === (c.rotation & 1) ? [c.width, c.height] : [c.height, c.width];
+      o.textContent = `${w >= h ? "ландшафт" : "портрет"}${r >= 2 ? " 180°" : ""} ${w}×${h}`;
+    }
   }
   // Растяжение кадра на плате — с прошивки 0.5 (FRAME.flags); старая нарисовала бы кадр маленьким в углу
   const scaleOk = !/^espdisp 0\.[0-4]\b/.test(c.firmware);
@@ -500,6 +508,7 @@ function onRotated(c) {
 }
 
 let rotChosen = null;  // поворот, выбранный пользователем в списке; null — оставить как на плате
+const rotSels = [$("rot"), $("rotCap")];  // ориентация — в «Настройках» и у источника «Экран», списки синхронны
 
 async function connectLink() {
   link = target.kind === "wifi" ? new espd.WsLink(target.host, log) : new espd.SerialLink(port, log);
@@ -1790,12 +1799,13 @@ $("wifiForget").onclick = () => wifiAction(async () => {
 $("q").oninput = () => { $("qv").textContent = $("q").value; qMax = quality = +$("q").value; if (ctl) ctl.q = ctl.qMax = qMax; };
 $("adapt").onchange = () => { ctl = $("adapt").checked ? new espd.AdaptiveQuality(+$("fps").value, qMax, 40, qMax) : null; quality = qMax; };
 $("fps").onchange = () => { if (ctl) ctl.target = +$("fps").value; };
-$("rot").onchange = async () => {
-  if (!link?.alive) return;
-  const want = +$("rot").value;
+for (const rot of rotSels) rot.onchange = async () => {
+  const want = +rot.value;
+  for (const o of rotSels) o.value = want;  // оба списка (источник «Экран» и «Настройки») показывают одно
+  if (!link?.alive) { if (caps) for (const o of rotSels) o.value = caps.rotation; return; }
   rotChosen = want;
   const c = await link.configRotation(want);
-  if (c.rotation !== want) { log("плата не подтвердила поворот"); $("rot").value = c.rotation; return; }
+  if (c.rotation !== want) { log("плата не подтвердила поворот"); for (const o of rotSels) o.value = c.rotation; return; }
   if (c !== caps) onRotated(c);
 };
 $("mode").onchange = () => { newFrame = true; };
