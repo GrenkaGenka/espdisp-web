@@ -15,6 +15,7 @@ python start_web.py --chromium
 ```
 node web/tests/proto.test.mjs
 node web/tests/scenes.test.mjs
+python -m unittest discover -s tests
 ```
 
 Сверяет `web/espd.js` с эталонной Python-реализацией по векторам: `web/tests/vectors.json` (пакеты COBS)

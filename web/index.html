@@ -72,6 +72,14 @@
   .scene input[type=color] { width: 44px; height: 26px; padding: 0 2px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); }
   .scene .color { display: flex; gap: 6px; align-items: center; }
   .scene .color button { padding: 2px 8px; font-size: 12px; }
+  .scene .live { margin: 0 0 10px; line-height: 1.5; }
+  .scene .live .ok { color: var(--ok); } .scene .live .warn { color: var(--warn); } .scene .live .err { color: var(--err); }
+  .scene .live code { display: inline-block; max-width: 100%; margin: 4px 6px 0 0; padding: 2px 6px; border-radius: 4px;
+                      background: var(--bg); border: 1px solid var(--line); font: 12px/1.5 ui-monospace, Consolas, monospace;
+                      user-select: all; overflow-wrap: anywhere; }
+  .scene .live button { padding: 2px 8px; font-size: 12px; }
+  .scene h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 0 4px; font-weight: 600; }
+  #liveAppList { max-height: 190px; overflow: auto; }
   .src #scenePrev { position: static; cursor: default; max-width: 100%; max-height: 60vh; height: auto; min-width: 0; }
   .picker { position: fixed; inset: 0; z-index: 10; background: #000; display: flex; flex-direction: column; }
   .picker[hidden] { display: none; }
@@ -132,6 +140,24 @@
           <button id="sceneImport" title="Загрузить настройки сцены из файла">Импорт</button>
           <input id="sceneFile" type="file" accept=".json,application/json" hidden>
           <button id="sceneClose">Свернуть</button>
+        </div>
+        <div id="sceneOverlay" hidden>
+          <label title="Свежее уведомление от отмеченного приложения ненадолго заменяет выбранную сцену, потом сцена возвращается">
+            Уведомления поверх сцены <input id="ovOn" type="checkbox"></label>
+          <label>Показывать, с <span><input id="ovSecs" type="range" min="3" max="60" step="1"> <b id="ovSecsV"></b></span></label>
+          <div class="hint">Вид — скин и настройки источника «Уведомления».</div>
+        </div>
+        <div id="sceneLive" hidden>
+          <div class="live" id="liveStatus"></div>
+          <div id="liveApps" hidden>
+            <h3>Приложения</h3>
+            <div id="liveAppList"></div>
+            <div class="hint">Показываются только отмеченные приложения — по умолчанию не отмечено ни одно. Список складывается из
+              пришедших уведомлений. Текст уведомлений хранится только в памяти и в журнал страницы не пишется.<br>
+              Telegram Desktop по умолчанию показывает свои окна, и Windows их не видит: в Telegram включите системные
+              уведомления (Настройки → Уведомления и звуки → «Использовать системные уведомления»). Пока окно Telegram
+              активно, он уведомлений не шлёт.</div>
+          </div>
         </div>
         <div class="hint">Настройки меняются на лету, в том числе во время трансляции, и запоминаются в этом браузере.
           На плату уходят только изменившиеся области: мелкие — без потерь (RAW565), крупные — JPEG с качеством из
@@ -912,12 +938,14 @@ function openScene() {
   }
   $("sceneBox").hidden = false;
   buildSceneUi();
+  syncEvents();
 }
 
 function closeScene() {
   if (!scene) return;
   if (running) stop();
   scene = null;
+  syncEvents();
   sceneWake?.();
   $("sceneBox").hidden = true;
   $("scenePrev").hidden = true;
@@ -1018,6 +1046,7 @@ function buildSceneUi() {
     b.textContent = s.later ? `${s.name} · позже` : s.name;
     b.disabled = !!s.later;
     if (s.id === scene.sourceId) b.className = "primary";
+    if (!s.later) b.onclick = () => pickSource(s.id);
     srcs.append(b);
   }
   const th = $("sceneTheme");
@@ -1025,6 +1054,37 @@ function buildSceneUi() {
   th.value = scene.themeId;
   buildSkins();
   buildParams();
+  renderOverlay();
+  renderLive();
+}
+
+/** Переключатель «Уведомления поверх сцены»: у источника «Уведомления» не нужен — он и так их показывает. */
+function renderOverlay() {
+  $("sceneOverlay").hidden = scene.sourceId === "notify";
+  $("ovOn").checked = scene.overlay.on;
+  $("ovSecs").value = scene.overlay.secs;
+  $("ovSecsV").textContent = scene.overlay.secs;
+  $("ovSecs").disabled = !scene.overlay.on;
+}
+$("ovOn").onchange = () => {
+  scene.setOverlay({ on: $("ovOn").checked });
+  log(`уведомления поверх сцены: ${scene.overlay.on ? "включены" : "выключены"}`);
+  renderOverlay();
+  syncEvents();
+  renderLive();
+  sceneWake();
+};
+$("ovSecs").oninput = () => { scene.setOverlay({ secs: +$("ovSecs").value }); $("ovSecsV").textContent = scene.overlay.secs; };
+
+/** Другой источник сцены: свой список скинов и настроек; живые данные подключаются при необходимости. */
+function pickSource(id) {
+  if (id === scene.sourceId) return;
+  scene.setSource(id);
+  log(`сцена: ${scene.source.name} · ${scene.skin.name}`);
+  buildSceneUi();
+  syncEvents();
+  feedLive();
+  sceneWake?.();
 }
 
 function buildSkins() {
@@ -1035,7 +1095,7 @@ function buildSkins() {
   for (const k of scene.source.skins) {
     const b = document.createElement("button"), cv = document.createElement("canvas");
     cv.width = 264; cv.height = Math.round(264 * H / W);
-    scene.draw(tctx, W, H, Date.now(), k, {});
+    scene.draw(tctx, W, H, Date.now(), k, {}, true);  // на образце данных: на живых миниатюры были бы одинаковыми заглушками
     const c = cv.getContext("2d");
     c.imageSmoothingQuality = "high";
     c.drawImage(tmp, 0, 0, cv.width, cv.height);
@@ -1107,9 +1167,185 @@ $("sceneFile").onchange = async () => {
     scene.importObj(JSON.parse(await f.text()));
     log(`сцена из файла: ${scene.source.name} · ${scene.skin.name}, тема «${scene.theme.name}»`);
     buildSceneUi();
+    syncEvents();
+    feedLive();
     sceneWake?.();
   } catch (e) { log(`импорт сцены: ${e.message}`); }
 };
+
+// ---------- живые данные сцен: /api/events ----------
+// «Сейчас играет» и «Уведомления» берут данные у start_web.py (Server-Sent Events). Соединение одно и открыто, пока выбрана
+// сцена с таким источником или включены уведомления поверх сцены. Тексты уведомлений и треков в журнал страницы не пишем.
+
+const NOTES_MAX = 50;
+let events = null, eventsErr = false;
+const live = { status: {}, media: null, cover: null, coverId: null, coverWant: null, notes: [] };
+const jget = (k, d) => { try { const v = JSON.parse(store.get(k)); return v && typeof v === "object" ? v : d; } catch { return d; } };
+let seenApps = jget("espd.notify.seen", {});  // {appId: имя}: приложения, от которых приходили уведомления
+if (Array.isArray(seenApps)) seenApps = {};
+const allowApps = new Set(jget("espd.notify.allow", []));  // белый список: показываются только они
+
+/** Отдать сцене то, что накоплено по источнику id (по умолчанию — выбранному), и перерисовать. */
+function feedLive(id = scene?.sourceId) {
+  if (!scene) return;
+  const status = eventsErr ? { available: false, reason: "нет связи с start_web.py" } : live.status[id];
+  const known = !!status;  // пока источник не ответил, сцена показывает «Подключение…», а не «пусто»
+  if (id === "media") scene.feed("media", { status, media: known ? live.media : null, cover: live.cover, coverId: live.coverId });
+  else if (id === "notify") {
+    scene.feed("notify", { status, items: known ? scenes.allowedNotes(live.notes, [...allowApps]) : undefined, allowed: allowApps.size });
+  }
+  sceneWake();
+}
+
+/** Уведомления нужны: выбран их источник или они показываются поверх сцены. */
+const wantNotes = () => !!scene && (scene.sourceId === "notify" || scene.overlay.on);
+
+function syncEvents() {
+  const need = !!scene && (scene.source.live || scene.overlay.on);
+  if (need && !events) {
+    events = new EventSource("/api/events");  // сам переподключается; после обрыва сервер заново шлёт снимок
+    events.onopen = () => { if (eventsErr) { eventsErr = false; renderLive(); feedLive(); } };
+    events.onerror = () => { if (!eventsErr) { eventsErr = true; renderLive(); feedLive(); } };
+    for (const [name, fn] of Object.entries({ status: onStatus, media: onMedia, notify: onNote, "notify-snapshot": onSnapshot })) {
+      events.addEventListener(name, (e) => { try { fn(JSON.parse(e.data)); } catch {} });
+    }
+    log("события ПК: подключение к start_web.py");
+  } else if (!need && events) {
+    events.close();
+    events = null;
+    eventsErr = false;
+    scene?.feed("media", undefined);  // в данных сцены не должно остаться закрытой обложки
+    scene?.feed("notify", undefined);
+    live.cover?.close();
+    Object.assign(live, { status: {}, media: null, cover: null, coverId: null, coverWant: null, notes: [] });  // чужие тексты в памяти не держим
+  }
+}
+
+function onStatus(d) {
+  const was = live.status[d.source];
+  live.status[d.source] = d.starting ? undefined : { available: !!d.available, reason: String(d.reason || ""), hint: String(d.hint || "") };
+  const st = live.status[d.source];
+  if (st && (!was || was.available !== st.available)) {
+    const name = scenes.SOURCES.find((x) => x.id === d.source)?.name ?? d.source;
+    log(`«${name}»: ${st.available ? "доступен" : `недоступен — ${st.reason}`}`);
+  }
+  if (d.source === scene?.sourceId || d.source === "notify") renderLive();
+  feedLive(d.source);
+}
+
+function onMedia(d) {
+  const hadTitle = !!live.media?.title;
+  live.media = d;
+  if (hadTitle !== !!d.title && scene?.sourceId === "media") renderLive();  // подсказка «Windows не видит плеер» — по делу
+  if ((d.coverId || null) !== live.coverWant) { live.coverWant = d.coverId || null; loadCover(live.coverWant); }
+  feedLive("media");
+}
+
+async function loadCover(id) {
+  let bmp = null;
+  if (id) {
+    try {
+      const r = await fetch(`/api/cover?id=${encodeURIComponent(id)}`);
+      if (r.ok) bmp = await createImageBitmap(await r.blob());
+    } catch {}
+    if (live.coverWant !== id) { bmp?.close(); return; }  // за это время трек сменился
+  }
+  const old = live.cover;
+  live.cover = bmp;
+  live.coverId = bmp ? id : null;
+  feedLive("media");
+  old?.close();
+}
+
+/** Запомнить уведомление (initial — лежало в центре уведомлений до подключения: «новым» не считается). true — список изменился. */
+function addNote(d) {
+  if (!d || d.id == null) return false;
+  const str = (v, n) => String(v ?? "").slice(0, n);
+  const n = { id: String(d.id), appId: str(d.appId, 200), app: str(d.app, 80), title: str(d.title, 300), body: str(d.body, 600),
+    time: +d.time || Date.now(), recv: d.initial ? 0 : Date.now() };
+  const next = scenes.mergeNote(live.notes, n, NOTES_MAX);
+  if (next === live.notes) return false;
+  live.notes = next;
+  const key = scenes.noteKey(n);
+  if (!(key in seenApps)) {
+    seenApps[key] = n.app || n.appId || "Без названия";
+    store.set("espd.notify.seen", JSON.stringify(seenApps));
+    if (wantNotes()) renderApps();
+  }
+  return true;
+}
+
+function onNote(d) {
+  if (!addNote(d)) return;
+  const n = live.notes[live.notes.length - 1];  // только что добавленное
+  if (n.recv && scenes.allowedNotes([n], [...allowApps]).length) scene?.popup();  // свежее и разрешённое — поверх сцены
+  feedLive("notify");
+}
+function onSnapshot(list) {
+  if (Array.isArray(list)) for (const d of list) addNote(d);
+  feedLive("notify");
+}
+
+// --- панель: состояние источника и белый список приложений ---
+
+function renderLive() {
+  const box = $("sceneLive");
+  box.hidden = !scene || !(scene.source.live || scene.overlay.on);
+  if (box.hidden) return;
+  // у часов с уведомлениями поверх — состояние источника уведомлений
+  const src = scene.source.live ? scene.source : scenes.SOURCES.find((x) => x.id === "notify");
+  const st = eventsErr ? { available: false, reason: "нет связи с start_web.py", hint: "" } : live.status[src.id];
+  const el = $("liveStatus"), head = document.createElement("b");
+  el.replaceChildren(head);
+  if (!st) { head.className = "warn"; head.textContent = "Подключение…"; }
+  else if (st.available) {
+    head.className = "ok"; head.textContent = src === scene.source ? "● Источник доступен" : "● Уведомления доступны";
+    if (src.id === "media" && live.media && !live.media.title) {  // частый вопрос: музыка играет, а экран пустой
+      el.append(document.createElement("br"), "Сейчас Windows не видит ни одного плеера. Источник берёт трек из системной " +
+        "панели медиа (клавиши громкости, значок звука): Edge, Chrome, Spotify, Яндекс Музыка-приложение туда пишут; " +
+        "некоторые браузеры (например, Яндекс Браузер) — нет. Проверьте, появляется ли трек в этой панели.");
+    }
+  }
+  else {
+    head.className = "err";
+    head.textContent = `⚠ ${st.reason || "источник недоступен"}`;
+    if (st.hint) {
+      el.append(document.createElement("br"));
+      if (/^pip /.test(st.hint)) {  // команду можно скопировать
+        const code = document.createElement("code"), copy = document.createElement("button");
+        code.textContent = st.hint;
+        copy.textContent = "Копировать";
+        copy.onclick = async () => {
+          try { await navigator.clipboard.writeText(st.hint); copy.textContent = "Скопировано"; } catch { copy.textContent = "Выделите и скопируйте"; }
+        };
+        el.append(code, copy);
+      } else el.append(st.hint);
+    }
+  }
+  $("liveApps").hidden = !wantNotes();
+  if (wantNotes()) renderApps();
+}
+
+function renderApps() {
+  const box = $("liveAppList");
+  box.replaceChildren();
+  // известные приложения (Telegram) — всегда, их можно отметить заранее; увиденные с тем же именем не дублируем
+  const seen = Object.entries(seenApps).filter(([id, name]) => !scenes.presetOf({ appId: id, app: name }));
+  const apps = [...scenes.NOTIFY_PRESETS.map((p) => [p.key, p.name]), ...seen.sort((a, b) => a[1].localeCompare(b[1], "ru"))];
+  for (const [id, name] of apps) {
+    const lab = document.createElement("label"), cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = allowApps.has(id);
+    cb.onchange = () => {
+      if (cb.checked) allowApps.add(id); else allowApps.delete(id);
+      store.set("espd.notify.allow", JSON.stringify([...allowApps]));
+      feedLive("notify");
+    };
+    lab.title = id;
+    lab.append(name, cb);
+    box.append(lab);
+  }
+}
 
 // ---------- Wi-Fi платы ----------
 

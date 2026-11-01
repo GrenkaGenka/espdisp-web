@@ -2,6 +2,7 @@
 // Источник даёт состояние, скин его рисует. Тема — общие цвета всех скинов, параметры скина — по схеме params:
 // по ней страница строит форму настроек. Устройство и план — docs/scenes.md.
 // Модуль без DOM: рисует в переданный 2D-контекст, сравнение и RGB565 — над массивами (тесты — web/tests/scenes.test.mjs).
+// Живые данные (музыка, уведомления) приходят со страницы через Scene.feed; обработка обложки и фильтр уведомлений — чистые функции.
 
 const SANS = 'system-ui, "Segoe UI", -apple-system, sans-serif';
 const MONO = 'ui-monospace, Consolas, "Cascadia Mono", "Courier New", monospace';
@@ -9,7 +10,7 @@ const MONO = 'ui-monospace, Consolas, "Cascadia Mono", "Courier New", monospace'
 // Тёмный фон — основа: у TN-панели ILI9486 узкие углы обзора, на светлых заливках видна засветка («Бумага» — для любителей).
 // dim — погашенные элементы и дорожки, card — подложки (карточки flip, колбы nixie).
 export const THEMES = {
-  night: { name: "Ночь", bg: "#000000", fg: "#ffffff", muted: "#8b929c", dim: "#1e2228", card: "#16191e", accent: "#ffb000", accent2: "#4cc2ff", font: SANS },
+  night: { name: "Ночь", bg: "#000000", fg: "#ffffff", muted: "#a7aeb8", dim: "#1e2228", card: "#16191e", accent: "#ffb000", accent2: "#4cc2ff", font: SANS },
   amber: { name: "Янтарь", bg: "#000000", fg: "#ffb000", muted: "#a86f00", dim: "#2b1c00", card: "#1a1200", accent: "#ffd27a", accent2: "#ff6a00", font: SANS },
   term: { name: "Терминал", bg: "#000000", fg: "#3dff6e", muted: "#1f9e40", dim: "#06260f", card: "#04170a", accent: "#b8ffcc", accent2: "#33ccff", font: MONO },
   contrast: { name: "Контраст", bg: "#000000", fg: "#ffffff", muted: "#ffff00", dim: "#333333", card: "#202020", accent: "#ffff00", accent2: "#00ffff", font: SANS },
@@ -85,6 +86,103 @@ function wrap(c, text, maxW) {
 function roundRect(c, x, y, w, h, r) {
   c.beginPath();
   c.roundRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h), r);
+}
+
+// ---------- текст: чистка, многоточие, перенос по строкам ----------
+// Данные приходят снаружи (названия треков, уведомления): любые длины, переводы строк, эмодзи.
+
+/** Одна строка без переводов строк и лишних пробелов, не длиннее max знаков (длинный текст не тормозит измерение). */
+export function clean(s, max = 400) { return [...String(s ?? "").replace(/\s+/g, " ").trim()].slice(0, max).join(""); }
+
+/** Наибольшее n, при котором chars[0..n) + tail не шире maxW (текущий шрифт c). */
+function fitCount(c, chars, maxW, tail = "") {
+  let lo = 0, hi = chars.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (c.measureText(chars.slice(0, mid).join("") + tail).width <= maxW) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+
+/** Текст одной строкой не шире maxW; лишнее — «…». */
+export function ellipsize(c, text, maxW) {
+  const s = clean(text);
+  if (c.measureText(s).width <= maxW) return s;
+  const chars = [...s];
+  return chars.slice(0, fitCount(c, chars, maxW, "…")).join("").trimEnd() + "…";
+}
+
+/** Текст по строкам шириной не больше maxW, не больше maxLines строк (в последней — «…»). Слово шире строки режется по знакам. */
+export function wrapText(c, text, maxW, maxLines = 99) {
+  const fits = (s) => c.measureText(s).width <= maxW;
+  const out = [];
+  let line = "";
+  for (let word of clean(text).split(" ")) {
+    if (!word) continue;
+    const t = line ? `${line} ${word}` : word;
+    if (fits(t)) { line = t; continue; }
+    if (line) { out.push(line); line = ""; }
+    while (!fits(word)) {
+      const chars = [...word], n = Math.max(1, fitCount(c, chars, maxW));
+      out.push(chars.slice(0, n).join(""));
+      word = chars.slice(n).join("");
+      if (!word) break;
+    }
+    line = word;
+  }
+  if (line) out.push(line);
+  maxLines = Math.max(1, maxLines);
+  if (out.length > maxLines) out.push(ellipsize(c, out.splice(maxLines - 1).join(" "), maxW));
+  return out;
+}
+
+/** Блоки текста [{text, px, weight, color, max}] -> строки по ширине w. Пустые блоки пропускаются. */
+function layoutText(c, th, w, specs) {
+  return specs.filter((s) => s.text).map((s) => {
+    font(c, s.px, th, s.weight);
+    return { ...s, lines: wrapText(c, s.text, w, s.max), lh: Math.round(s.px * 1.2) };
+  });
+}
+const blockH = (bl, gap) => bl.reduce((h, b, i) => h + b.lines.length * b.lh + (i ? gap : 0), 0);
+
+/** Блоки текста, которые вместе не выше availH: кегль уменьшается, пока не поместятся (до половины). */
+function fitBlocks(c, th, w, availH, specs, gap) {
+  let bl;
+  for (let k = 1; k >= 0.5; k -= 0.05) {
+    bl = layoutText(c, th, w, specs.map((s) => ({ ...s, px: Math.max(12, s.px * k) })));
+    if (blockH(bl, gap) <= availH) break;
+  }
+  return bl;
+}
+
+/** Нарисовать блоки сверху вниз от y; x — левый край (align left), центр (center) или правый край (right). Возвращает низ. */
+function drawBlocks(c, th, bl, x, y, gap, align = "left") {
+  c.textAlign = align;
+  bl.forEach((b, i) => {
+    if (i) y += gap;
+    font(c, b.px, th, b.weight);
+    c.fillStyle = b.color;
+    for (const l of b.lines) { c.fillText(l, Math.round(x), Math.round(y + b.lh / 2 + b.px * 0.32)); y += b.lh; }
+  });
+  return y;
+}
+
+/** 3:07 или 1:02:03. */
+export function fmtTime(s) {
+  s = Math.max(0, Math.floor(+s || 0));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return h ? `${h}:${P2(m)}:${P2(x)}` : `${m}:${P2(x)}`;
+}
+
+/** «только что», «5 мин назад», «3 ч назад», «вчера», «4 дн. назад» по прошедшим миллисекундам. */
+export function agoRu(ms) {
+  const m = Math.floor(Math.max(0, ms || 0) / 60000);
+  if (m < 1) return "только что";
+  if (m < 60) return `${m} мин назад`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} ч назад`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? "вчера" : `${d} дн. назад`;
 }
 
 // ---------- часы словами ----------
@@ -488,17 +586,408 @@ function flipCard(c, x, y, w, h, cur, old, k, th, p) {
   c.fillRect(Math.round(x), mid - 1, Math.round(w), Math.max(2, Math.round(h * 0.012)));
 }
 
+// ---------- обложка: постер и дизеринг ----------
+// Функции над ImageData-подобным {data, width, height} (RGBA), меняют data на месте и возвращают тот же объект.
+
+const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/** Постеризация: levels уровней на канал (4 — 64 цвета). */
+export function posterize(img, levels = 4) {
+  const d = img.data, k = levels - 1;
+  for (let i = 0; i < d.length; i += 4) for (let j = 0; j < 3; j++) d[i + j] = Math.round(Math.round(d[i + j] * k / 255) * 255 / k);
+  return img;
+}
+
+/** Упорядоченный дизеринг (матрица Байера 4×4) до уровней RGB565 [R, G, B]: значения такие, что плата (отбрасывающая
+ *  младшие биты) получает ровно выбранный уровень, а плавные переходы вместо полос дают мелкий узор. */
+export function dither(img, levels = [32, 64, 32]) {
+  const { data: d, width: w, height: h } = img;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const t = (BAYER4[(y & 3) * 4 + (x & 3)] + 0.5) / 16, i = (y * w + x) * 4;
+    for (let j = 0; j < 3; j++) {
+      const n = levels[j] - 1;
+      d[i + j] = Math.round(Math.min(n, Math.floor(d[i + j] * n / 255 + t)) * 255 / n);
+    }
+  }
+  return img;
+}
+
+/** Обложка для области w×h: вписана с обрезкой по центру и обработана; результат кэшируется в mem (по обложке, режиму и размеру).
+ *  Возвращает {img, sx, sy, sw, sh} для drawImage. Без OffscreenCanvas (тесты) — исходник без обработки. */
+function coverSource(mem, st, mode, w, h) {
+  const bmp = st.cover, key = `${st.coverId}|${mode}|${w}x${h}`;
+  if (mem.cv?.key === key) return mem.cv.src;
+  const k = Math.max(w / bmp.width, h / bmp.height), sw = w / k, sh = h / k, sx = (bmp.width - sw) / 2, sy = (bmp.height - sh) / 2;
+  let src = { img: bmp, sx, sy, sw, sh };
+  if (typeof OffscreenCanvas !== "undefined") {
+    const oc = new OffscreenCanvas(w, h), x = oc.getContext("2d", { willReadFrequently: true });
+    x.imageSmoothingQuality = "high";
+    x.drawImage(bmp, sx, sy, sw, sh, 0, 0, w, h);
+    if (mode !== "raw") {
+      const id = x.getImageData(0, 0, w, h);
+      (mode === "poster" ? posterize : dither)(id);
+      x.putImageData(id, 0, 0);
+    }
+    src = { img: oc, sx: 0, sy: 0, sw: w, sh: h };
+  }
+  mem.cv = { key, src };
+  return src;
+}
+
+/** Обложка в прямоугольник (x, y, w, h); без обложки — заглушка с нотой (по центру видимой части высотой vis). radius > 0 — скруглённые углы. */
+function drawCover(c, mem, st, th, mode, x, y, w, h, radius = 0, vis = h) {
+  [x, y, w, h] = [x, y, w, h].map(Math.round);
+  c.save();
+  if (radius) { roundRect(c, x, y, w, h, radius); c.clip(); }
+  if (st.cover) {
+    const r = coverSource(mem, st, mode, w, h);
+    c.drawImage(r.img, r.sx, r.sy, r.sw, r.sh, x, y, w, h);
+  } else {
+    c.fillStyle = th.card;
+    c.fillRect(x, y, w, h);
+    font(c, Math.min(w, vis) * 0.5, th, 400);
+    c.fillStyle = mix(th.card, th.muted, 0.5);
+    c.textAlign = "center";
+    c.fillText("♪", x + Math.round(w / 2), baseFor(c, y + vis / 2));
+  }
+  c.restore();
+}
+
+// ---------- «Сейчас играет» ----------
+
+/** Позиция трека (с) на момент now: играет — досчитывается от замера (m.at), не дальше длительности. */
+export function mediaPos(m, now) {
+  if (!m) return 0;
+  let p = (+m.position || 0) + (m.playing ? (now - (+m.at || now)) / 1000 : 0);
+  if (m.duration > 0) p = Math.min(p, m.duration);
+  return Math.max(0, p);
+}
+
+const clockPart = (now) => { const d = new Date(now); return { now, d, H: d.getHours(), M: d.getMinutes(), S: d.getSeconds() }; };
+
+/** data: {status: {available, reason, hint}, media: {...событие media}, cover: ImageBitmap|null, coverId}.
+ *  mode: wait — данных ещё нет, off — источник недоступен, idle — ничего не играет, play — трек (играет или пауза). */
+function mediaState(now, data) {
+  const base = clockPart(now), m = data?.media, status = data?.status;
+  if (status?.available === false || m?.available === false) return { ...base, mode: "off", reason: clean(status?.reason, 120) };
+  if (!m) return { ...base, mode: "wait" };
+  const title = clean(m.title, 200);
+  if (!title) return { ...base, mode: "idle" };
+  return { ...base, mode: "play", title, artist: clean(m.artist, 200), album: clean(m.album, 200), app: clean(m.app, 40),
+    playing: !!m.playing, pos: mediaPos(m, now), dur: m.duration > 0 ? +m.duration : 0, cover: data.cover ?? null, coverId: data.coverId ?? null };
+}
+
+/** Заглушка вместо скина: заголовок и пояснение; clock — крупные часы, а заголовок с пояснением под ними.
+ *  Для «нет данных», «недоступен», «пусто». Цвета яркие: приглушённое на TN-панели издали сливается с фоном. */
+function placeholder(c, st, th, W, H, title, sub = "", color = th.fg, clock = false) {
+  const u = Math.min(W, H), cx = Math.round(W / 2), subColor = mix(th.muted, th.fg, 0.5);
+  c.textAlign = "center";
+  let ty = H * 0.4, tp;
+  if (clock) {
+    const s = `${P2(st.H)}:${P2(st.M)}`;
+    font(c, fitPx(c, s, W * 0.82, u * 0.4, th, 700, true), th, 700);
+    drawDigits(c, s, Math.round((W - digitsWidth(c, s)) / 2), baseFor(c, H * 0.4), () => th.fg);
+    ty = H * 0.74;
+    tp = fitPx(c, title, W * 0.88, u * 0.085, th, 600);
+  } else tp = fitPx(c, title, W * 0.88, u * 0.11, th, 600);
+  font(c, tp, th, 600);
+  c.fillStyle = color;
+  c.fillText(title, cx, baseFor(c, ty));
+  if (sub) {
+    const px = u * 0.058;
+    font(c, px, th, 500);
+    c.fillStyle = subColor;
+    wrapText(c, sub, W * 0.86, clock ? 1 : 3).forEach((l, i) => c.fillText(l, cx, baseFor(c, ty + tp * 0.9 + px * (0.9 + i * 1.35))));
+  }
+}
+
+function mediaIdle(c, st, th, W, H) {
+  if (st.mode === "off") placeholder(c, st, th, W, H, "Источник недоступен", st.reason, th.accent);
+  else if (st.mode === "wait") placeholder(c, st, th, W, H, "Подключение…", "", th.fg);
+  else placeholder(c, st, th, W, H, "Ничего не играет", "", th.accent, true);
+}
+
+/** Размеры зоны прогресса внизу (полоса и время) — нужны заранее, чтобы отвести под неё место. */
+function progressBox(st, p, W, H) {
+  const u = Math.min(W, H), bar = p.progress && st.dur > 0, tpx = Math.round(u * 0.058), bh = Math.max(6, Math.round(u * 0.022));
+  const h = (p.times ? Math.round(tpx * 1.25) : 0) + (bar ? bh + (p.times ? 4 : 0) : 0);
+  return { bar, tpx, bh, h };
+}
+
+/** Полоса прогресса и время в самом низу; возвращает верх занятой зоны. Пауза — полоса не цветная, а приглушённая. */
+function drawProgress(c, st, p, th, W, H, m) {
+  const b = progressBox(st, p, W, H);
+  let y = H - m;
+  if (p.times) {
+    font(c, b.tpx, th, 500);
+    c.fillStyle = th.muted;
+    const base = y - Math.round(b.tpx * 0.22);
+    c.textAlign = "left";
+    c.fillText(fmtTime(st.pos), m, base);
+    if (st.dur > 0) { c.textAlign = "right"; c.fillText(fmtTime(st.dur), W - m, base); }
+    y -= Math.round(b.tpx * 1.25) + (b.bar ? 4 : 0);
+  }
+  if (b.bar) {
+    y -= b.bh;
+    c.fillStyle = th.dim;
+    c.fillRect(m, y, W - 2 * m, b.bh);
+    c.fillStyle = st.playing ? p.accent : th.muted;
+    c.fillRect(m, y, Math.round((W - 2 * m) * Math.min(1, st.pos / st.dur)), b.bh);
+  }
+  return y;
+}
+
+const MEDIA_FLAGS = [
+  { key: "album", type: "bool", label: "Альбом", def: true },
+  { key: "progress", type: "bool", label: "Полоса прогресса", def: true },
+  { key: "times", type: "bool", label: "Время", def: true },
+];
+const COVER_PROC = { key: "proc", type: "select", label: "Обработка обложки",
+  options: [["raw", "как есть"], ["poster", "постер"], ["dither", "дизеринг"]], def: "raw" };
+const mediaPeriod = (p, st) => (st?.mode === "play" && st.playing ? 1000 : 60000);
+
+const MEDIA_SKINS = [
+  {
+    id: "cover", name: "Обложка и текст",
+    params: [...MEDIA_FLAGS, COVER_PROC,
+      { key: "color", type: "color", label: "Цвет названия", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет исполнителя и полосы", theme: "accent" }],
+    period: mediaPeriod,
+    draw(c, st, p, th, W, H, mem) {
+      if (st.mode !== "play") return mediaIdle(c, st, th, W, H);
+      const u = Math.min(W, H), m = Math.round(u * 0.05), land = W >= H, zone = drawProgress(c, st, p, th, W, H, m);
+      const bottom = zone < H - m ? zone - m : H - m, areaH = bottom - m;
+      const specs = [{ text: st.title, px: u * 0.088, weight: 700, color: p.color, max: 2 },
+        { text: st.artist, px: u * 0.065, weight: 500, color: p.accent, max: 2 },
+        { text: p.album ? st.album : "", px: u * 0.055, weight: 500, color: th.muted, max: 1 }];
+      const gap = Math.round(u * 0.025);
+      if (land) {
+        const S = Math.min(areaH, Math.round(W * 0.42)), x = m + S + m;
+        drawCover(c, mem, st, th, p.proc, m, m + (areaH - S) / 2, S, S, u * 0.03);
+        const bl = fitBlocks(c, th, W - m - x, areaH, specs, gap);
+        drawBlocks(c, th, bl, x, m + (areaH - blockH(bl, gap)) / 2, gap);
+      } else {
+        const S = Math.min(W - 2 * m, Math.round(areaH * 0.56));
+        drawCover(c, mem, st, th, p.proc, (W - S) / 2, m, S, S, u * 0.03);
+        const y = m + S + m, bl = fitBlocks(c, th, W - 2 * m, bottom - y, specs, gap);
+        drawBlocks(c, th, bl, m, y, gap);
+      }
+    },
+  },
+  {
+    id: "big", name: "Крупный текст",
+    params: [...MEDIA_FLAGS,
+      { key: "color", type: "color", label: "Цвет названия", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет исполнителя и полосы", theme: "accent" }],
+    period: mediaPeriod,
+    draw(c, st, p, th, W, H) {
+      if (st.mode !== "play") return mediaIdle(c, st, th, W, H);
+      const u = Math.min(W, H), m = Math.round(u * 0.05), zone = drawProgress(c, st, p, th, W, H, m);
+      const bottom = zone < H - m ? zone - m : H - m, areaH = bottom - m, gap = Math.round(u * 0.04);
+      let bl, px = Math.min(H * 0.2, W * 0.16);
+      for (; ; px -= 2) {  // крупнейший кегль названия, при котором весь текст помещается
+        bl = layoutText(c, th, W - 2 * m, [{ text: st.title, px, weight: 700, color: p.color, max: 3 },
+          { text: st.artist, px: Math.max(15, px * 0.55), weight: 500, color: p.accent, max: 2 },
+          { text: p.album ? st.album : "", px: Math.max(14, px * 0.4), weight: 500, color: th.muted, max: 1 }]);
+        if (blockH(bl, gap) <= areaH || px <= 20) break;
+      }
+      drawBlocks(c, th, bl, W / 2, m + Math.max(0, (areaH - blockH(bl, gap)) / 2), gap, "center");
+    },
+  },
+  {
+    id: "full", name: "Обложка на весь экран",
+    params: [...MEDIA_FLAGS, COVER_PROC,
+      { key: "color", type: "color", label: "Цвет названия", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет исполнителя и полосы", theme: "accent" }],
+    period: mediaPeriod,
+    draw(c, st, p, th, W, H, mem) {
+      if (st.mode !== "play") return mediaIdle(c, st, th, W, H);
+      const u = Math.min(W, H), m = Math.round(u * 0.05), w = W - 2 * m, gap = Math.round(u * 0.015), zh = progressBox(st, p, W, H).h;
+      const bl = fitBlocks(c, th, w, H * 0.5 - zh, [{ text: st.title, px: u * 0.082, weight: 700, color: p.color, max: 2 },
+        { text: st.artist, px: u * 0.062, weight: 500, color: p.accent, max: 1 },
+        { text: p.album ? st.album : "", px: u * 0.05, weight: 500, color: th.muted, max: 1 }], gap);
+      const top = Math.round(H - m - zh - (zh ? Math.round(m * 0.7) : 0) - blockH(bl, gap) - m);
+      drawCover(c, mem, st, th, p.proc, 0, 0, W, top);  // по центру видимой части: середина обложки не уходит под плашку
+      c.fillStyle = th.bg;  // плашка сплошная: текст на обложке не читался бы, а прозрачность в RGB565 даёт грязные полосы
+      c.fillRect(0, top, W, H - top);
+      c.fillStyle = p.accent;
+      c.fillRect(0, top, W, Math.max(2, Math.round(u * 0.008)));
+      drawBlocks(c, th, bl, m, top + m, gap);
+      drawProgress(c, st, p, th, W, H, m);
+    },
+  },
+];
+
+// ---------- «Уведомления» ----------
+
+/** Ключ приложения в белом списке: идентификатор, а если его нет — имя. */
+export const noteKey = (n) => n.appId || n.app || "?";
+
+/** Известные приложения: их можно разрешить ещё до первого уведомления. Совпадение — по имени или идентификатору:
+ *  у Telegram Desktop он «Telegram.TelegramDesktop», у версии из Microsoft Store — другой. */
+export const NOTIFY_PRESETS = [{ key: "preset:telegram", name: "Telegram", re: /telegram/i }];
+export const presetOf = (n) => NOTIFY_PRESETS.find((p) => p.re.test(`${n.app || ""} ${n.appId || ""}`));
+
+/** Уведомления только от разрешённых приложений (allow — ключи noteKey и NOTIFY_PRESETS); пустой список — ничего. */
+export function allowedNotes(list, allow) {
+  const a = new Set(allow);
+  return list.filter((n) => a.has(noteKey(n)) || a.has(presetOf(n)?.key));
+}
+
+/** Добавить уведомление в конец списка (самые старые отбрасываются, максимум max); тот же id повторно — не добавлять. */
+export function mergeNote(list, n, max = 50) {
+  return list.some((x) => x.id === n.id) ? list : [...list, n].slice(-max);
+}
+
+/** data: {status, items: [уведомления от старых к новым, уже отфильтрованные по белому списку], allowed: сколько приложений разрешено}.
+ *  recv у уведомления — когда оно пришло на страницу (0 — было в центре уведомлений ещё до подключения: «новым» не считается). */
+function notifyState(now, data) {
+  const base = clockPart(now), status = data?.status;
+  if (status?.available === false) return { ...base, mode: "off", reason: clean(status.reason, 120) };
+  if (!data?.items) return { ...base, mode: "wait" };
+  const items = data.items.slice(-50).reverse().map((n) => {
+    const title = clean(n.title, 200), body = clean(n.body, 400);
+    return { app: clean(n.app || n.appId, 60), title: title || body, body: title ? body : "", time: +n.time || +n.recv || now, recv: +n.recv || 0 };
+  });
+  const day = new Date(now).toDateString();
+  return { ...base, mode: "ok", items, allowed: data.allowed ?? 0, today: items.filter((n) => new Date(n.time).toDateString() === day).length };
+}
+
+function notifyIdle(c, st, th, W, H, text = "Нет новых уведомлений") {
+  if (st.mode === "off") return placeholder(c, st, th, W, H, "Источник недоступен", st.reason, th.accent);
+  if (st.mode === "wait") return placeholder(c, st, th, W, H, "Подключение…", "", th.fg);
+  if (!st.allowed) return placeholder(c, st, th, W, H, "Приложения не выбраны", "Отметьте их на странице, в блоке «Сцена»", th.accent);
+  placeholder(c, st, th, W, H, text, `Сегодня: ${st.today}`, th.accent, true);
+}
+
+const HOLD = { key: "hold", type: "range", label: "Держать на экране, с", min: 5, max: 300, def: 30 };
+const SHOW_BODY = { key: "body", type: "bool", label: "Показывать текст", def: true };
+
+const NOTIFY_SKINS = [
+  {
+    id: "card", name: "Карточка",
+    params: [HOLD, SHOW_BODY,
+      { key: "lines", type: "select", label: "Строк текста", options: [[1, "1"], [2, "2"], [3, "3"]], def: 3 },
+      { key: "color", type: "color", label: "Цвет заголовка", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет приложения", theme: "accent" }],
+    period: () => 1000,
+    draw(c, st, p, th, W, H) {
+      const n = st.items?.[0];
+      if (st.mode !== "ok" || !n || !n.recv || st.now - n.recv >= p.hold * 1000) return notifyIdle(c, st, th, W, H);
+      const u = Math.min(W, H), m = Math.round(u * 0.05), pad = Math.round(u * 0.05), x = m + pad, w = W - 2 * (m + pad), gap = Math.round(u * 0.03);
+      roundRect(c, m, m, W - 2 * m, H - 2 * m, u * 0.04);
+      c.fillStyle = th.card;
+      c.fill();
+      const hp = Math.round(u * 0.058), hh = Math.round(hp * 1.4);
+      font(c, u * 0.05, th, 500);
+      const ago = agoRu(st.now - n.time), agoW = c.measureText(ago).width;
+      c.textAlign = "right";
+      c.fillStyle = th.muted;
+      c.fillText(ago, x + w, m + pad + Math.round(hp * 0.95));
+      font(c, hp, th, 700);
+      c.textAlign = "left";
+      c.fillStyle = p.accent;
+      c.fillText(ellipsize(c, n.app || "Уведомление", Math.max(40, w - agoW - gap)), x, m + pad + Math.round(hp * 0.95));
+      const top = m + pad + hh + gap, hasBody = p.body && n.body;
+      const bl = fitBlocks(c, th, w, H - m - pad - top, [{ text: n.title, px: u * 0.1, weight: 700, color: p.color, max: hasBody ? 2 : 4 },
+        { text: hasBody ? n.body : "", px: u * 0.064, weight: 500, color: th.muted, max: p.lines }], gap);
+      drawBlocks(c, th, bl, x, top, gap);
+    },
+  },
+  {
+    id: "feed", name: "Лента",
+    params: [SHOW_BODY,
+      { key: "rows", type: "select", label: "Записей", options: [[3, "3"], [4, "4"]], def: 4 },
+      { key: "color", type: "color", label: "Цвет заголовков", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет приложений", theme: "accent" }],
+    period: () => 1000,
+    draw(c, st, p, th, W, H) {
+      if (st.mode !== "ok" || !st.items.length) return notifyIdle(c, st, th, W, H, "Нет уведомлений");
+      const u = Math.min(W, H), m = Math.round(u * 0.05), w = W - 2 * m, rowH = (H - 2 * m) / p.rows;
+      st.items.slice(0, p.rows).forEach((n, i) => {
+        const y = m + i * rowH;
+        if (i) { c.fillStyle = th.dim; c.fillRect(m, Math.round(y), w, 1); }
+        const ap = u * 0.05, tp = u * 0.07, bp = u * 0.055, body = p.body && n.body;
+        const k = Math.min(1, (rowH - 8) / ((ap + tp + (body ? bp : 0)) * 1.25));
+        const lh = (px) => px * k * 1.25;
+        let ty = y + (rowH - (lh(ap) + lh(tp) + (body ? lh(bp) : 0))) / 2;
+        const ago = agoRu(st.now - n.time);
+        font(c, ap * k, th, 600);
+        const agoW = c.measureText(ago).width;
+        c.textAlign = "right"; c.fillStyle = th.muted;
+        c.fillText(ago, m + w, Math.round(ty + lh(ap) / 2 + ap * k * 0.32));
+        c.textAlign = "left"; c.fillStyle = p.accent;
+        c.fillText(ellipsize(c, n.app || "Уведомление", Math.max(40, w - agoW - 10)), m, Math.round(ty + lh(ap) / 2 + ap * k * 0.32));
+        ty += lh(ap);
+        font(c, tp * k, th, 600);
+        c.fillStyle = p.color;
+        c.fillText(ellipsize(c, n.title, w), m, Math.round(ty + lh(tp) / 2 + tp * k * 0.32));
+        ty += lh(tp);
+        if (body) {
+          font(c, bp * k, th, 500);
+          c.fillStyle = th.muted;
+          c.fillText(ellipsize(c, n.body, w), m, Math.round(ty + lh(bp) / 2 + bp * k * 0.32));
+        }
+      });
+    },
+  },
+  {
+    id: "counts", name: "Счётчики",
+    params: [{ key: "apps", type: "select", label: "Приложений", options: [[2, "2"], [4, "4"], [6, "6"]], def: 4 },
+      { key: "today", type: "bool", label: "Только за сегодня", def: true },
+      { key: "color", type: "color", label: "Цвет цифр", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет приложений", theme: "accent" }],
+    period: () => 1000,
+    draw(c, st, p, th, W, H) {
+      const day = new Date(st.now).toDateString(), by = new Map();
+      for (const n of st.items ?? []) {
+        if (p.today && new Date(n.time).toDateString() !== day) continue;
+        by.set(n.app, (by.get(n.app) || 0) + 1);
+      }
+      if (st.mode !== "ok" || !by.size) return notifyIdle(c, st, th, W, H, p.today ? "Сегодня уведомлений нет" : "Нет уведомлений");
+      const top = [...by].sort((a, b) => b[1] - a[1]).slice(0, p.apps);
+      const u = Math.min(W, H), m = Math.round(u * 0.05), g = Math.round(m * 0.6), cols = p.apps <= 2 && H > W ? 1 : 2, rows = Math.ceil(p.apps / cols);
+      const cw = (W - 2 * m - g * (cols - 1)) / cols, ch = (H - 2 * m - g * (rows - 1)) / rows;
+      top.forEach(([app, count], i) => {
+        const x = m + (i % cols) * (cw + g), y = m + Math.floor(i / cols) * (ch + g), s = count > 999 ? "999+" : String(count);
+        roundRect(c, x, y, cw, ch, u * 0.04);
+        c.fillStyle = th.card;
+        c.fill();
+        const np = fitPx(c, s, cw * 0.8, ch * 0.5, th, 700, true);
+        font(c, np, th, 700);
+        drawDigits(c, s, Math.round(x + (cw - digitsWidth(c, s)) / 2), baseFor(c, y + ch * 0.42), () => p.color);
+        const ap = Math.min(u * 0.055, ch * 0.16);
+        font(c, ap, th, 600);
+        c.fillStyle = p.accent;
+        c.textAlign = "center";
+        c.fillText(ellipsize(c, app || "Уведомление", cw - 2 * g), Math.round(x + cw / 2), baseFor(c, y + ch * 0.83));
+      });
+    },
+  },
+];
+
+const back = (now, ms) => now - ms;
+/** Образцы данных для миниатюр скинов в окне «Сцена» (на живых данных миниатюры были бы одинаковыми заглушками). */
+const SAMPLES = {
+  media: (now) => ({ ...clockPart(now), mode: "play", title: "Название трека", artist: "Исполнитель", album: "Альбом", app: "", playing: true,
+    pos: 83, dur: 215, cover: null, coverId: null }),
+  notify: (now) => ({ ...clockPart(now), mode: "ok", allowed: 3, today: 4, items: [
+    { app: "Почта", title: "Тема письма", body: "Первые строки письма, которое только что пришло на компьютер", time: back(now, 60000), recv: back(now, 1000) },
+    { app: "Мессенджер", title: "Анна", body: "Привет! Ты сегодня будешь дома?", time: back(now, 600000), recv: 0 },
+    { app: "Календарь", title: "Встреча через 15 минут", body: "Переговорная 2", time: back(now, 3600000), recv: 0 },
+    { app: "Почта", title: "Счёт за интернет", body: "", time: back(now, 7200000), recv: 0 }] }),
+};
+
 // ---------- источники ----------
-// later — источник появится позже (кнопка в окне «Сцена» неактивна). state(now) — состояние для скинов.
+// later — источник появится позже (кнопка в окне «Сцена» неактивна). state(now, data) — состояние для скинов:
+// data — то, что страница передала в Scene.feed (у часов данных нет). sample(now) — образец для миниатюр скинов.
+// live — данные приходят от start_web.py (/api/events): странице нужен EventSource.
 
 export const SOURCES = [
-  {
-    id: "clock", name: "Часы", skins: CLOCK_SKINS,
-    state: (now) => { const d = new Date(now); return { now, d, H: d.getHours(), M: d.getMinutes(), S: d.getSeconds() }; },
-  },
-  { id: "notify", name: "Уведомления", later: true },
+  { id: "clock", name: "Часы", skins: CLOCK_SKINS, state: (now) => clockPart(now) },
+  { id: "notify", name: "Уведомления", skins: NOTIFY_SKINS, state: notifyState, sample: SAMPLES.notify, live: true },
   { id: "sensors", name: "Сенсоры ПК", later: true },
-  { id: "media", name: "Сейчас играет", later: true },
+  { id: "media", name: "Сейчас играет", skins: MEDIA_SKINS, state: mediaState, sample: SAMPLES.media, live: true },
   { id: "weather", name: "Погода", later: true },
 ];
 
@@ -514,37 +1003,71 @@ function validParam(d, v) {
   return undefined;
 }
 
-/** Выбранная сцена: источник, скин, тема и параметры. Всё запоминается в store ({get, set} поверх localStorage). */
+// Уведомления поверх сцены: по умолчанию включены, свежее уведомление держится secs секунд
+const OVERLAY_DEF = { on: true, secs: 8 }, OVERLAY_MIN = 3, OVERLAY_MAX = 120;
+
+/** Выбранная сцена: источник, скин (свой у каждого источника), тема и параметры. Всё запоминается в store ({get, set}
+ *  поверх localStorage): espd.scene = {source, skins: {источник: скин}, theme}; старый вид {source, skin, theme} читается. */
 export class Scene {
   constructor(store) {
     this.store = store;
     let s = {};
-    try { s = JSON.parse(store.get("espd.scene") || "{}"); } catch {}
+    try { s = JSON.parse(store.get("espd.scene") || "{}") ?? {}; } catch {}
     this.sourceId = SOURCES.some((x) => x.id === s.source && !x.later) ? s.source : "clock";
-    this.skinId = this.source.skins.some((k) => k.id === s.skin) ? s.skin : this.source.skins[0].id;
+    const saved = s.skins && typeof s.skins === "object" ? s.skins : { [s.source]: s.skin };
+    this.skinIds = {};
+    for (const src of SOURCES) if (!src.later) this.skinIds[src.id] = src.skins.some((k) => k.id === saved[src.id]) ? saved[src.id] : src.skins[0].id;
     this.themeId = THEMES[s.theme] ? s.theme : "night";
     this.mem = {};
+    this.data = {};  // живые данные источников: scene.feed(id, data)
+    let o = {};
+    try { o = JSON.parse(store.get("espd.scene.overlay") || "{}") ?? {}; } catch {}
+    this.overlay = { ...OVERLAY_DEF };
+    this.setOverlay(o, false);
+    this.popUntil = 0;  // до какого момента (мс) поверх сцены показано свежее уведомление
+    this.popMem = {};
   }
 
+  /** Уведомления поверх любой сцены: on — включено, secs — сколько секунд показывать пришедшее. */
+  setOverlay({ on, secs } = {}, save = true) {
+    if (typeof on === "boolean") this.overlay.on = on;
+    if (Number.isFinite(secs)) this.overlay.secs = Math.min(OVERLAY_MAX, Math.max(OVERLAY_MIN, Math.round(secs)));
+    if (!this.overlay.on) this.popUntil = 0;
+    if (save) this.store.set("espd.scene.overlay", JSON.stringify(this.overlay));
+  }
+
+  /** Пришло свежее разрешённое уведомление: показать его поверх сцены на overlay.secs (скином источника «Уведомления»).
+   *  Если выбран сам источник «Уведомления» — он и так его покажет. Следующее уведомление продлевает показ. */
+  popup(now = Date.now()) {
+    if (!this.overlay.on || this.sourceId === "notify") return;
+    if (now >= this.popUntil) this.popMem = {};
+    this.popUntil = now + this.overlay.secs * 1000;
+  }
+
+  /** Сейчас поверх сцены показано уведомление. */
+  popping(now = Date.now()) { return this.overlay.on && this.sourceId !== "notify" && now < this.popUntil; }
+
   get source() { return SOURCES.find((x) => x.id === this.sourceId); }
+  get skinId() { return this.skinIds[this.sourceId]; }
+  set skinId(id) { this.skinIds[this.sourceId] = id; }
   get skin() { return this.source.skins.find((k) => k.id === this.skinId); }
   get theme() { return THEMES[this.themeId]; }
 
-  _save() { this.store.set("espd.scene", JSON.stringify({ source: this.sourceId, skin: this.skinId, theme: this.themeId })); }
-  _key(skin) { return `espd.scene.${this.sourceId}.${skin.id}`; }
+  _save() { this.store.set("espd.scene", JSON.stringify({ source: this.sourceId, skins: this.skinIds, theme: this.themeId })); }
+  _key(skin, src = this.sourceId) { return `espd.scene.${src}.${skin.id}`; }
 
-  /** Сохранённые пользователем значения (только допустимые); цвет "" — из темы. */
-  saved(skin = this.skin) {
+  /** Сохранённые пользователем значения (только допустимые); цвет "" — из темы. src — источник скина. */
+  saved(skin = this.skin, src = this.sourceId) {
     let raw = {};
-    try { raw = JSON.parse(this.store.get(this._key(skin)) || "{}"); } catch {}
+    try { raw = JSON.parse(this.store.get(this._key(skin, src)) || "{}"); } catch {}
     const out = {};
-    for (const d of skin.params) { const v = validParam(d, raw[d.key]); if (v !== undefined) out[d.key] = v; }
+    for (const d of skin.params) { const v = validParam(d, raw?.[d.key]); if (v !== undefined) out[d.key] = v; }
     return out;
   }
 
   /** Параметры для отрисовки: умолчания + сохранённое, пустые цвета — из темы. */
-  params(skin = this.skin) {
-    const s = this.saved(skin), th = this.theme, p = {};
+  params(skin = this.skin, src = this.sourceId) {
+    const s = this.saved(skin, src), th = this.theme, p = {};
     for (const d of skin.params) {
       const v = d.key in s ? s[d.key] : d.def;
       p[d.key] = d.type === "color" ? v || th[d.theme] : v;
@@ -552,8 +1075,16 @@ export class Scene {
     return p;
   }
 
+  setSource(id) {
+    const src = SOURCES.find((x) => x.id === id);
+    if (!src || src.later || src.id === this.sourceId) return;
+    this.sourceId = src.id; this.mem = {}; this._save();
+  }
   setSkin(id) { if (this.source.skins.some((k) => k.id === id)) { this.skinId = id; this.mem = {}; this._save(); } }
   setTheme(id) { if (THEMES[id]) { this.themeId = id; this._save(); } }
+
+  /** Новые данные источника (музыка, уведомления); скин увидит их в source.state(now, data) на следующей отрисовке. */
+  feed(id, data) { this.data[id] = data; }
 
   setParam(key, value) {
     const d = this.skin.params.find((x) => x.key === key), v = d && validParam(d, value);
@@ -565,34 +1096,50 @@ export class Scene {
 
   /** Настройки сцены файлом: перенести на другой компьютер или сохранить удачный вариант. */
   exportObj() {
-    return { espdisp: "scene", version: 1, source: this.sourceId, skin: this.skinId, theme: this.themeId, params: this.saved() };
+    return { espdisp: "scene", version: 1, source: this.sourceId, skin: this.skinId, theme: this.themeId, params: this.saved(),
+      overlay: { ...this.overlay } };
   }
 
+  /** Загрузить настройки из файла; источник может смениться. */
   importObj(o) {
     if (o?.espdisp !== "scene") throw new Error("это не файл сцены espdisp");
     const src = SOURCES.find((x) => x.id === o.source && !x.later);
     if (!src) throw new Error(`источник «${o.source}» не поддерживается`);
     const skin = src.skins.find((k) => k.id === o.skin);
     if (!skin) throw new Error(`скин «${o.skin}» не найден`);
-    this.sourceId = src.id; this.skinId = skin.id; this.mem = {};
+    this.sourceId = src.id; this.skinIds[src.id] = skin.id; this.mem = {};
     if (THEMES[o.theme]) this.themeId = o.theme;
     this._save();
     const p = {};
     for (const d of skin.params) { const v = validParam(d, o.params?.[d.key]); if (v !== undefined) p[d.key] = v; }
     this.store.set(this._key(skin), JSON.stringify(p));
+    if (o.overlay && typeof o.overlay === "object") this.setOverlay(o.overlay);
   }
 
-  /** Нарисовать сцену W×H на момент now (мс). Возвращает, через сколько мс картинка изменится. */
-  draw(c, W, H, now = Date.now(), skin = this.skin, mem = this.mem) {
-    const th = this.theme, p = this.params(skin);
+  /** Нарисовать сцену W×H на момент now (мс). Возвращает, через сколько мс картинка изменится.
+   *  demo — образец данных источника (миниатюры скинов), а не живые данные. Пока поверх сцены показано уведомление
+   *  (popup), рисуется оно — скином и настройками источника «Уведомления». */
+  draw(c, W, H, now = Date.now(), skin = this.skin, mem = this.mem, demo = false) {
+    const pop = !demo && skin === this.skin && this.popping(now);
+    let src = this.source, p;
+    if (pop) {
+      src = SOURCES.find((x) => x.id === "notify");
+      skin = src.skins.find((k) => k.id === this.skinIds.notify);
+      mem = this.popMem;
+      p = this.params(skin, "notify");
+      if ("hold" in p) p.hold = Math.max(p.hold, this.overlay.secs);  // карточка не должна погаснуть раньше показа
+    } else p = this.params(skin);
+    const th = this.theme;
+    const st = demo && src.sample ? src.sample(now) : src.state(now, this.data[src.id]);
     c.save();
     c.fillStyle = th.bg;
     c.fillRect(0, 0, W, H);
     c.textBaseline = "alphabetic";
-    const again = skin.draw(c, this.source.state(now), p, th, W, H, mem);
+    const again = skin.draw(c, st, p, th, W, H, mem);
     c.restore();
-    const per = skin.period?.(p) ?? 1000;
-    const next = per - (now % per) + 15;  // чуть позже границы секунды или минуты
+    const per = skin.period?.(p, st) ?? 1000;
+    let next = per - (now % per) + 15;  // чуть позже границы секунды или минуты
+    if (pop) next = Math.min(next, this.popUntil - now + 15);  // вернуться к сцене сразу, как кончится показ
     return again ? Math.min(again, next) : next;
   }
 }
