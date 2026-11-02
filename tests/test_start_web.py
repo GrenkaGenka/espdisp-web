@@ -73,6 +73,10 @@ class MacMedia(unittest.TestCase):
         m = sw.parse_mac_media("Music", self.line("paused", "S", "A", "B", "12,5", "215,3", ""))
         self.assertEqual((m["playing"], m["position"], m["duration"], m["artwork"]), (False, 12.5, 215.3, ""))
 
+    def test_chrome_seconds(self):
+        m = sw.parse_mac_media("Google Chrome", self.line("playing", "Song", "Artist", "", "12.5", "215.3", "https://x/a.jpg"), now=1)
+        self.assertEqual((m["title"], m["playing"], m["position"], m["duration"], m["artwork"]), ("Song", True, 12.5, 215.3, "https://x/a.jpg"))
+
     def test_not_https_artwork_dropped(self):
         m = sw.parse_mac_media("Spotify", self.line("playing", "S", "A", "B", "1", "1000", "file:///etc/passwd"))
         self.assertEqual(m["artwork"], "")
@@ -86,7 +90,7 @@ class MacMedia(unittest.TestCase):
 
     def test_script_has_no_launch(self):
         # tell application запускает приложение — скрипт гоняем только после pgrep; проверим, что команды заданы для обоих
-        self.assertEqual(set(sw.MAC_PLAYERS), {"Spotify", "Music"})
+        self.assertEqual(set(sw.MAC_PLAYERS), {"Spotify", "Music", "Google Chrome"})
 
 
 class Covers(unittest.TestCase):

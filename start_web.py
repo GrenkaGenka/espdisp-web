@@ -1482,7 +1482,21 @@ def mac_notify_loop(state):
         db.close()
 
 
-# Только Spotify и Music и только когда уже запущены (pgrep): сам скрипт приложение запускать не должен
+# Только Spotify, Music и Chrome и только когда уже запущены (pgrep): сам скрипт приложение запускать не должен
+# Chrome: вкладки опрашиваются через AppleScript (navigator.mediaSession), для этого в меню Chrome
+# «Вид → Разработчикам → Разрешить JavaScript из событий Apple» должно быть включено (иначе ошибка 12).
+# Позиция: у большинства сайтов — currentTime/duration первого audio/video; Яндекс Музыка играет не через них, у неё
+# время только в ползунке плеера (input[type=range], max — длительность в секундах), поэтому запасной вариант — он.
+CHROME_JS = ("(function(){var s=navigator.mediaSession;if(!s||!s.metadata)return '';var m=s.metadata,"
+             "l=[].slice.call(document.querySelectorAll('audio,video')),e=l.filter(function(x){return !x.paused})[0]||l[0],"
+             "g=String.fromCharCode(31),a=m.artwork&&m.artwork.length?new URL(m.artwork[m.artwork.length-1].src,location.href).href:'',"
+             "p=s.playbackState!=='none'?s.playbackState:(e&&!e.paused?'playing':'paused'),"
+             "t=e&&isFinite(e.duration)&&e.duration>0?e.currentTime:-1,d=t<0?0:e.duration;"
+             "if(t<0){var r=[].slice.call(document.querySelectorAll('input[type=range]')).filter(function(x){"
+             "return +x.max>1&&!/volume/i.test(x.className)}).sort(function(x,y){"
+             "return /timecode|progress|seek/i.test(y.className)-/timecode|progress|seek/i.test(x.className)})[0];"
+             "t=r?+r.value:0;d=r?+r.max:0}"
+             "return [p,m.title,m.artist,m.album,t,d,a].join(g)})()")
 MAC_PLAYERS = {
     "Spotify": ['tell application "Spotify"', 'if player state is stopped then return ""', "set t to current track",
                 "set us to character id 31",
@@ -1492,6 +1506,11 @@ MAC_PLAYERS = {
               "set us to character id 31",
               "return (player state as text) & us & (name of t) & us & (artist of t) & us & (album of t) & us"
               ' & (player position as text) & us & ((duration of t) as text) & us & ""', "end tell"],
+    "Google Chrome": ['tell application "Google Chrome"', 'set best to ""', "repeat with w in windows", "repeat with t in tabs of w",
+                      'if (URL of t) starts with "http" then', "try", f'set r to execute t javascript "{CHROME_JS}"',
+                      'if r is not missing value and r is not "" then', 'if r starts with "playing" then return r',
+                      'if best is "" then set best to r', "end if", "on error number n", "if n is 12 then error number 12",
+                      "end try", "end if", "end repeat", "end repeat", "return best", "end tell"],
 }
 
 
@@ -1520,12 +1539,16 @@ def mac_media_loop(state):
     import urllib.request
     while True:
         best = None
+        chrome_js_off = False
         for app, lines in MAC_PLAYERS.items():
             if not mac_running(app):
                 continue
             r = subprocess.run(["osascript"] + [a for ln in lines for a in ("-e", ln)], stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, timeout=8)
+                               stderr=subprocess.PIPE, timeout=20 if app == "Google Chrome" else 8)
             if r.returncode != 0:
+                if app == "Google Chrome" and b"(12)" in r.stderr:
+                    chrome_js_off = True  # скажем об этом, только если трек не нашёлся в другом плеере
+                    continue
                 if b"-1743" in r.stderr:  # пользователь отказал в «Автоматизации» (или ещё не отвечал)
                     raise Unavailable("нет разрешения «Автоматизация» для Spotify/Music",
                                       "Системные настройки → Конфиденциальность и безопасность → Автоматизация: "
@@ -1534,6 +1557,9 @@ def mac_media_loop(state):
             info = parse_mac_media(app, r.stdout.decode("utf-8", "replace"))
             if info and (best is None or (info["playing"] and not best["playing"])):
                 best = info
+        if best is None and chrome_js_off:
+            raise Unavailable("Chrome не отдаёт данные о треке",
+                              "в Chrome: меню Вид → Разработчикам → Разрешить JavaScript из событий Apple")
         if best is None:
             state.pop("art", None)
             HUB.set_cover(None)
