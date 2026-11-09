@@ -409,7 +409,9 @@ const outCtx = out.getContext("2d");
 let port = null, link = null, stream = null, running = false;
 let target = null;  // {kind: "usb"} — порт в port; {kind: "wifi", host} — через мост start_web.py
 let caps = null;
-let region = null;          // {x,y,w,h} в пикселях видео; null — весь кадр
+let region = null;          // {x,y,w,h,k} в пикселях видео — рамка под текущий кадр; null — весь кадр
+let regionWant = null;      // рамка, выбранная пользователем (переживает смену размера кадра, источника, поворот)
+let regionSz = "";          // размер кадра "w×h", под который построена region
 let newFrame = true;        // пришёл ли новый кадр видео с прошлой отправки
 let latest = null;          // последний VideoFrame из MediaStreamTrackProcessor (или null — берём <video>)
 let frameReader = null;
@@ -505,6 +507,8 @@ function applyCaps(c) {
     o.hidden = s === espd.FRAME_SCALE_3_2 && !scale32Ok;  // на других платах пункта нет
   }
   if ($("scale").selectedOptions[0]?.disabled) $("scale").value = "0";
+  refitRegion();  // кратная рамка — под W×H этой платы и поворота (центр тот же), свободная — как была
+  newFrame = true;
   sceneWake?.();  // сцена перерисуется под новый размер экрана сразу, а не на следующем тике
 }
 
@@ -516,9 +520,8 @@ const scaleShift = () => {
 
 // Плата сменила поворот (ответ на CONFIG или CAPS, пришедший позже ожидания)
 function onRotated(c) {
-  applyCaps(c);
-  if (region?.k) adaptRegion(); else region = null;  // кратная рамка перестраивается под новый W×H
-  newFrame = true; drawSel();
+  applyCaps(c);  // рамка перестроена там же
+  drawSel();
   if (region) log(`область: ${describe(region)}`);
   log(`поворот ${c.rotation}: ${c.width}×${c.height}`);
 }
@@ -668,7 +671,7 @@ async function openSource(surface = "browser") {
     try { controller?.setFocusBehavior("no-focus-change"); } catch {}  // для экрана целиком не применимо — не страшно
     video.srcObject = stream;
     await video.play();
-    region = null;
+    regionSz = "";  // рамка (regionWant) остаётся: перестроится под размер нового источника с первым кадром
     const track = stream.getVideoTracks()[0];
     log(`источник: ${track.label || "без имени"} ${video.videoWidth}×${video.videoHeight}`);
     track.onended = () => {
@@ -697,22 +700,31 @@ async function watchFrames(track) {
     for (;;) {
       const { value, done } = await reader.read().catch(() => ({ done: true }));
       if (done) break;
-      if (latest && (latest.displayWidth !== value.displayWidth || latest.displayHeight !== value.displayHeight)) {
-        region = null; requestAnimationFrame(drawSel);  // сменили вкладку/размер окна — область уже не та
-        log(`размер источника: ${value.displayWidth}×${value.displayHeight}, область сброшена`);
-      }
       latest?.close();  // держим только последний: захват ограничен пулом буферов
       latest = value;
+      onFrameSize();
       newFrame = true;
       frameWake?.();
     }
   } else if ("requestVideoFrameCallback" in video) {
-    const cb = () => { newFrame = true; video.requestVideoFrameCallback(cb); };
+    const cb = () => { onFrameSize(); newFrame = true; video.requestVideoFrameCallback(cb); };
     video.requestVideoFrameCallback(cb);
   }
 }
 
 const srcSize = () => (latest ? { w: latest.displayWidth, h: latest.displayHeight } : { w: video.videoWidth, h: video.videoHeight });
+
+/** Кадр другого размера (сменили вкладку, окно, источник, Chrome временно уменьшил кадр): рамку не сбрасываем,
+ *  а строим заново из выбранной пользователем — вернётся размер, вернётся и рамка один в один. */
+function onFrameSize() {
+  const sz = srcSize(), key = `${sz.w}×${sz.h}`;
+  if (key === regionSz || !sz.w || !sz.h) return;
+  const first = !regionSz;
+  refitRegion();
+  newFrame = true;
+  requestAnimationFrame(() => { drawSel(); showCapInfo(); });
+  if (!first) log(`размер источника: ${key}${regionWant ? `, область: ${describe(region)}` : ""}`);
+}
 
 // ---------- выбор области ----------
 // Рамка в пикселях источника {x, y, w, h, k}. k — целая кратность экрану платы (w = k·W, h = k·H):
@@ -755,11 +767,27 @@ function zoomRect(r, dir) {
   return placeK(cx, cy, clamp(k, 1, maxK()));
 }
 
-/** Плату повернули: кратная рамка перестраивается под новые W×H с тем же центром. */
-function adaptRegion() {
-  if (!region?.k || maxK() < 1) { region = null; return; }
-  region = placeK(region.x + region.w / 2, region.y + region.h / 2, Math.min(region.k, maxK()));
+/** Выбранная рамка r -> рамка для кадра sz: центр тот же, кратная — под текущие W×H экрана платы (поворот),
+ *  кратность уменьшается, если не влезает; всё прижато к границам кадра. Кадр меньше экрана платы — свободная рамка. */
+function fitRegion(r, sz = srcSize()) {
+  if (!r || !sz.w || !sz.h) return null;
+  const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+  const mk = Math.floor(Math.min(sz.w / dispW(), sz.h / dispH()));
+  let w, h, k = 0;
+  if (r.k && mk >= 1) { k = Math.min(r.k, mk); w = k * dispW(); h = k * dispH(); }
+  else { w = Math.min(r.w, sz.w); h = Math.min(r.h, sz.h); }
+  return { x: Math.round(clamp(cx - w / 2, 0, sz.w - w)), y: Math.round(clamp(cy - h / 2, 0, sz.h - h)), w, h, k };
 }
+
+/** Перестроить region из regionWant под текущий кадр и экран платы (выбор пользователя не трогаем). */
+function refitRegion() {
+  const sz = srcSize();
+  region = fitRegion(regionWant, sz);
+  regionSz = sz.w && sz.h ? `${sz.w}×${sz.h}` : "";
+}
+
+// выбранная рамка переживает и перезагрузку страницы
+try { const r = JSON.parse(store.get("espd.region") || "null"); if (r && [r.x, r.y, r.w, r.h].every(Number.isFinite)) regionWant = r; } catch {}
 
 function describe(r) {
   if (!r) return "весь кадр";
@@ -853,7 +881,9 @@ new ResizeObserver(drawSel).observe($("srcBox"));
 
 let regionLogT = null;
 function setRegion(r) {
-  region = r;
+  regionWant = r ? { x: r.x, y: r.y, w: r.w, h: r.h, k: r.k || 0 } : null;
+  store.set("espd.region", regionWant ? JSON.stringify(regionWant) : "");
+  refitRegion();
   newFrame = true;
   drawSel();
   clearTimeout(regionLogT);
@@ -1078,6 +1108,10 @@ const trackLabel = () => {  // имя окна или вкладки бывае�
   return s.length > 48 ? `${s.slice(0, 47)}…` : s;
 };
 
+function showCapInfo() {
+  $("capInfo").textContent = stream ? `Захват: «${trackLabel()}» ${srcSize().w}×${srcSize().h}` : "Вкладка, окно или экран ещё не выбраны.";
+}
+
 /** Превью «Источник» (выбранный источник), настройки выбранного источника, список источников и подпись «На плате». */
 function showOutput() {
   const scr = srcSel === "screen", cap = scr && !!stream;
@@ -1090,7 +1124,7 @@ function showOutput() {
   $("sceneBox").hidden = scr;
   $("btnSrc").hidden = !stream;  // без захвата выбирает главная кнопка источника
   $("btnArea").disabled = $("btnFull").disabled = !stream;
-  $("capInfo").textContent = stream ? `Захват: «${trackLabel()}» ${srcSize().w}×${srcSize().h}` : "Вкладка, окно или экран ещё не выбраны.";
+  showCapInfo();
   $("outName").textContent = scene ? `— сцена «${scene.source.name} · ${scene.skin.name}»`
     : stream ? `— захват «${trackLabel()}»` : "— ничего";
   buildSrcList();
