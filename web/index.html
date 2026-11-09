@@ -118,6 +118,12 @@
   .wifi input[type=text], .wifi input[type=password], .wifi select { width: 100%; max-width: 260px; }
 
   .logbox { margin-top: 12px; }
+  .tone { margin-top: 14px; border-top: 1px solid var(--line, #ddd); padding-top: 10px; }
+  .tone summary { cursor: pointer; font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .tone summary #toneName { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .tone summary #toneSum { text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: 8px; color: var(--warn); }
+  .tone[open] summary #toneSum { display: none; }
+  .tone label b { display: inline-block; min-width: 3.4em; }
   .logbox summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap;
                     overflow: hidden; text-overflow: ellipsis; }
   .logbox summary span { font-weight: 400; margin-left: 8px; }
@@ -254,14 +260,24 @@
                 <div class="hint" id="liveNotifyHint" hidden>Какие приложения показывать и показ поверх изображения —
                   <button class="link" data-goto="set">Настройки → Уведомления</button>.</div>
               </div>
-              <div class="hint">Правки копятся здесь и видны в превью «Источник»; «Применить» выводит сцену на плату
-                (захват экрана при этом встаёт на паузу — вернуть его: источник «Экран» → «Показать на плате»),
-                «Отменить» возвращает то, что на плате. Передача («Старт») при переключениях не прерывается. На плату
+              <div class="hint">Пока на плате сцена, правки уходят на плату сразу. Если на плате захват экрана — правки
+                видны в превью «Источник», на плату — «Показать на плате» (захват встаёт на паузу; вернуть его: источник
+                «Экран» → «Показать на плате»). Передача («Старт») при переключениях не прерывается. На плату
                 уходят только изменившиеся области: мелкие — без потерь (RAW565), крупные — JPEG. Сцены рассчитаны на
                 экран 480×320.</div>
             </div>
           </div>
         </div>
+
+        <details class="tone" id="toneBox">
+          <summary>Цвет и тон <span id="toneName"></span><span id="toneSum"></span></summary>
+          <div class="form" id="toneForm">
+            <label title="Выключить — сравнить с исходным">Включено <input id="toneOn" type="checkbox"></label>
+          </div>
+          <div class="row"><span class="hint" style="margin:0">Свои у каждого экрана, запоминаются. Меняются на плате сразу,
+            если этот экран на плате. Чистые цвета (каналы 0 или 255) подъём и кривая не меняют.</span>
+            <span class="grow"></span><button id="toneReset" title="Вернуть всё как есть (без обработки)">Сбросить</button></div>
+        </details>
       </section>
     </div>
 
@@ -399,8 +415,8 @@ let latest = null;          // последний VideoFrame из MediaStreamTra
 let frameReader = null;
 let qMax = 92, quality = 92, ctl = null;
 // На плату идёт одно: сцена (scene) или захват экрана (stream). Захват при сцене на плате не закрывается, а стоит на
-// паузе — вернуть его можно без повторного выбора окна. Редактор сцены правит черновик (draft) — на плату он попадает
-// только по «Применить»: так правки не мешают тому, что сейчас показывается (как Preview/Program в видеомикшерах).
+// паузе — вернуть его можно без повторного выбора окна. Редактор сцены правит черновик (draft): пока на плате сцена,
+// правки уходят на плату сразу, а пока на плате захват — копятся до «Показать на плате».
 let scene = null;           // scenes.Scene на плате; null — на плате захват (или ничего)
 let srcSel = "screen";      // источник, выбранный во вкладке «Источник»: "screen" (захват) или id источника сцены
 let sceneKick = false, sceneWakeRes = null;
@@ -978,9 +994,65 @@ function encodeRgba(pixels, w, h, q) {
   });
 }
 function encodeJpeg(q) {
-  const { width: w, height: h } = work;
-  return encodeRgba(wctx.getImageData(0, 0, w, h).data.buffer, w, h, q);
+  const { width: w, height: h } = work, img = wctx.getImageData(0, 0, w, h), f = toneFn("screen");
+  if (f) {  // цвет и тон экрана «Экран» — и в кадр work: превью «На плате» рисуется из него
+    scenes.applyTone(img.data, f);
+    wctx.putImageData(img, 0, 0);
+  }
+  return encodeRgba(img.data.buffer, w, h, q);
 }
+
+// Цвет и тон: свои у каждого экрана (источника) — scenes.readTone / toneOf; хранятся в store (espd.tone.<источник>)
+const toneCache = new Map();  // источник -> {t: настройки, f: обработка или null}
+function toneEntry(src) {
+  if (!toneCache.has(src)) { const t = scenes.readTone(store, src); toneCache.set(src, { t, f: scenes.toneOf(t) }); }
+  return toneCache.get(src);
+}
+const toneFn = (src) => toneEntry(src).f;
+/** Обработать кадр RGBA canvas-контекста c (W×H) обработкой экрана src — на месте. */
+function toneCanvas(c, W, H, src) {
+  const f = toneFn(src);
+  if (!f) return;
+  const img = c.getImageData(0, 0, W, H);
+  scenes.applyTone(img.data, f);
+  c.putImageData(img, 0, 0);
+}
+
+const toneInputs = {};
+{
+  const form = $("toneForm");
+  for (const d of scenes.TONE_PARAMS) {
+    const lab = document.createElement("label"), span = document.createElement("span"), inp = document.createElement("input"), b = document.createElement("b");
+    lab.title = d.title;
+    Object.assign(inp, { type: "range", min: d.min, max: d.max, step: d.step });
+    inp.oninput = () => setTone({ [d.key]: +inp.value });
+    span.append(inp, " ", b);
+    lab.append(d.label, span);
+    form.append(lab);
+    toneInputs[d.key] = { inp, b, d };
+  }
+}
+/** Форма «Цвет и тон» — для выбранного во вкладке «Источник» экрана. */
+function renderTone() {
+  const src = srcSel, { t } = toneEntry(src);
+  $("toneName").textContent = `— ${src === "screen" ? "Экран" : scenes.SOURCES.find((x) => x.id === src)?.name ?? src}`;
+  $("toneOn").checked = t.on;
+  for (const [k, { inp, b, d }] of Object.entries(toneInputs)) { inp.value = t[k]; inp.disabled = !t.on; b.textContent = `${t[k]}${d.unit}`; }
+  const changed = scenes.TONE_PARAMS.filter((d) => t[d.key] !== d.def);
+  $("toneSum").textContent = !t.on ? "выключено" : changed.length ? changed.map((d) => `${d.label.toLowerCase()} ${t[d.key]}${d.unit}`).join(", ") : "";
+}
+function setTone(o) {
+  const src = srcSel, t = scenes.writeTone(store, src, { ...toneEntry(src).t, ...o });
+  toneCache.set(src, { t, f: scenes.toneOf(t) });
+  renderTone();
+  if (src === "screen") { newFrame = true; frameWake?.(); }  // трансляция: перекодировать кадр, не ждать нового кадра видео
+  if (scene?.sourceId === src) sceneWake();                // сцена на плате: перерисовать — изменения уйдут на плату
+  draftWakeFn?.();                                           // превью черновика
+}
+$("toneOn").onchange = () => setTone({ on: $("toneOn").checked });
+$("toneReset").onclick = () => setTone(Object.fromEntries(scenes.TONE_PARAMS.map((d) => [d.key, d.def])));
+$("toneBox").open = store.get("espd.ui.toneOpen") === "1";
+$("toneBox").ontoggle = () => store.set("espd.ui.toneOpen", $("toneBox").open ? "1" : "0");
 
 $("btnRun").onclick = () => (running ? stop() : start());
 function updateButtons() {
@@ -1064,17 +1136,19 @@ $("srcList").addEventListener("keydown", (e) => {  // стрелки — по и
   $("srcList").querySelector(`[data-id="${id}"]`)?.focus();
 });
 
-/** Выбрать источник во вкладке «Источник». Сцена правится в черновике; если на плате ещё ничего нет — сразу на плату. */
+/** Выбрать источник во вкладке «Источник». Сцена правится в черновике; на плате сцена или ничего — сразу на плату
+ *  (правки на лету), на плате захват экрана — только по «Показать на плате». */
 function selectSource(id) {
   const ok = id === "screen" || scenes.SOURCES.some((s) => s.id === id && !s.later);
   if (!ok) return;
   srcSel = id;
   store.set("espd.ui.src", id);
+  renderTone();
   if (id !== "screen") {
     draft ??= new scenes.Scene(draftStore);
     if (id !== draft.sourceId) draft.setSource(id);
     buildSceneUi();
-    if (!scene && !stream) applyDraft();  // на плате ещё ничего — сцене мешать нечему
+    if (liveEdit()) applyDraft();
     draftLoop();
   }
   syncEvents();
@@ -1241,6 +1315,7 @@ async function sceneLoop() {
         if (Math.min(W, H) < 240 && !warned) { warned = true; log(`сцены рассчитаны на экран 480×320, у платы ${W}×${H} — может выглядеть плохо`); }
       }
       let due = Date.now() + scene.draw(sceneCtx, W, H);
+      toneCanvas(sceneCtx, W, H, scene.sourceId);  // цвет и тон экрана — прямо в кадре: их увидят и сравнение с платой, и превью
       outCtx.drawImage(sceneWork, 0, 0, out.width, out.height);  // «На плате»: сцена видна и без «Старт»
       if (running && link) {
         if (captureLoopOn) { await sleep(30); continue; }  // захват досылает последний кадр — сцена после него
@@ -1313,7 +1388,8 @@ function sceneReport(dt, acc) {
 }
 
 // --- источник: черновик сцены (draft) отдельно от того, что на плате ---
-// Черновик пишет настройки не в store, а в draftMem поверх него: сцена на плате их не видит до «Применить».
+// Черновик пишет настройки не в store, а в draftMem поверх него. Пока на плате сцена (или ничего), правки уходят на плату
+// сразу (liveEdit): вид подбирают прямо на панели. На плате захват экрана — правки копятся до «Показать на плате».
 // Показ уведомлений поверх — общая настройка «Настройки → Уведомления», она меняется сразу и в черновик не попадает.
 
 const draftMem = new Map();
@@ -1324,6 +1400,8 @@ const draftStore = {
 let draft = null, draftWakeFn = null, draftLoopOn = false;
 const dirty = () => [...draftMem].some(([k, v]) => (store.get(k) || "") !== v);
 const draftShown = () => srcSel !== "screen";  // черновик сцены — в превью «Источник»
+const liveEdit = () => !!scene || !stream;  // правки сразу на плату: захват экрана правкой сцены не прерываем
+let liveTimer = 0;
 
 /** Превью черновика в «Источник»: свой цикл, пока выбран источник сцены. */
 async function draftLoop() {
@@ -1334,7 +1412,8 @@ async function draftLoop() {
     while (draft && draftShown()) {
       const [W, H] = sceneSize();
       if (pv.width !== W || pv.height !== H) { pv.width = W; pv.height = H; }
-      const delay = draft.draw(pv.getContext("2d"), W, H);
+      const pc = pv.getContext("2d", { willReadFrequently: true }), delay = draft.draw(pc, W, H);
+      toneCanvas(pc, W, H, draft.sourceId);  // превью — как на плате, с цветом и тоном этого экрана
       await new Promise((r) => { draftWakeFn = r; setTimeout(r, Math.max(30, delay)); });
     }
   } finally {
@@ -1342,8 +1421,12 @@ async function draftLoop() {
   }
 }
 
-/** Черновик изменился: перерисовать превью, обновить «Отменить»/«Применить». */
+/** Черновик изменился: перерисовать превью; на лету — на плату (ползунок шлёт события пачкой — применяем раз в 150 мс). */
 function edited() {
+  if (srcSel !== "screen" && draft && liveEdit()) {
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(() => { if (srcSel !== "screen" && draft && liveEdit() && dirty()) applyDraft(); }, 150);
+  }
   renderEditorState();
   draftWakeFn?.();
 }
@@ -1367,6 +1450,14 @@ function renderEditorState() {
     return;
   }
   if (!draft) return;
+  if (liveEdit()) {  // правки сразу на плате — ни «Применить», ни «Отменить» не нужны
+    cancel.hidden = apply.hidden = true;
+    st.className = "hint";
+    st.textContent = scene?.sourceId === draft.sourceId ? "на плате — эта сцена, правки сразу на плате" : "";
+    $("prevName").textContent = `— ${draft.source.name} · ${draft.skin.name}`;
+    $("srcHint").textContent = "Превью: так сцена выглядит на плате.";
+    return;
+  }
   const d = dirty();
   cancel.hidden = false;
   apply.hidden = false;
@@ -1381,12 +1472,15 @@ function renderEditorState() {
     : scene ? "Превью: так сцена выглядит на плате." : "Превью сцены. На плату — «Показать на плате».";
 }
 
-/** Черновик — на плату. */
+/** Черновик — на плату. В журнал — только смена источника, скина или темы (ползунки на лету журнал не засоряют). */
 function applyDraft() {
+  clearTimeout(liveTimer);
+  const was = scene && `${scene.sourceId}|${scene.skinId}|${scene.themeId}`;
   for (const [k, v] of draftMem) store.set(k, v);
   draftMem.clear();
   outputScene();
-  log(`на плате: сцена «${scene.source.name} · ${scene.skin.name}», тема «${scene.theme.name}»`);
+  if (was !== `${scene.sourceId}|${scene.skinId}|${scene.themeId}`) log(`на плате: сцена «${scene.source.name} · ${scene.skin.name}», тема «${scene.theme.name}»`);
+  renderEditorState();
 }
 
 $("srcApply").onclick = () => {

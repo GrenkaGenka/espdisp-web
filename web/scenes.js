@@ -966,6 +966,75 @@ const NOTIFY_SKINS = [
   },
 ];
 
+// ---------- цвет и тон экрана ----------
+// Настройки под TN-панель — свои у каждого экрана (источника): «screen» (трансляция экрана), «clock», «media», «notify».
+// Применяются к кадру перед отправкой на плату. Хранятся в store: espd.tone.<источник>.
+
+/** Тоновая кривая под панель: 0 остаётся чёрным, остальное — от lift до 255 по степени curve/100 (меньше 100 — светлее
+ *  тёмные и средние). На TN тёмная половина диапазона сливается и зависит от угла — её поднимают над «мёртвой
+ *  зоной». 0 и 255 не меняются, поэтому чистые цвета (каналы 0 или 255) остаются как есть. Таблица на 256 значений. */
+export function toneLut(lift = 0, curve = 100) {
+  const lut = new Uint8Array(256), g = Math.max(0.1, curve / 100);
+  for (let v = 1; v < 256; v++) lut[v] = Math.round(lift + (255 - lift) * (v / 255) ** g);
+  return lut;
+}
+
+/** Параметры: схема для формы на странице и проверки значений. Умолчания ничего не меняют. */
+export const TONE_PARAMS = [
+  { key: "lift", label: "Подъём тёмных", min: 0, max: 192, step: 1, def: 0, unit: "", title: "Тёмные тона поднимаются над зоной, где TN-панель их не различает; чёрный остаётся чёрным" },
+  { key: "curve", label: "Кривая", min: 30, max: 200, step: 5, def: 100, unit: "%", title: "100 — как есть; меньше — светлее тёмные и средние тона, больше — темнее" },
+  { key: "contrast", label: "Контраст", min: 50, max: 200, step: 5, def: 100, unit: "%", title: "Растяжение вокруг середины; больше 100 — темнее тени и светлее светлое" },
+  { key: "sat", label: "Насыщенность", min: 0, max: 250, step: 5, def: 100, unit: "%", title: "0 — чёрно-белое, больше 100 — ярче цвета (TN-панель их приглушает)" },
+  { key: "r", label: "Красный", min: 50, max: 100, step: 1, def: 100, unit: "%", title: "Уровень канала: баланс белого, если панель отдаёт в цвет" },
+  { key: "g", label: "Зелёный", min: 50, max: 100, step: 1, def: 100, unit: "%", title: "Уровень канала: баланс белого" },
+  { key: "b", label: "Синий", min: 50, max: 100, step: 1, def: 100, unit: "%", title: "Уровень канала: баланс белого (TN-панели часто отдают в синеву)" },
+];
+const TONE_DEF = { on: true, ...Object.fromEntries(TONE_PARAMS.map((d) => [d.key, d.def])) };
+export const toneKey = (src) => `espd.tone.${src}`;
+
+/** Настройки {on, lift, curve, contrast, sat, r, g, b}: допустимые значения из o, остальное — из base. */
+export function normTone(o, base = TONE_DEF) {
+  o = o && typeof o === "object" ? o : {};
+  const t = { on: typeof o.on === "boolean" ? o.on : base.on ?? true };
+  for (const d of TONE_PARAMS) t[d.key] = Number.isFinite(o[d.key]) ? Math.min(d.max, Math.max(d.min, Math.round(o[d.key]))) : base[d.key] ?? d.def;
+  return t;
+}
+
+/** Настройки экрана src из store; нет или испорчены — умолчания (без обработки). */
+export function readTone(store, src) {
+  try { return normTone(JSON.parse(store.get(toneKey(src)) || "null")); } catch { return normTone(null); }
+}
+
+/** Сохранить настройки экрана src (только допустимые значения). */
+export function writeTone(store, src, t) { const v = normTone(t); store.set(toneKey(src), JSON.stringify(v)); return v; }
+
+/** Готовая обработка для настроек t: {lut: [R, G, B] по 256 значений, sat} или null — выключено или ничего не меняет.
+ *  Порядок: тоновая кривая (подъём, кривая) → контраст вокруг 128 → уровень канала; насыщенность — после, по яркости пикселя. */
+export function toneOf(t) {
+  if (!t.on || TONE_PARAMS.every((d) => t[d.key] === d.def)) return null;
+  const base = toneLut(t.lift, t.curve), k = t.contrast / 100;
+  const lut = [t.r, t.g, t.b].map((gain) => {
+    const out = new Uint8Array(256);
+    for (let v = 0; v < 256; v++) out[v] = Math.max(0, Math.min(255, Math.round(((base[v] - 128) * k + 128) * gain / 100)));
+    return out;
+  });
+  return { lut, sat: t.sat / 100 };
+}
+
+/** Применить обработку f (toneOf) к кадру RGBA на месте; альфа не меняется. */
+export function applyTone(px, f) {
+  const [R, G, B] = f.lut, s = f.sat;
+  for (let i = 0; i < px.length; i += 4) {
+    let r = R[px[i]], g = G[px[i + 1]], b = B[px[i + 2]];
+    if (s !== 1) {
+      const y = 0.299 * r + 0.587 * g + 0.114 * b;
+      r = y + (r - y) * s; g = y + (g - y) * s; b = y + (b - y) * s;
+    }
+    px[i] = r; px[i + 1] = g; px[i + 2] = b;  // Uint8ClampedArray: округление и границы 0…255 — сам
+  }
+  return px;
+}
+
 const back = (now, ms) => now - ms;
 /** Образцы данных для миниатюр скинов в окне «Сцена» (на живых данных миниатюры были бы одинаковыми заглушками). */
 const SAMPLES = {
