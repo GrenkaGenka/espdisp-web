@@ -1360,9 +1360,14 @@ function report(dt, acc, capT) {
 // shown — что сейчас на экране платы: область попадает в него только после ACK OK. Плата выбрасывает кадр, если
 // следом пришёл более свежий, поэтому области идут по одной, а неподтверждённая уйдёт снова при следующем сравнении.
 
-// RAW565 — без потерь, но в 4–10 раз больше JPEG: только мелкие области (по UART 1.5 Мбод 12 КБ ≈ 80 мс)
-const RAW_MAX = 12 * 1024;
-let sceneWork = null, sceneCtx = null, shown = null, shownCaps = null, sceneFid = 0;
+// RAW565 — без потерь, но в 4–10 раз больше JPEG. Один FRAME RAW565 — до RAW_MAX (по UART 1.5 Мбод 12 КБ ≈ 80 мс);
+// область до RAW_SPLIT уходит несколькими такими кусками (секундные лампы Nixie 15–27 КБ, катушки «Кассеты»: иначе
+// JPEG каждую секунду, и досылка не успевает), крупнее — JPEG (смена скина, весь экран, карточка уведомления).
+const RAW_MAX = 12 * 1024, RAW_SPLIT = 32 * 1024;
+// Ушедшее JPEG на плате с пятнами (scenes.markTiles): через JPEG_QUIET мс без изменений его плитки досылаются RAW565,
+// не дольше FIX_BUDGET мс за виток цикла. lossy — время отправки JPEG по плиткам, живёт вместе с shown (lossyFor).
+const JPEG_QUIET = 500, FIX_BUDGET = 400;
+let sceneWork = null, sceneCtx = null, shown = null, shownCaps = null, sceneFid = 0, lossy = null, lossyFor = null;
 
 const sceneSize = () => (caps ? [caps.width, caps.height] : [480, 320]);
 
@@ -1407,7 +1412,9 @@ async function sceneLoop() {
         if (caps !== shownCaps) { shown = null; shownCaps = caps; }  // переподключение или поворот: что на экране — неизвестно
         if (W !== caps.width || H !== caps.height) continue;  // размер экрана сменился — перерисовать под новый
         // не всё подтверждено (плата вытеснила кадр, потерялся UDP) — повторить скоро, а не через минуту у минутных скинов
-        if (!(await pushScene(W, H, acc))) due = Math.min(due, Date.now() + 300);
+        // досылка RAW565 — когда подойдёт срок затишья у плиток, ушедших JPEG
+        const r = await pushScene(W, H, acc, due);
+        due = Math.min(due, r.ok ? r.fixAt : Date.now() + 300);
       }
       const now = performance.now();
       if (now - tRep >= 1000) { if (running && link && scene) sceneReport(now - tRep, acc); acc = newSceneAcc(); tRep = now; }
@@ -1418,49 +1425,77 @@ async function sceneLoop() {
   }
 }
 
-/** Отправить изменившиеся области. true — все подтверждены (или слать было нечего). */
-async function pushScene(W, H, acc) {
+/** Отправить изменившиеся области, затем (пока есть время до due, не дольше FIX_BUDGET) дослать RAW565 затихшие
+ *  области, ушедшие раньше JPEG. ok — всё подтверждено (или слать было нечего); fixAt — когда досылать дальше (мс,
+ *  Date.now; Infinity — нечего). */
+async function pushScene(W, H, acc, due) {
   const t0 = performance.now();
   const px = sceneCtx.getImageData(0, 0, W, H).data;
   shown ??= new Uint8ClampedArray(px.length);  // нули с альфой 0: не совпадут ни с одним пикселем сцены — уйдёт весь экран
+  if (lossyFor !== shown) { lossy = new Float64Array(Math.ceil(W / 16) * Math.ceil(H / 16)); lossyFor = shown; }
+  const fail = { ok: false, fixAt: Infinity };
+  /** Одна часть FRAME; true — ACK OK (область — в shown), false — нет, null — слать дальше нельзя. */
+  const send = async (part) => {
+    if (!running || !scene || !link.alive || caps !== shownCaps) return null;
+    const fid = sceneFid;
+    sceneFid = (sceneFid + 1) & 0xffff;
+    const ack = link.waitAck(fid, 2000);
+    try { acc.bytes += await link.sendFrame(fid, part.payload, part.r.w, part.r.h, part.enc, 0, part.r.x, part.r.y); }
+    catch (e) { log(`отправка: ${e.message}`); return null; }
+    if ((await ack) !== espd.ACK_OK) { acc.lost++; return false; }
+    scenes.copyRect(shown, px, W, part.r);
+    scenes.markTiles(lossy, W, part.r, part.enc === espd.ENC_JPEG ? Date.now() : 0);
+    return true;
+  };
+  let ok = true;
   const rects = scenes.dirtyRects(px, shown, W, H);
-  if (!rects.length) return true;
-  acc.updates++;
-  let allOk = true;
-  for (const r of rects) {
-    for (const part of await encodeRect(px, W, r)) {
-      if (!running || !scene || !link.alive || caps !== shownCaps) return false;
-      const fid = sceneFid;
-      sceneFid = (sceneFid + 1) & 0xffff;
-      const ack = link.waitAck(fid, 2000);
-      try { acc.bytes += await link.sendFrame(fid, part.payload, part.r.w, part.r.h, part.enc, 0, part.r.x, part.r.y); }
-      catch (e) { log(`отправка: ${e.message}`); return false; }
-      if (part.enc === espd.ENC_RAW565) acc.raw++; else acc.jpeg++;
-      if ((await ack) === espd.ACK_OK) scenes.copyRect(shown, px, W, part.r);
-      else { acc.lost++; allOk = false; }
+  if (rects.length) {
+    acc.updates++;
+    for (const r of rects) {
+      for (const part of await encodeRect(px, W, r)) {
+        if (part.enc === espd.ENC_RAW565) acc.raw++; else acc.jpeg++;
+        const res = await send(part);
+        if (res === null) return fail;
+        ok &&= res;
+      }
     }
+    acc.ms += performance.now() - t0;
   }
-  acc.ms += performance.now() - t0;
-  return allOk;
+  // досылка: плитки читаются из px — там, где отправка выше не удалась, уйдёт и свежее содержимое (тоже верно)
+  const stop = Math.min(due - 30, Date.now() + FIX_BUDGET), maxPx = Math.floor(Math.min(RAW_MAX, caps.maxPayload) / 2);
+  for (const r of scenes.lossyRects(lossy, W, H, Date.now() - JPEG_QUIET, maxPx)) {
+    if (Date.now() >= stop) break;
+    const res = await send({ r, enc: espd.ENC_RAW565, payload: scenes.rgb565(px, W, r) });
+    if (res === null) return fail;
+    if (res) acc.fix++; else ok = false;
+  }
+  let first = Infinity;
+  for (const t of lossy) if (t && t < first) first = t;
+  return { ok, fixAt: first + JPEG_QUIET };
 }
 
-/** Область -> части для FRAME: мелкая — RAW565, крупная — JPEG; не влезла в буфер платы — пополам по высоте. */
+/** Область -> части для FRAME: до RAW_SPLIT — RAW565 (кусками до RAW_MAX), крупнее — JPEG; JPEG не влез в буфер
+ *  платы — пополам по высоте. */
 async function encodeRect(px, W, r) {
-  if (r.w * r.h * 2 <= Math.min(RAW_MAX, caps.maxPayload)) return [{ r, enc: espd.ENC_RAW565, payload: scenes.rgb565(px, W, r) }];
+  if (r.w * r.h * 2 <= RAW_SPLIT) {
+    return scenes.rawParts(r, Math.floor(Math.min(RAW_MAX, caps.maxPayload) / 2))
+      .map((p) => ({ r: p, enc: espd.ENC_RAW565, payload: scenes.rgb565(px, W, p) }));
+  }
   const { jpeg } = await encodeRgba(scenes.cropRgba(px, W, r).buffer, r.w, r.h, +$("q").value);
   if (jpeg.byteLength <= caps.maxPayload || r.h <= 16) return [{ r, enc: espd.ENC_JPEG, payload: new Uint8Array(jpeg) }];
   const h1 = Math.max(16, Math.round(r.h / 32) * 16);  // по границе плиток 16 px
   return [...await encodeRect(px, W, { ...r, h: h1 }), ...await encodeRect(px, W, { x: r.x, y: r.y + h1, w: r.w, h: r.h - h1 })];
 }
 
-const newSceneAcc = () => ({ updates: 0, raw: 0, jpeg: 0, lost: 0, bytes: 0, ms: 0 });
+const newSceneAcc = () => ({ updates: 0, raw: 0, jpeg: 0, fix: 0, lost: 0, bytes: 0, ms: 0 });
 
 function sceneReport(dt, acc) {
   link.takeAcks();  // ACK областей разобраны в waitAck — общий список не копим
   const s = link.stats;
   $("stats").textContent =
     `сцена: ${scene.source.name} · ${scene.skin.name}, тема «${scene.theme.name}», ${sceneWork.width}×${sceneWork.height}\n` +
-    `обновлений ${acc.updates} за ${(dt / 1000).toFixed(1)} с, областей ${acc.raw + acc.jpeg} (RAW565 ${acc.raw}, JPEG ${acc.jpeg} q${$("q").value})\n` +
+    `обновлений ${acc.updates} за ${(dt / 1000).toFixed(1)} с, областей ${acc.raw + acc.jpeg} (RAW565 ${acc.raw}, JPEG ${acc.jpeg} q${$("q").value})` +
+    (acc.fix ? `, дослано RAW565 после JPEG ${acc.fix}` : "") + "\n" +
     `${(acc.bytes / dt * 1000 / 1024).toFixed(1)} КБ/с, не подтверждено ${acc.lost}` +
     (acc.updates ? `, обновление ~${(acc.ms / acc.updates).toFixed(0)} мс` : "") + "\n" +
     (s ? `плата: CRC ${s.crcErrors}${link.kind === "wifi" ? `, потеряно UDP ${s.udpLost}` : ""}, heap ${(s.freeHeap / 1024).toFixed(0)} КБ` : "");

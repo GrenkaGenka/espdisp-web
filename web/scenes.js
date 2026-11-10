@@ -2408,6 +2408,51 @@ export class Scene {
 
 // ---------- что слать на плату ----------
 
+// Области, ушедшие JPEG, на плате не точные: JPEG «звенит» у краёв, плата отбрасывает младшие биты при переводе
+// в RGB565 — в плоских заливках у цифр и рамок пятна. Их плитки помечаются временем отправки и после затишья
+// досылаются RAW565. at — по числу на плитку tile×tile (строками, ceil(W / tile) в строке): 0 — на плате точные пиксели.
+
+/** Пометить плитки, которых касается область r, значением t (время отправки JPEG; 0 — точные пиксели). */
+export function markTiles(at, W, r, t, tile = 16) {
+  const cols = Math.ceil(W / tile), x1 = Math.ceil((r.x + r.w) / tile), y1 = Math.ceil((r.y + r.h) / tile);
+  for (let ty = Math.floor(r.y / tile); ty < y1; ty++) for (let tx = Math.floor(r.x / tile); tx < x1; tx++) at[ty * cols + tx] = t;
+}
+
+/** Область r (по плиткам tile) — куски не больше maxPx пикселей (одна плитка — всегда): полосы по высоте, слишком
+ *  широкая — ещё и по ширине. Для RAW565 областей крупнее одного FRAME. */
+export function rawParts(r, maxPx, tile = 16) {
+  const maxT = Math.max(1, Math.floor(maxPx / (tile * tile)));
+  const cw = Math.min(r.w, Math.min(maxT, Math.ceil(r.w / tile)) * tile);
+  const ch = Math.max(tile, Math.floor(maxT / Math.ceil(cw / tile)) * tile);
+  const out = [];
+  for (let y = r.y; y < r.y + r.h; y += ch) for (let x = r.x; x < r.x + r.w; x += cw)
+    out.push({ x, y, w: Math.min(cw, r.x + r.w - x), h: Math.min(ch, r.y + r.h - y) });
+  return out;
+}
+
+/** Прямоугольники {x, y, w, h} для досылки RAW565: плитки, ушедшие JPEG не позже until; в каждом не больше maxPx
+ *  пикселей (одна плитка — всегда). Полоса плиток в строке, вниз — пока следующая строка той же ширины целиком ждёт. */
+export function lossyRects(at, W, H, until, maxPx, tile = 16) {
+  const cols = Math.ceil(W / tile), rows = Math.ceil(H / tile), maxT = Math.max(1, Math.floor(maxPx / (tile * tile)));
+  const taken = new Uint8Array(cols * rows), ready = (tx, ty) => !taken[ty * cols + tx] && at[ty * cols + tx] > 0 && at[ty * cols + tx] <= until;
+  const out = [];
+  for (let ty = 0; ty < rows; ty++) for (let tx = 0; tx < cols; tx++) {
+    if (!ready(tx, ty)) continue;
+    let w = 1, h = 1;
+    while (tx + w < cols && w < maxT && ready(tx + w, ty)) w++;
+    while (ty + h < rows && (h + 1) * w <= maxT) {
+      let all = true;
+      for (let i = 0; i < w && all; i++) all = ready(tx + i, ty + h);
+      if (!all) break;
+      h++;
+    }
+    for (let j = 0; j < h; j++) taken.fill(1, (ty + j) * cols + tx, (ty + j) * cols + tx + w);
+    const x = tx * tile, y = ty * tile;
+    out.push({ x, y, w: Math.min(W, (tx + w) * tile) - x, h: Math.min(H, (ty + h) * tile) - y });
+  }
+  return out;
+}
+
 /** Изменившиеся области кадра: плитки tile×tile, где cur и prev (RGBA, ширина W) различаются, слитые
  *  не больше чем в maxRects прямоугольников {x, y, w, h}. prev = null — весь экран. Слияние жадное: пары
  *  с наименьшим приростом площади, пока прямоугольников слишком много или прирост мал (≤ merge от площади пары). */

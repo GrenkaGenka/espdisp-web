@@ -42,6 +42,38 @@ const dst = frame();
 sc.copyRect(dst, big, W, { x: 8, y: 20, w: 4, h: 2 });
 assert.equal(dst[(20 * W + 10) * 4], 77);
 
+// досылка RAW565 после JPEG: плитки 16×16, экран 480×320 — 30×20 плиток
+{
+  const at = new Float64Array(30 * 20);
+  sc.markTiles(at, 480, { x: 0, y: 0, w: 480, h: 320 }, 100);  // весь экран ушёл JPEG
+  assert.deepEqual(sc.lossyRects(at, 480, 320, 99, 6144), [], "не затихло — не досылать");
+  const all = sc.lossyRects(at, 480, 320, 100, 6144);
+  assert.ok(all.every((r) => r.w * r.h <= 6144 && r.x % 16 === 0 && r.y % 16 === 0), "в лимите RAW и по плиткам");
+  assert.equal(all.reduce((s, r) => s + r.w * r.h, 0), 480 * 320, "покрыт весь экран");
+  for (const r of all) sc.markTiles(at, 480, r, 0);
+  assert.ok(at.every((t) => t === 0));
+  sc.markTiles(at, 480, { x: 32, y: 48, w: 64, h: 32 }, 5);   // 4×2 плитки
+  sc.markTiles(at, 480, { x: 40, y: 50, w: 4, h: 4 }, 0);     // RAW поверх — плитка (2, 3) точная
+  assert.deepEqual(sc.lossyRects(at, 480, 320, 10, 6144),
+    [{ x: 48, y: 48, w: 48, h: 32 }, { x: 32, y: 64, w: 16, h: 16 }]);
+  assert.deepEqual(sc.lossyRects(at, 480, 320, 10, 256).length, 7, "лимит в одну плитку");
+  // RAW565 кусками: лампа Nixie, две лампы, полоса во всю ширину, край не кратен плитке
+  const parts = (r, max) => {
+    const ps = sc.rawParts(r, max);
+    assert.ok(ps.every((p) => p.w * p.h <= Math.max(max, 256)), "в лимите");
+    assert.equal(ps.reduce((s, p) => s + p.w * p.h, 0), r.w * r.h, "без дыр и наложений");
+    return ps;
+  };
+  assert.deepEqual(parts({ x: 336, y: 112, w: 80, h: 96 }, 6144), [{ x: 336, y: 112, w: 80, h: 64 }, { x: 336, y: 176, w: 80, h: 32 }]);
+  assert.equal(parts({ x: 272, y: 112, w: 144, h: 96 }, 6144).length, 3);
+  assert.deepEqual(parts({ x: 0, y: 0, w: 480, h: 32 }, 6144).map((p) => [p.x, p.w, p.h]), [[0, 384, 16], [384, 96, 16], [0, 384, 16], [384, 96, 16]]);
+  assert.deepEqual(parts({ x: 448, y: 304, w: 20, h: 10 }, 6144), [{ x: 448, y: 304, w: 20, h: 10 }]);
+  assert.equal(parts({ x: 0, y: 0, w: 64, h: 64 }, 100).length, 16, "лимит меньше плитки — по плитке");
+  const odd = new Float64Array(Math.ceil(100 / 16) * Math.ceil(40 / 16));
+  sc.markTiles(odd, 100, { x: 0, y: 0, w: 100, h: 40 }, 1);
+  assert.deepEqual(sc.lossyRects(odd, 100, 40, 1, 1e6), [{ x: 0, y: 0, w: 100, h: 40 }], "края не кратны плитке");
+}
+
 assert.deepEqual(sc.parseZones("Лондон=Europe/London; Asia/Tokyo"), [{ name: "Лондон", tz: "Europe/London" }, { name: "Tokyo", tz: "Asia/Tokyo" }]);
 
 // настройки: умолчания, цвета из темы, проверка значений, экспорт и импорт
