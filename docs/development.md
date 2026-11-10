@@ -20,7 +20,8 @@ python -m unittest discover -s tests
 
 Сверяет `web/espd.js` с эталонной Python-реализацией по векторам: `web/tests/vectors.json` (пакеты COBS)
 и `web/tests/udp_frag.json` (FRAME, порезанный для UDP). `scenes.test.mjs` — сцены без браузера: поиск изменившихся
-областей, RGB565, часы словами, проверка и экспорт настроек. Векторы генерирует `host/tools/make_web_vectors.py`
+областей, RGB565, часы словами, календарь, восход и фаза Луны, проверка и экспорт настроек, все скины на крайних данных
+в обеих ориентациях. Векторы генерирует `host/tools/make_web_vectors.py`
 репозитория espdisp из `host/espdisp/proto.py`; при изменении протокола их перегенерировать там и скопировать сюда.
 
 ## Вшить страницу в start_web.py

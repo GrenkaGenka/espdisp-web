@@ -254,13 +254,22 @@
               </div>
             </div>
             <div>
+              <div id="popRules" hidden>
+                <h3>Когда и как показывать</h3>
+                <div class="form" id="popRulesForm"></div>
+              </div>
               <div id="sceneLive" hidden>
                 <h3>Данные с компьютера</h3>
                 <div class="live" id="liveStatus"></div>
                 <div class="hint" id="liveNotifyHint" hidden>Какие приложения показывать и показ поверх изображения —
                   <button class="link" data-goto="set">Настройки → Уведомления</button>.</div>
               </div>
-              <div class="hint">Пока на плате сцена, правки уходят на плату сразу. Если на плате захват экрана — правки
+              <div class="hint" id="sceneHint" hidden>Не отдельный экран, а вид и правила уведомлений, которые на несколько секунд
+                появляются поверх того, что на плате, — сцены или трансляции экрана. Правки действуют сразу; превью справа
+                показывает их по кругу: обычное уведомление, важное и три подряд от одного отправителя. Проверить на панели —
+                «Показать пример на плате». Какие приложения показывать —
+                <button class="link" data-goto="set">Настройки → Уведомления</button>.</div>
+              <div class="hint" id="sceneHintScene">Пока на плате сцена, правки уходят на плату сразу. Если на плате захват экрана — правки
                 видны в превью «Источник», на плату — «Показать на плате» (захват встаёт на паузу; вернуть его: источник
                 «Экран» → «Показать на плате»). Передача («Старт») при переключениях не прерывается. На плату
                 уходят только изменившиеся области: мелкие — без потерь (RAW565), крупные — JPEG. Сцены рассчитаны на
@@ -274,9 +283,11 @@
           <div class="form" id="toneForm">
             <label title="Выключить — сравнить с исходным">Включено <input id="toneOn" type="checkbox"></label>
           </div>
-          <div class="row"><span class="hint" style="margin:0">Свои у каждого экрана, запоминаются. Меняются на плате сразу,
-            если этот экран на плате. Чистые цвета (каналы 0 или 255) подъём и кривая не меняют.</span>
-            <span class="grow"></span><button id="toneReset" title="Вернуть всё как есть (без обработки)">Сбросить</button></div>
+          <div class="row"><span class="hint" style="margin:0">Свои у экрана и у каждого скина сцены, запоминаются. Меняются
+            на плате сразу, если этот скин на плате. Чистые цвета (каналы 0 или 255) подъём и кривая не меняют.</span>
+            <span class="grow"></span>
+            <button id="toneAll" title="Те же настройки — всем скинам этого источника">Всем скинам</button>
+            <button id="toneReset" title="Вернуть всё как есть (без обработки)">Сбросить</button></div>
         </details>
       </section>
     </div>
@@ -307,13 +318,12 @@
             <div class="form">
               <label title="Свежее уведомление от отмеченного приложения ненадолго показывается поверх трансляции экрана или сцены">
                 Показывать поверх изображения <input id="ovOn" type="checkbox"></label>
-              <label>Вид <select id="ovStyle"></select></label>
-              <label>Показывать, с <span><input id="ovSecs" type="range" min="3" max="60" step="1"> <b id="ovSecsV"></b></span></label>
             </div>
+            <div class="hint" id="ovSum" style="margin-top:0"></div>
             <div class="live" id="noteStatus"></div>
             <div class="hint">Работает и при трансляции экрана, и в сценах (кроме источника «Уведомления» — он показывает их сам).
-              Полоса почти не закрывает картинку; карточка — скин и настройки источника «Уведомления»
-              (<button class="link" data-goto="src" data-src="notify">Источник → Уведомления</button>).
+              Вид (полоса, тост, капсула, сообщение, рамка, на весь экран), время показа, очередь, важные, тихие часы —
+              <button class="link" data-goto="src" data-src="popup">Источник → Динамические уведомления</button>.
               Нужен start_web.py с пакетом PyWinRT (Windows) — состояние выше.</div>
           </div>
           <div>
@@ -1032,16 +1042,17 @@ function encodeJpeg(q) {
   return encodeRgba(img.data.buffer, w, h, q);
 }
 
-// Цвет и тон: свои у каждого экрана (источника) — scenes.readTone / toneOf; хранятся в store (espd.tone.<источник>)
-const toneCache = new Map();  // источник -> {t: настройки, f: обработка или null}
-function toneEntry(src) {
-  if (!toneCache.has(src)) { const t = scenes.readTone(store, src); toneCache.set(src, { t, f: scenes.toneOf(t) }); }
-  return toneCache.get(src);
+// Цвет и тон: свои у трансляции экрана («screen») и у каждого скина сцены («clock.sun») — scenes.readTone / toneOf;
+// хранятся в store (espd.tone.<экран>)
+const toneCache = new Map();  // экран -> {t: настройки, f: обработка или null}
+function toneEntry(id) {
+  if (!toneCache.has(id)) { const t = scenes.readTone(store, id); toneCache.set(id, { t, f: scenes.toneOf(t) }); }
+  return toneCache.get(id);
 }
-const toneFn = (src) => toneEntry(src).f;
-/** Обработать кадр RGBA canvas-контекста c (W×H) обработкой экрана src — на месте. */
-function toneCanvas(c, W, H, src) {
-  const f = toneFn(src);
+const toneFn = (id) => toneEntry(id).f;
+/** Обработать кадр RGBA canvas-контекста c (W×H) обработкой экрана id — на месте. */
+function toneCanvas(c, W, H, id) {
+  const f = toneFn(id);
   if (!f) return;
   const img = c.getImageData(0, 0, W, H);
   scenes.applyTone(img.data, f);
@@ -1062,23 +1073,51 @@ const toneInputs = {};
     toneInputs[d.key] = { inp, b, d };
   }
 }
-/** Форма «Цвет и тон» — для выбранного во вкладке «Источник» экрана. */
+/** Экран, чей цвет и тон правится: «screen» или скин выбранного источника; у «Динамических уведомлений» — нет (null):
+ *  они рисуются в кадр сцены или экрана и получают их цвет и тон. */
+const toneSel = () => (srcSel === "screen" ? "screen" : !draft || draft.source.overlay ? null : draft.toneId);
+/** Цвет и тон превью черновика: скина, а у «Динамических уведомлений» — того, поверх чего они в превью. */
+const draftToneId = (skin) => (!draft.source.overlay ? scenes.toneId(draft.sourceId, skin ?? draft.skinId)
+  : overlay().bg === "screen" ? "screen" : draft.sceneToneId);
+
+/** Форма «Цвет и тон» — для выбранного во вкладке «Источник» экрана (у сцены — для выбранного скина). */
 function renderTone() {
-  const src = srcSel, { t } = toneEntry(src);
-  $("toneName").textContent = `— ${src === "screen" ? "Экран" : scenes.SOURCES.find((x) => x.id === src)?.name ?? src}`;
+  const id = toneSel();
+  $("toneBox").hidden = !id;
+  if (!id) return;
+  const { t } = toneEntry(id);
+  $("toneName").textContent = `— ${id === "screen" ? "Экран" : `${draft.source.name} · ${draft.skin.name}`}`;
+  $("toneAll").hidden = id === "screen";
   $("toneOn").checked = t.on;
   for (const [k, { inp, b, d }] of Object.entries(toneInputs)) { inp.value = t[k]; inp.disabled = !t.on; b.textContent = `${t[k]}${d.unit}`; }
   const changed = scenes.TONE_PARAMS.filter((d) => t[d.key] !== d.def);
   $("toneSum").textContent = !t.on ? "выключено" : changed.length ? changed.map((d) => `${d.label.toLowerCase()} ${t[d.key]}${d.unit}`).join(", ") : "";
 }
-function setTone(o) {
-  const src = srcSel, t = scenes.writeTone(store, src, { ...toneEntry(src).t, ...o });
-  toneCache.set(src, { t, f: scenes.toneOf(t) });
-  renderTone();
-  if (src === "screen") { newFrame = true; frameWake?.(); }  // трансляция: перекодировать кадр, не ждать нового кадра видео
-  if (scene?.sourceId === src) sceneWake();                // сцена на плате: перерисовать — изменения уйдут на плату
-  draftWakeFn?.();                                           // превью черновика
+/** Цвет и тон изменились у экранов ids: перерисовать то, что на плате, и превью. */
+function toneChanged(ids) {
+  if (ids.includes("screen")) { newFrame = true; frameWake?.(); }  // трансляция: перекодировать кадр, не ждать нового кадра видео
+  if (scene && ids.includes(scene.toneId)) sceneWake();          // сцена на плате: перерисовать — изменения уйдут на плату
+  draftWakeFn?.();                                                 // превью черновика
 }
+function setTone(o) {
+  const id = toneSel();
+  if (!id) return;
+  const t = scenes.writeTone(store, id, { ...toneEntry(id).t, ...o });
+  toneCache.set(id, { t, f: scenes.toneOf(t) });
+  renderTone();
+  toneChanged([id]);
+  if (id !== "screen") { clearTimeout(toneThumbs); toneThumbs = setTimeout(() => draft && srcSel !== "screen" && buildSkins(), 300); }  // миниатюры — когда ползунок отпустили
+}
+let toneThumbs = 0;
+$("toneAll").onclick = () => {
+  const id = toneSel();
+  if (!id || id === "screen") return;
+  const { t } = toneEntry(id), ids = draft.source.skins.map((k) => scenes.toneId(draft.sourceId, k.id));
+  for (const x of ids) toneCache.set(x, { t: scenes.writeTone(store, x, t), f: scenes.toneOf(t) });
+  log(`цвет и тон «${draft.skin.name}» — всем скинам «${draft.source.name}»`);
+  buildSkins();
+  toneChanged(ids);
+};
 $("toneOn").onchange = () => setTone({ on: $("toneOn").checked });
 $("toneReset").onclick = () => setTone(Object.fromEntries(scenes.TONE_PARAMS.map((d) => [d.key, d.def])));
 $("toneBox").open = store.get("espd.ui.toneOpen") === "1";
@@ -1153,7 +1192,8 @@ function buildSrcList() {
     else if (s.id === "screen") {
       sub.textContent = !stream ? "вкладка, окно, экран" : scene ? "на паузе" : "● на плате";
       sub.className = !stream ? "" : scene ? "pause" : "on";
-    } else if (scene?.sourceId === s.id) { sub.textContent = "● на плате"; sub.className = "on"; }
+    } else if (s.overlay) { const o = overlay(), w = popWhere(o); sub.textContent = o.on && w ? w : "выключены"; }
+    else if (scene?.sourceId === s.id) { sub.textContent = "● на плате"; sub.className = "on"; }
     else sub.textContent = `${s.skins.length} ${plural(s.skins.length, "скин", "скина", "скинов")}`;
     b.append(s.name, sub);
     b.onclick = () => selectSource(s.id);
@@ -1177,12 +1217,16 @@ function selectSource(id) {
   if (!ok) return;
   srcSel = id;
   store.set("espd.ui.src", id);
-  renderTone();
   if (id !== "screen") {
     draft ??= new scenes.Scene(draftStore);
     if (id !== draft.sourceId) draft.setSource(id);
+  }
+  renderTone();  // у сцены — цвет и тон её выбранного скина
+  if (id !== "screen") {
     buildSceneUi();
-    if (liveEdit()) applyDraft();
+    // на плате сцена или ничего — выбранная сцена сразу на плату; «Динамические уведомления» сами не экран: на плате
+    // остаётся (или появляется) сохранённая сцена, поверх неё видно пример
+    if (liveEdit()) { if (!draft.source.overlay) applyDraft(); else if (!scene && !stream) outputScene(); }
     draftLoop();
   }
   syncEvents();
@@ -1195,8 +1239,10 @@ function selectSource(id) {
 /** На плату — захват экрана (он уже в stream). Сцена уходит с платы, но остаётся в редакторе. */
 function outputCapture() {
   if (scene) {
+    const pops = scene.pops;
     scene = null;
-    noteScene = null;  // уведомления поверх трансляции — заново, с темой и скином, которые были у сцены
+    noteScene = new scenes.Scene(store, { stream: true });  // уведомления поверх трансляции; показанное сейчас — досмотреть
+    noteScene.pops = pops;
     sceneWake();
     log(`на плате: захват «${trackLabel()}»`);
   }
@@ -1212,7 +1258,7 @@ function outputScene() {
   const was = scene;
   scene = new scenes.Scene(store);
   const pop = was ?? noteScene;  // уведомление, которое сейчас показано поверх, — досмотреть
-  if (pop) { scene.popUntil = pop.popUntil; scene.popMem = pop.popMem; }
+  if (pop) scene.pops = pop.pops;
   if (!was) shown = null;  // на плате был кадр захвата — что на экране, неизвестно: уйдёт весь экран
   feedLive("media");
   feedLive("notify");
@@ -1349,7 +1395,7 @@ async function sceneLoop() {
         if (Math.min(W, H) < 240 && !warned) { warned = true; log(`сцены рассчитаны на экран 480×320, у платы ${W}×${H} — может выглядеть плохо`); }
       }
       let due = Date.now() + scene.draw(sceneCtx, W, H);
-      toneCanvas(sceneCtx, W, H, scene.sourceId);  // цвет и тон экрана — прямо в кадре: их увидят и сравнение с платой, и превью
+      toneCanvas(sceneCtx, W, H, scene.toneId);  // цвет и тон скина — прямо в кадре: их увидят и сравнение с платой, и превью
       outCtx.drawImage(sceneWork, 0, 0, out.width, out.height);  // «На плате»: сцена видна и без «Старт»
       if (running && link) {
         if (captureLoopOn) { await sleep(30); continue; }  // захват досылает последний кадр — сцена после него
@@ -1424,12 +1470,14 @@ function sceneReport(dt, acc) {
 // --- источник: черновик сцены (draft) отдельно от того, что на плате ---
 // Черновик пишет настройки не в store, а в draftMem поверх него. Пока на плате сцена (или ничего), правки уходят на плату
 // сразу (liveEdit): вид подбирают прямо на панели. На плате захват экрана — правки копятся до «Показать на плате».
-// Показ уведомлений поверх — общая настройка «Настройки → Уведомления», она меняется сразу и в черновик не попадает.
+// «Динамические уведомления» (вид и правила показа поверх, espd.scene.overlay и espd.scene.popup.*) — общая настройка:
+// меняется сразу и в черновик не попадает; на плату этот источник сам не выводится.
 
 const draftMem = new Map();
+const popKey = (k) => k === scenes.OVERLAY_KEY || k.startsWith(`espd.scene.${scenes.POPUP_ID}.`);
 const draftStore = {
   get: (k) => (draftMem.has(k) ? draftMem.get(k) : store.get(k)),
-  set: (k, v) => (k === "espd.scene.overlay" ? store.set(k, v) : draftMem.set(k, v)),
+  set: (k, v) => (popKey(k) ? store.set(k, v) : draftMem.set(k, v)),
 };
 let draft = null, draftWakeFn = null, draftLoopOn = false;
 const dirty = () => [...draftMem].some(([k, v]) => (store.get(k) || "") !== v);
@@ -1447,7 +1495,7 @@ async function draftLoop() {
       const [W, H] = sceneSize();
       if (pv.width !== W || pv.height !== H) { pv.width = W; pv.height = H; }
       const pc = pv.getContext("2d", { willReadFrequently: true }), delay = draft.draw(pc, W, H);
-      toneCanvas(pc, W, H, draft.sourceId);  // превью — как на плате, с цветом и тоном этого экрана
+      toneCanvas(pc, W, H, draftToneId());  // превью — как на плате, с цветом и тоном скина
       await new Promise((r) => { draftWakeFn = r; setTimeout(r, Math.max(30, delay)); });
     }
   } finally {
@@ -1457,6 +1505,7 @@ async function draftLoop() {
 
 /** Черновик изменился: перерисовать превью; на лету — на плату (ползунок шлёт события пачкой — применяем раз в 150 мс). */
 function edited() {
+  if (draft?.source.overlay) { popEdited(); return; }
   if (srcSel !== "screen" && draft && liveEdit()) {
     clearTimeout(liveTimer);
     liveTimer = setTimeout(() => { if (srcSel !== "screen" && draft && liveEdit() && dirty()) applyDraft(); }, 150);
@@ -1484,6 +1533,19 @@ function renderEditorState() {
     return;
   }
   if (!draft) return;
+  if (draft.source.overlay) {  // правки и так сразу везде; кнопка — пример поверх того, что на плате
+    const o = overlay(), w = popWhere(o), board = !!scene || !!stream;
+    cancel.hidden = true;
+    apply.hidden = false;
+    apply.disabled = !board;
+    apply.textContent = "Показать пример на плате";
+    apply.title = board ? "Пример уведомления поверх того, что сейчас на плате" : "На плате ничего нет — выведите сцену или захват экрана";
+    st.className = "hint";
+    st.textContent = !o.on ? "выключены" : w ? `показываются ${w}` : "не показываются: не выбрано, поверх чего";
+    $("prevName").textContent = `— ${draft.source.name} · ${draft.skin.name}`;
+    $("srcHint").textContent = `Превью: уведомления по кругу поверх ${o.bg === "screen" ? "рабочего стола" : "сцены на плате"}.`;
+    return;
+  }
   if (liveEdit()) {  // правки сразу на плате — ни «Применить», ни «Отменить» не нужны
     cancel.hidden = apply.hidden = true;
     st.className = "hint";
@@ -1518,7 +1580,7 @@ function applyDraft() {
 }
 
 $("srcApply").onclick = () => {
-  if (srcSel !== "screen") applyDraft();
+  if (srcSel !== "screen") { if (draft?.source.overlay) testPopup(); else applyDraft(); }
   else if (stream) outputCapture();
   else openSource();
 };
@@ -1530,11 +1592,14 @@ $("srcCancel").onclick = () => {
 };
 
 function buildSceneUi() {
-  const th = $("sceneTheme");
-  th.replaceChildren(...Object.entries(scenes.THEMES).map(([id, t]) => new Option(t.name, id)));
-  th.value = draft.themeId;
+  const th = $("sceneTheme"), pop = !!draft.source.overlay;
+  th.replaceChildren(...(pop ? [new Option("как у сцены", "")] : []), ...Object.entries(scenes.THEMES).map(([id, t]) => new Option(t.name, id)));
+  th.value = pop ? draft.overlay.theme : draft.themeId;
+  $("popRules").hidden = $("sceneHint").hidden = !pop;
+  $("sceneHintScene").hidden = pop;
   buildSkins();
   buildParams();
+  if (pop) buildRules();
   renderLive();
   renderEditorState();
 }
@@ -1548,22 +1613,23 @@ function buildSkins() {
     const b = document.createElement("button"), cv = document.createElement("canvas");
     cv.width = 264; cv.height = Math.round(264 * H / W);
     draft.draw(tctx, W, H, Date.now(), k, {}, true);  // на образце данных: на живых миниатюры были бы одинаковыми заглушками
+    toneCanvas(tctx, W, H, draftToneId(k.id));  // с цветом и тоном своего скина — как на плате
     const c = cv.getContext("2d");
     c.imageSmoothingQuality = "high";
     c.drawImage(tmp, 0, 0, cv.width, cv.height);
     b.append(cv, k.name);
     b.title = `Скин «${k.name}»`;
     if (k.id === draft.skinId) b.className = "on";
-    b.onclick = () => { draft.setSkin(k.id); buildSkins(); buildParams(); edited(); };
+    b.onclick = () => { draft.setSkin(k.id); buildSkins(); buildParams(); renderTone(); edited(); };
     box.append(b);
   }
 }
 
-function buildParams() {
-  const box = $("sceneParams"), p = draft.params(), saved = draft.saved();
+/** Форма по схеме defs (типы bool, select, range, color, text) в box: p — значения, own(key) — цвет свой, а не из темы,
+ *  set(key, v) — сохранить, themed(key) — цвет темы (кнопка «из темы»). */
+function buildForm(box, defs, p, own, set, themed) {
   box.replaceChildren();
-  const set = (key, v) => { draft.setParam(key, v); edited(); };
-  for (const d of draft.skin.params) {
+  for (const d of defs) {
     const lab = document.createElement("label");
     lab.append(d.label);
     let el;
@@ -1584,12 +1650,12 @@ function buildParams() {
       el.append(r, " ", v);
     } else if (d.type === "color") {
       el = document.createElement("span"); el.className = "color";
-      const c = document.createElement("input"), own = !!saved[d.key];
+      const c = document.createElement("input");
       c.type = "color"; c.value = p[d.key];
       const reset = document.createElement("button");
-      reset.textContent = "из темы"; reset.title = "Цвет темы вместо своего"; reset.hidden = !own;
+      reset.textContent = "из темы"; reset.title = "Цвет темы вместо своего"; reset.hidden = !own(d.key);
       c.oninput = () => { set(d.key, c.value); reset.hidden = false; };
-      reset.onclick = () => { set(d.key, ""); reset.hidden = true; c.value = draft.params()[d.key]; };
+      reset.onclick = () => { set(d.key, ""); reset.hidden = true; c.value = themed(d.key); };
       el.append(reset, c);
     } else if (d.type === "text") {
       el = document.createElement("input"); el.type = "text"; el.value = p[d.key]; el.spellcheck = false;
@@ -1598,6 +1664,22 @@ function buildParams() {
     lab.append(el);
     box.append(lab);
   }
+}
+
+function buildParams() {
+  const saved = draft.saved();
+  buildForm($("sceneParams"), draft.skin.params, draft.params(), (k) => !!saved[k], (k, v) => { draft.setParam(k, v); edited(); },
+    (k) => draft.params()[k]);
+}
+
+/** «Динамические уведомления»: правила показа (общие для всех скинов) и фон превью. */
+function buildRules() {
+  const defs = [...scenes.POPUP_RULES, { key: "bg", type: "select", label: "Фон превью", options: scenes.POPUP_BGS }];
+  buildForm($("popRulesForm"), defs, draft.overlay, () => false, (k, v) => {
+    draft.setOverlay({ [k]: v });
+    if (k === "on") log(`уведомления поверх изображения: ${v ? "включены" : "выключены"}`);
+    edited();
+  });
 }
 
 $("sceneTheme").onchange = () => { draft.setTheme($("sceneTheme").value); buildSkins(); buildParams(); edited(); };
@@ -1639,6 +1721,39 @@ const allowApps = new Set(jget("espd.notify.allow", []));  // белый спи�
 let noteScene = null;
 const noteHost = () => scene ?? (noteScene ??= new scenes.Scene(store, { stream: true }));
 const overlay = () => scenes.readOverlay(store);
+/** «поверх сцен и экрана» / «поверх сцен» / «поверх трансляции экрана» / "" — где показываются уведомления. */
+const popWhere = (o) => (o.scenes && o.stream ? "поверх сцен и экрана" : o.scenes ? "поверх сцен" : o.stream ? "поверх трансляции экрана" : "");
+
+let popTimer = 0;
+/** Уведомление поверх изменилось. Сцена на плате перерисуется сама (draw вернёт срок); трансляции — кадр сразу и потом
+ *  в сроки выезда, полоски и конца показа (без нового кадра видео цикл захвата их не нарисовал бы). */
+function popKick() {
+  clearTimeout(popTimer);
+  if (scene) { sceneWake(); return; }
+  if (!noteScene) return;
+  newFrame = true;
+  frameWake?.();
+  const ms = noteScene.popNext();
+  if (ms != null) popTimer = setTimeout(popKick, ms + 5);
+}
+
+/** Пример уведомления поверх того, что на плате (кнопка в «Динамических уведомлениях»): без белого списка и правил. */
+function testPopup() {
+  const now = Date.now();
+  noteHost().popup(scenes.popupSample(now), now, true);
+  log("пример уведомления поверх изображения");
+  popKick();
+}
+
+/** Правка «Динамических уведомлений»: всё уже в store — перерисовать то, что на плате, превью и подписи. */
+function popEdited() {
+  renderEditorState();
+  renderNotes();
+  buildSrcList();
+  syncEvents();
+  popKick();
+  draftWakeFn?.();
+}
 
 /** Отдать то, что накоплено по источнику id («media» или «notify»), сцене на плате (или уведомлениям поверх захвата)
  *  и черновику в редакторе, и перерисовать. */
@@ -1655,7 +1770,7 @@ function feedLive(id) {
 /** Соединение с start_web.py нужно: сцене на плате или в открытом редакторе с живыми данными, либо для уведомлений
  *  поверх изображения. */
 function syncEvents() {
-  const need = overlay().on || !!scene?.source.live || (!!draft?.source.live && draftShown());
+  const need = overlay().on || !!scene?.source.live || ((!!draft?.source.live || !!draft?.source.overlay) && draftShown());
   if (need && !events) {
     events = new EventSource("/api/events");  // сам переподключается; после обрыва сервер заново шлёт снимок
     const again = () => { renderLive(); renderNotes(); feedLive("media"); feedLive("notify"); };
@@ -1684,7 +1799,7 @@ function onStatus(d) {
     const name = scenes.SOURCES.find((x) => x.id === d.source)?.name ?? d.source;
     log(`«${name}»: ${st.available ? "доступен" : `недоступен — ${st.reason}`}`);
   }
-  if (d.source === draft?.sourceId) renderLive();
+  if (d.source === draft?.sourceId || (d.source === "notify" && draft?.source.overlay)) renderLive();
   if (d.source === "notify") renderNotes();
   feedLive(d.source);
 }
@@ -1734,10 +1849,8 @@ function addNote(d) {
 function onNote(d) {
   if (!addNote(d)) return;
   const n = live.notes[live.notes.length - 1];  // только что добавленное
-  if (n.recv && scenes.allowedNotes([n], [...allowApps]).length) {  // свежее и разрешённое — поверх изображения
-    noteHost().popup();
-    if (!scene) { newFrame = true; frameWake?.(); }  // трансляция: кадр с уведомлением — сразу, не ждать нового кадра видео
-  }
+  // свежее и разрешённое — в очередь показа поверх изображения (правила — «Динамические уведомления»)
+  if (n.recv && scenes.allowedNotes([n], [...allowApps]).length && noteHost().popup(n)) popKick();
   feedLive("notify");
 }
 function onSnapshot(list) {
@@ -1781,10 +1894,10 @@ function paintStatus(el, sourceId, okText) {
 
 /** В редакторе «Сцена» — состояние источника с живыми данными («Сейчас играет», «Уведомления»). */
 function renderLive() {
-  const box = $("sceneLive");
-  box.hidden = !draft?.source.live;
+  const box = $("sceneLive"), ov = !!draft?.source.overlay;
+  box.hidden = !draft?.source.live && !ov;
   if (box.hidden) return;
-  paintStatus($("liveStatus"), draft.sourceId, "● Источник доступен");
+  paintStatus($("liveStatus"), ov ? "notify" : draft.sourceId, ov ? "● Уведомления доступны" : "● Источник доступен");
   $("liveNotifyHint").hidden = draft.sourceId !== "notify";
 }
 
@@ -1792,23 +1905,18 @@ function renderLive() {
 function renderNotes() {
   const o = overlay();
   $("ovOn").checked = o.on;
-  $("ovStyle").value = o.style;
-  $("ovSecs").value = o.secs;
-  $("ovSecsV").textContent = o.secs;
-  $("ovStyle").disabled = $("ovSecs").disabled = !o.on;
+  const skin = scenes.POPUP_SKINS.find((k) => k.id === o.style), w = popWhere(o);
+  $("ovSum").textContent = o.on ? `Сейчас: «${skin.name}», ${o.secs} с, ${w || "но не выбрано, поверх чего"}.` : "";
   paintStatus($("noteStatus"), "notify", "● Уведомления доступны");
   renderApps();
 }
 
-for (const [v, t] of scenes.OVERLAY_STYLES) $("ovStyle").add(new Option(t, v));
-const setOverlay = (o) => { noteHost().setOverlay(o); renderNotes(); newFrame = true; sceneWake(); };
 $("ovOn").onchange = () => {
-  setOverlay({ on: $("ovOn").checked });
+  noteHost().setOverlay({ on: $("ovOn").checked });
   log(`уведомления поверх изображения: ${overlay().on ? "включены" : "выключены"}`);
-  syncEvents();
+  if (draft?.source.overlay) buildRules();
+  popEdited();
 };
-$("ovStyle").onchange = () => setOverlay({ style: $("ovStyle").value });
-$("ovSecs").oninput = () => setOverlay({ secs: +$("ovSecs").value });
 renderNotes();
 syncEvents();  // уведомления поверх по умолчанию включены — слушаем ПК сразу, ещё до выбора источника
 

@@ -1,5 +1,6 @@
-// Сцены без браузера: что слать на плату (dirtyRects, RGB565), часы словами, настройки, источники «Сейчас играет» и
-// «Уведомления» (скины на заглушке 2D-контекста, обработка обложки, белый список). node web/tests/scenes.test.mjs
+// Сцены без браузера: что слать на плату (dirtyRects, RGB565), часы словами, настройки, источники «Сейчас играет»,
+// «Уведомления» и «Динамические уведомления» (скины на заглушке 2D-контекста, обработка обложки, белый список, очередь
+// всплывающих уведомлений). node web/tests/scenes.test.mjs
 import assert from "node:assert/strict";
 import * as sc from "../scenes.js";
 
@@ -123,8 +124,9 @@ for (const src of sc.SOURCES.filter((x) => !x.later)) for (const k of src.skins)
   c.importObj({ espdisp: "scene", source: "notify", skin: "feed", theme: "amber", params: { rows: 3, body: "no", bogus: 1 } });
   assert.deepEqual([c.sourceId, c.skinId, c.themeId], ["notify", "feed", "amber"]);
   assert.throws(() => c.importObj({ espdisp: "scene", source: "media", skin: "card" }));
-  assert.deepEqual(JSON.parse(JSON.stringify(c.exportObj())), { espdisp: "scene", version: 1, source: "notify", skin: "feed", theme: "amber", params: {},
-    overlay: { on: true, secs: 8, style: "bottom" } });
+  const ex = JSON.parse(JSON.stringify(c.exportObj()));
+  assert.deepEqual({ ...ex, overlay: undefined }, { espdisp: "scene", version: 1, source: "notify", skin: "feed", theme: "amber", params: {}, overlay: undefined });
+  assert.deepEqual([ex.overlay.on, ex.overlay.secs, ex.overlay.style], [true, 8, "strip"]);
 }
 
 // ---------- «Сейчас играет»: позиция досчитывается ----------
@@ -250,7 +252,7 @@ function ctx() {
     drawImage() { calls.images = (calls.images || 0) + 1; },
   };
   for (const m of ["fillRect", "beginPath", "arc", "roundRect", "rect", "clip", "save", "restore", "translate", "scale", "transform", "moveTo",
-    "lineTo", "closePath", "fill", "stroke", "strokeText", "strokeRect", "putImageData"]) c[m] = () => {};
+    "lineTo", "closePath", "fill", "stroke", "strokeText", "strokeRect", "putImageData", "ellipse"]) c[m] = () => {};
   return c;
 }
 
@@ -279,7 +281,10 @@ for (const t of strings) for (const b of strings) {
 noteData.push({ status: { available: true }, allowed: 9, items: Array.from({ length: 80 }, (_, i) => mkNote(i, `Заголовок ${i}`, `Текст ${i}`, `Прил ${i % 9}`)) });
 
 let drawn = 0;
-for (const [id, datas] of [["media", mediaData], ["notify", noteData]]) {
+// часы — в разное время суток (до восхода, после заката, полночь, конец года)
+const clockTimes = [nowT, new Date(2026, 11, 31, 23, 59, 59).getTime(), new Date(2026, 0, 5, 3, 0, 0).getTime(), new Date(2026, 5, 21, 0, 0, 1).getTime(),
+  new Date(2026, 2, 1, 21, 0, 0).getTime()];
+for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notify", noteData]]) {
   const mm = new Map(), s4 = new sc.Scene({ get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) });
   s4.setSource(id);
   for (const skin of s4.source.skins) {
@@ -290,15 +295,16 @@ for (const [id, datas] of [["media", mediaData], ["notify", noteData]]) {
       if (d.type === "bool") variants.push({ [d.key]: !d.def });
       if (d.type === "select") for (const [o] of d.options) variants.push({ [d.key]: o });
       if (d.type === "range") variants.push({ [d.key]: d.min }, { [d.key]: d.max });
+      if (d.type === "text") variants.push({ [d.key]: "" }, { [d.key]: LONG }, { [d.key]: "78.2, 15.6" }, { [d.key]: "-33.9, 151.2" });
     }
     variants.push(Object.fromEntries(skin.params.filter((d) => d.type === "bool").map((d) => [d.key, false])));
     for (const v of variants) {
       s4.resetParams();
       for (const [k, x] of Object.entries(v)) s4.setParam(k, x);
-      for (const [W, H] of [[480, 320], [320, 480]]) for (const data of datas) {
+      for (const [W, H] of [[480, 320], [320, 480]]) for (const data of datas) for (const at of id === "clock" ? clockTimes : [nowT]) {
         s4.feed(id, data);
         const c = ctx();
-        const next = s4.draw(c, W, H, nowT, skin, {});
+        const next = s4.draw(c, W, H, at, skin, {});
         assert.ok(next > 0 && next <= 61000, `${id}/${skin.id}: период ${next}`);
         for (const x of c.calls.text) {
           const where = `${id}/${skin.id} ${W}x${H} ${JSON.stringify(v)}: «${x.t.slice(0, 20)}» x ${x.x0.toFixed(0)}..${x.x1.toFixed(0)} y ${x.y}`;
@@ -342,75 +348,242 @@ for (const [id, datas] of [["media", mediaData], ["notify", noteData]]) {
   if (had) globalThis.OffscreenCanvas = prev; else delete globalThis.OffscreenCanvas;
 }
 
-// ---------- уведомления поверх сцены ----------
+// ---------- «Динамические уведомления»: правила, очередь, скины поверх сцены и трансляции ----------
 {
   const mm = new Map(), st = { get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) };
   const s6 = new sc.Scene(st);
-  assert.deepEqual(s6.overlay, { on: true, secs: 8, style: "bottom" });  // по умолчанию включено, полосой снизу
-  s6.setOverlay({ secs: 1000 }); assert.equal(s6.overlay.secs, 120);
+  const DEF = { on: true, scenes: true, stream: true, secs: 8, order: "replace", group: true, imp: "boost",
+    words: "срочно, важно, позвони, звонок, urgent", quiet: "", privacy: "all", anim: true, progress: true, style: "strip", theme: "", bg: "scene" };
+  assert.deepEqual(s6.overlay, DEF);  // по умолчанию включено, полосой снизу
+  s6.setOverlay({ secs: 1000 }); assert.equal(s6.overlay.secs, 60);
   s6.setOverlay({ secs: 0 }); assert.equal(s6.overlay.secs, 3);
-  s6.setOverlay({ secs: 10, on: "да", style: "сбоку" }); assert.deepEqual(s6.overlay, { on: true, secs: 10, style: "bottom" });  // неверное — не меняет
-  s6.setOverlay({ style: "full" });
-  assert.deepEqual(new sc.Scene(st).overlay, { on: true, secs: 10, style: "full" });  // запомнилось, общее для всех экземпляров
+  s6.setOverlay({ secs: 10, on: "да", style: "сбоку", order: "x", theme: "nope", bg: 5 });
+  assert.deepEqual(s6.overlay, { ...DEF, secs: 10 });  // неверное — не меняет
+  s6.setOverlay({ style: "full", theme: "amber" });
+  assert.deepEqual(new sc.Scene(st).overlay, { ...DEF, secs: 10, style: "full", theme: "amber" });  // общее для всех экземпляров
   assert.deepEqual(sc.readOverlay(st), s6.overlay);
-  // часы; приходит уведомление — 10 с рисуется карточка, потом снова часы
-  const note = { status: { available: true }, allowed: 1, items: [mkNote(1, "Новое сообщение", "Привет", "Telegram", { recv: nowT })] };
-  s6.feed("notify", note);
+  s6.setOverlay({ style: "strip", theme: "" });
+  // старый вид {style: "top"} -> «Полоса» сверху
+  const om = new Map([[sc.OVERLAY_KEY, JSON.stringify({ on: true, secs: 20, style: "top" })]]), os = { get: (k) => om.get(k) || "", set: (k, v) => om.set(k, v) };
+  assert.deepEqual(sc.readOverlay(os), { ...DEF, secs: 20 });
+  assert.equal(JSON.parse(om.get("espd.scene.popup.strip")).pos, "top");
+  assert.equal(JSON.parse(om.get(sc.OVERLAY_KEY)).style, "strip");
+  assert.equal(sc.readOverlay({ get: () => "{" , set() {} }).style, "strip");
+
+  // часы; приходит уведомление — 10 с поверх него полоса, потом снова часы
+  const n1 = mkNote(1, "Новое сообщение", "Привет", "Telegram", { recv: nowT });
   const texts = (c) => c.calls.text.map((x) => x.t).join(" | ");
   let c = ctx(), next = s6.draw(c, 480, 320, nowT);
   assert.ok(!texts(c).includes("Новое сообщение"), "без popup — часы");
-  s6.popup(nowT);
-  assert.ok(s6.popping(nowT + 9999) && !s6.popping(nowT + 10000));
-  c = ctx(); next = s6.draw(c, 480, 320, nowT + 500);
+  assert.ok(s6.popup(n1, nowT));  // время в очереди идёт только вперёд: проверки — по возрастанию
+  c = ctx(); next = s6.draw(c, 480, 320, nowT + 50);
   assert.ok(texts(c).includes("Новое сообщение"), `поверх сцены — уведомление: ${texts(c)}`);
-  assert.ok(next <= 9515, `вернуться к часам вовремя: ${next}`);
+  assert.ok(next <= 110, `кадр выезда скоро: ${next}`);
+  next = s6.draw(ctx(), 480, 320, nowT + 9500);
+  assert.ok(next <= 515, `вернуться к часам вовремя: ${next}`);
+  assert.ok(s6.popping(nowT + 9999) && !s6.popping(nowT + 10000));
   c = ctx(); s6.draw(c, 480, 320, nowT + 10001);
   assert.ok(!texts(c).includes("Новое сообщение"), "показ кончился — снова часы");
-  // карточка с «держать 5 с» при показе 10 с не гаснет раньше
-  s6.sourceId = "notify"; s6.setParam("hold", 5); s6.sourceId = "clock";
-  s6.popup(nowT); c = ctx(); s6.draw(c, 480, 320, nowT + 8000);
-  assert.ok(texts(c).includes("Новое сообщение"), "hold меньше показа — всё равно видно");
   // миниатюры скинов во время показа рисуют свой образец, а не уведомление
+  s6.popup(n1, nowT);
   c = ctx(); s6.draw(c, 480, 320, nowT + 500, s6.skin, {}, true);
   assert.ok(!texts(c).includes("Новое сообщение"));
-  // выключено — popup ничего не делает; у источника «Уведомления» — тоже (он и так их показывает)
-  s6.setOverlay({ on: false }); s6.popup(nowT); assert.ok(!s6.popping(nowT + 1));
-  s6.setOverlay({ on: true }); s6.setSource("notify"); s6.popup(nowT); assert.ok(!s6.popping(nowT + 1));
+  // выключено — popup ничего не делает; у источника «Уведомления» — тоже (он и так их показывает); поверх сцен выключено
+  s6.setOverlay({ on: false }); assert.ok(!s6.popping(nowT + 1), "выключили — показ убран");
+  assert.ok(!s6.popup(n1, nowT)); assert.ok(!s6.popping(nowT + 1));
+  s6.setOverlay({ on: true }); s6.setSource("notify"); assert.ok(!s6.popup(n1, nowT));
+  s6.setSource("clock"); s6.setOverlay({ scenes: false }); assert.ok(!s6.popup(n1, nowT));
+  assert.ok(s6.popup(n1, nowT, true) && s6.popping(nowT + 1), "пример с кнопки — при любых «где»");
+  s6.pops.clear(); s6.setOverlay({ scenes: true });
+
   // полоса: часы остаются, уведомление внизу или вверху, текст внутри полосы
-  s6.setSource("clock");
-  for (const [style, top] of [["bottom", false], ["top", true]]) {
-    s6.setOverlay({ style }); s6.popup(nowT);
+  for (const top of [false, true]) {
+    s6.sourceId = sc.POPUP_ID; s6.setSkin("strip"); s6.setParam("pos", top ? "top" : "bottom"); s6.sourceId = "clock";
+    s6.popup(n1, nowT);
     for (const [W, H] of [[480, 320], [320, 480]]) {
       c = ctx(); s6.draw(c, W, H, nowT + 500);
       const t = c.calls.text, mine = t.filter((x) => x.t.includes("Новое сообщение"));
-      assert.equal(mine.length, 1, `${style}: заголовок в полосе`);
-      assert.ok(t.some((x) => /^\d$/.test(x.t)), `${style}: часы под полосой остались`);  // цифры часов — по одной
+      assert.equal(mine.length, 1, `${top}: заголовок в полосе`);
+      assert.ok(t.some((x) => /^\d$/.test(x.t)), `${top}: часы под полосой остались`);  // цифры часов — по одной
       const h = Math.max(36, Math.min(W, H) * 0.32);
-      assert.ok(top ? mine[0].y <= h : mine[0].y >= H - h, `${style} ${W}x${H}: заголовок в своей полосе (y ${mine[0].y})`);
-      for (const x of t) assert.ok(x.x0 >= -1 && x.x1 <= W + 1, `${style}: за краем «${x.t}»`);
+      assert.ok(top ? mine[0].y <= h : mine[0].y >= H - h, `${top} ${W}x${H}: заголовок в своей полосе (y ${mine[0].y})`);
+      for (const x of t) assert.ok(x.x0 >= -1 && x.x1 <= W + 1, `${top}: за краем «${x.t}»`);
     }
   }
-  // длинные и пустые строки в полосе не вылезают
-  for (const n of [mkNote(1, LONG, LONG, LONG), mkNote(2, "", "", ""), mkNote(3, "😀".repeat(50), "", "A")]) {
-    c = ctx(); sc.drawNoteStrip(c, n, sc.THEMES.night, 480, 320, false, nowT);
-    for (const x of c.calls.text) assert.ok(x.x0 >= -1 && x.x1 <= 481 && x.y >= 320 - 103, `полоса: «${x.t.slice(0, 20)}»`);
-  }
+  // карточка на весь экран: часы под ней не рисуются
+  s6.setOverlay({ style: "full" }); s6.popup(n1, nowT);
+  c = ctx(); s6.draw(c, 480, 320, nowT + 500);
+  assert.ok(texts(c).includes("Новое сообщение") && !c.calls.text.some((x) => /^\d$/.test(x.t)), `на весь экран: ${texts(c)}`);
   // трансляция экрана: отдельный экземпляр показывает поверх при любом выбранном источнике, рисует поверх кадра
   const s8 = new sc.Scene(st, { stream: true });
-  s8.setSource("notify"); s8.feed("notify", note); s8.setOverlay({ on: true, style: "bottom" });
-  s8.popup(nowT); assert.ok(s8.popping(nowT + 1));
-  c = ctx(); s8.drawPopup(c, 320, 213, nowT + 100);
+  s8.setSource("notify"); s8.setOverlay({ style: "toast" });
+  assert.ok(s8.popup(n1, nowT)); assert.ok(s8.popping(nowT + 1));
+  c = ctx(); assert.ok(s8.drawPopup(c, 320, 213, nowT + 100) > 0);
   assert.ok(c.calls.text.some((x) => x.t.includes("Новое сообщение")), "поверх кадра трансляции");
-  c = ctx(); s8.drawPopup(c, 320, 213, nowT + 20000);
+  c = ctx(); assert.equal(s8.drawPopup(c, 320, 213, nowT + 20000), null);
   assert.equal(c.calls.text.length, 0, "показ кончился — кадр не трогаем");
-  s8.setOverlay({ style: "full" }); s8.popup(nowT);
-  c = ctx(); s8.drawPopup(c, 480, 320, nowT + 100);
-  assert.ok(c.calls.text.some((x) => x.t.includes("Новое сообщение")), "карточкой поверх кадра");
-  // экспорт и импорт переносят настройку
-  s6.setSource("clock"); s6.setOverlay({ on: false, secs: 20, style: "top" });
+  assert.equal(s8.popNext(nowT + 20000), null);
+  s8.setOverlay({ stream: false }); assert.ok(!s8.popup(n1, nowT), "поверх трансляции выключено");
+  s8.setOverlay({ stream: true });
+  // экспорт и импорт переносят настройку; старый файл с style "top" — полоса сверху
+  s6.setOverlay({ on: false, secs: 20, style: "pill", order: "queue" });
   const e = s6.exportObj(), mm2 = new Map(), s7 = new sc.Scene({ get: (k) => mm2.get(k) || "", set: (k, v) => mm2.set(k, v) });
   s7.importObj(JSON.parse(JSON.stringify(e)));
-  assert.deepEqual(s7.overlay, { on: false, secs: 20, style: "top" });
+  assert.deepEqual(s7.overlay, { ...DEF, on: false, secs: 20, style: "pill", order: "queue" });
+  s7.importObj({ espdisp: "scene", version: 1, source: "clock", skin: "big", theme: "night", params: {}, overlay: { on: true, secs: 9, style: "top" } });
+  assert.deepEqual([s7.overlay.style, s7.overlay.secs, JSON.parse(mm2.get("espd.scene.popup.strip")).pos], ["strip", 9, "top"]);
+  s6.setOverlay({ on: true, secs: 10, style: "strip", order: "replace" });
+}
+
+// источник «Динамические уведомления»: только правка — на плату и в сохранённый источник не попадает; скин и тема — в overlay
+{
+  const m = new Map(), st = { get: (k) => m.get(k) || "", set: (k, v) => m.set(k, v) };
+  const a = new sc.Scene(st);
+  a.setSource("media");
+  a.setSource(sc.POPUP_ID);
+  assert.deepEqual([a.sourceId, a.sceneSource, a.skinId], [sc.POPUP_ID, "media", "strip"]);
+  a.setSkin("chat");
+  a.setParam("lines", 3);
+  a.setTheme("term");
+  a.setTheme("");  // как у сцены
+  a.setTheme("term");
+  assert.deepEqual([a.overlay.style, a.overlay.theme, a.params().lines, a.params().color], ["chat", "term", 3, sc.THEMES.term.fg]);
+  assert.ok(m.has("espd.scene.popup.chat"));
+  const b = new sc.Scene(st);
+  assert.deepEqual([b.sourceId, b.themeId, b.popSkin.id, b.popTheme.name], ["media", "night", "chat", "Терминал"]);
+  // экспорт и импорт источника
+  const e = JSON.parse(JSON.stringify(a.exportObj()));
+  assert.deepEqual([e.source, e.skin, e.theme, e.params], [sc.POPUP_ID, "chat", "term", { lines: 3 }]);
+  const m2 = new Map(), c2 = new sc.Scene({ get: (k) => m2.get(k) || "", set: (k, v) => m2.set(k, v) });
+  c2.importObj(e);
+  assert.deepEqual([c2.sourceId, c2.sceneSource, c2.skinId, c2.overlay.theme, c2.params().lines], [sc.POPUP_ID, "clock", "chat", "term", 3]);
+  assert.equal(new sc.Scene({ get: (k) => m2.get(k) || "", set() {} }).sourceId, "clock");
+  assert.throws(() => c2.importObj({ espdisp: "scene", source: sc.POPUP_ID, skin: "nope" }));
+  // превью: фон (сцена или рабочий стол) и уведомления по кругу; срок перерисовки разумный
+  for (const bg of ["scene", "screen"]) for (const skin of a.source.skins) {
+    a.setOverlay({ bg });
+    for (let t = 0; t < 40000; t += 700) {
+      const cc = ctx(), next = a.draw(cc, 480, 320, nowT + t, skin);
+      assert.ok(next >= 15 && next <= 1015, `превью ${skin.id}: ${next}`);
+    }
+    const cc = ctx();
+    a.draw(cc, 480, 320, nowT, skin, {}, true);
+    assert.ok(cc.calls.text.some((x) => x.t.includes("Анна") || x.t.includes("Мессенджер")), `миниатюра ${skin.id}: ${cc.calls.text.map((x) => x.t).join("|")}`);
+  }
+  assert.ok(sc.popupSample(5).id && sc.popupSample(5).recv === 5);
+}
+
+// очередь Popups: показ, замена, очередь, группировка, важные, тихие часы, приватность, анимация
+{
+  const R = (o = {}) => ({ on: true, scenes: true, stream: true, secs: 8, order: "replace", group: true, imp: "boost",
+    words: "срочно", quiet: "", privacy: "all", anim: true, progress: true, ...o });
+  const N = (app, title, body = "") => ({ appId: app, app, title, body, time: nowT });
+  let p = new sc.Popups();
+  // обычное: 8 с; выезд — 3 кадра; доля оставшегося убывает
+  assert.ok(p.push(N("a", "раз"), R(), nowT));
+  assert.deepEqual([0, 120, 230].map((t) => p.view(nowT + t, R()).k), [0.45, 0.8, 1]);
+  assert.equal(p.view(nowT, R({ anim: false })).k, 1);
+  assert.equal(p.view(nowT + 4000, R()).left, 0.5);
+  assert.equal(p.next(nowT + 5, R()), 105);
+  assert.equal(p.next(nowT + 300, R()), 700);  // полоска — раз в секунду
+  assert.equal(p.next(nowT + 300, R({ progress: false })), 7700);
+  assert.equal(p.view(nowT + 8000, R()), null);
+  // группировка: то же приложение — «×2», новый текст, время заново; без группировки — замена
+  p = new sc.Popups();
+  p.push(N("a", "раз"), R(), nowT); p.push(N("a", "два"), R(), nowT + 5000);
+  let v = p.view(nowT + 12000, R());
+  assert.deepEqual([v.count, v.n.title, v.more], [2, "два", 0]);
+  assert.equal(p.view(nowT + 13000, R()), null);
+  p = new sc.Popups();
+  p.push(N("a", "раз"), R({ group: false }), nowT); p.push(N("a", "два"), R({ group: false }), nowT + 1000);
+  assert.deepEqual([p.view(nowT + 1000, R()).count, p.view(nowT + 1000, R()).k], [1, 0.45], "заменило и выезжает заново");
+  // важное: вдвое дольше и hot; обычное его не вытесняет, а ждёт; «как обычные» — не hot
+  p = new sc.Popups();
+  p.push(N("cal", "Срочно: созвон"), R(), nowT);
+  p.push(N("b", "обычное"), R(), nowT + 1000);
+  v = p.view(nowT + 2000, R());
+  assert.deepEqual([v.hot, v.n.title, v.more], [true, "Срочно: созвон", 1]);
+  v = p.view(nowT + 8500, R());  // пока ждут — важное держится вдвое меньше: 16 с / 2 = 8 с
+  assert.deepEqual([v.n.title, v.more], ["обычное", 0]);
+  assert.equal(p.view(nowT + 16000 + 1, R()), null);
+  p = new sc.Popups(); p.push(N("cal", "Срочно"), R({ imp: "plain" }), nowT);
+  assert.ok(!p.view(nowT, R()).hot && !p.view(nowT + 8000, R()));
+  // только важные; тихие часы (только важные)
+  p = new sc.Popups();
+  assert.ok(!p.push(N("b", "обычное"), R({ imp: "only" }), nowT));
+  assert.ok(p.push(N("b", "срочно"), R({ imp: "only" }), nowT));
+  const noon = nowT;  // 12:34
+  assert.ok(!new sc.Popups().push(N("b", "обычное"), R({ quiet: "12:00-13:00" }), noon));
+  assert.ok(new sc.Popups().push(N("b", "СРОЧНО"), R({ quiet: "12:00-13:00" }), noon));
+  assert.ok(new sc.Popups().push(N("b", "обычное"), R({ quiet: "23:00-08:00" }), noon));
+  assert.ok(new sc.Popups().push(N("b", "обычное"), R({ quiet: "ерунда" }), noon));
+  assert.ok(new sc.Popups().push(N("b", "пример"), R({ imp: "only", quiet: "0-24" }), noon, true), "пример — без фильтров");
+  // очередь: по одному; пока ждут — короче (не меньше 3 с); не длиннее 4; важное — вперёд обычных
+  p = new sc.Popups();
+  const Q = R({ order: "queue", group: false });
+  for (let i = 0; i < 7; i++) p.push(N(`app${i}`, `n${i}`), Q, nowT + i);
+  assert.deepEqual([p.view(nowT + 10, Q).n.title, p.view(nowT + 10, Q).more], ["n0", 4]);
+  p.push(N("x", "срочно!"), Q, nowT + 20);
+  assert.equal(p.queue[0].n.title, "срочно!");
+  assert.equal(p.view(nowT + 4000, Q).n.title, "срочно!");  // n0 держалось max(3 с, 8 с / 2) = 4 с
+  assert.equal(p.idleAt(nowT + 4000) > nowT + 4000, true);
+  const end = p.idleAt(nowT + 4000);
+  assert.ok(p.view(end - 1, Q) && !p.view(end, Q));
+  // «показать сразу», пока на экране важное: ждёт только последнее обычное
+  p = new sc.Popups();
+  p.push(N("cal", "срочно"), R(), nowT); p.push(N("b", "раз"), R({ group: false }), nowT + 1); p.push(N("c", "два"), R({ group: false }), nowT + 2);
+  assert.deepEqual(p.queue.map((x) => x.n.title), ["два"]);
+  // приватность
+  const nb = { appId: "m", app: "Почта", title: "Счёт", body: "650 ₽", time: nowT };
+  for (const [mode, want] of [["all", ["Почта", "Счёт", "650 ₽"]], ["title", ["Почта", "Счёт", ""]], ["app", ["Почта", "Новое уведомление", ""]]]) {
+    p = new sc.Popups(); p.push(nb, R({ privacy: mode }), nowT);
+    const n = p.view(nowT, R({ privacy: mode })).n;
+    assert.deepEqual([n.app, n.title, n.body], want, mode);
+  }
+  p = new sc.Popups(); p.push({ appId: "", app: "", title: "", body: "только текст", time: 0 }, R(), nowT);
+  assert.deepEqual([p.view(nowT, R()).n.app, p.view(nowT, R()).n.title, p.view(nowT, R()).n.time], ["Уведомление", "только текст", nowT]);
+  // тихие часы: разбор
+  assert.deepEqual(sc.parseQuiet("23:00-08:00"), [1380, 480]);
+  assert.deepEqual(sc.parseQuiet(" 9 — 18:30 "), [540, 1110]);
+  assert.deepEqual(sc.parseQuiet("0-24"), null);  // одно и то же время
+  for (const bad of ["", null, "25:00-01:00", "10:61-11:00", "утро"]) assert.equal(sc.parseQuiet(bad), null, String(bad));
+  const at = (h, m) => new Date(2026, 10, 1, h, m).getTime();
+  assert.ok(sc.inQuiet(at(23, 30), [1380, 480]) && sc.inQuiet(at(7, 59), [1380, 480]) && !sc.inQuiet(at(8, 0), [1380, 480]));
+  assert.ok(sc.inQuiet(at(12, 0), [540, 1110]) && !sc.inQuiet(at(19, 0), [540, 1110]) && !sc.inQuiet(at(1, 0), null));
+}
+
+// все скины «Динамических уведомлений» на крайних данных и настройках — внутри экрана
+{
+  const mm = new Map(), s9 = new sc.Scene({ get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) });
+  s9.setSource(sc.POPUP_ID);
+  const notes = [];
+  for (const t of strings) for (const b of strings) notes.push(mkNote(1, t, b, "Приложение"));
+  notes.push(mkNote(2, LONG, LONG, LONG), mkNote(3, "", "", ""), mkNote(4, "Срочно", "x", "A"));
+  for (const skin of sc.POPUP_SKINS) {
+    s9.setSkin(skin.id);
+    const variants = [{}];
+    for (const d of skin.params) {
+      if (d.type === "bool") variants.push({ [d.key]: !d.def });
+      if (d.type === "select") for (const [o] of d.options) variants.push({ [d.key]: o });
+      if (d.type === "range") variants.push({ [d.key]: d.min }, { [d.key]: d.max });
+    }
+    for (const v of variants) {
+      s9.resetParams();
+      for (const [k, x] of Object.entries(v)) s9.setParam(k, x);
+      const p = s9.params(), th = s9.popTheme;
+      for (const [W, H] of [[480, 320], [320, 480], [240, 160]]) for (const n of notes) for (const [count, more] of [[1, 0], [12, 3]]) {
+        const c = ctx();
+        skin.draw(c, { n: { app: sc.clean(n.app) || "Уведомление", title: sc.clean(n.title) || "Новое уведомление", body: sc.clean(n.body), time: n.time },
+          count, more, hot: count > 1, k: 1, left: 0.5, progress: true, now: nowT }, p, th, W, H);
+        for (const x of c.calls.text) {
+          const where = `popup/${skin.id} ${W}x${H} ${JSON.stringify(v)}: «${x.t.slice(0, 20)}» x ${x.x0.toFixed(0)}..${x.x1.toFixed(0)} y ${x.y}`;
+          assert.ok(x.x0 >= -1 && x.x1 <= W + 1, `за краем по ширине: ${where}`);
+          assert.ok(x.y >= 0 && x.y <= H + 1, `за краем по высоте: ${where}`);
+        }
+        drawn++;
+      }
+    }
+  }
 }
 // Telegram в белом списке — заранее, по имени или идентификатору
 {
@@ -439,6 +612,27 @@ for (const [id, datas] of [["media", mediaData], ["notify", noteData]]) {
   assert.deepEqual(sc.readTone(ts, "clock"), def);  // у другого экрана — свои
   tm.set(sc.toneKey("media"), "{");
   assert.deepEqual(sc.readTone(ts, "media"), def);  // испорчено — умолчания
+  // свои у каждого скина: «источник.скин»; у скина без своих — настройки источника (как хранилось раньше)
+  assert.equal(sc.toneId("clock", "sun"), "clock.sun");
+  assert.equal(sc.toneId("screen", "x"), "screen");
+  assert.equal(sc.toneId("clock", undefined), "clock");
+  sc.writeTone(ts, "clock", { ...def, lift: 40 });
+  assert.equal(sc.readTone(ts, "clock.sun").lift, 40, "без своих — от источника");
+  sc.writeTone(ts, "clock.sun", { ...def, lift: 10, curve: 30 });
+  assert.deepEqual([sc.readTone(ts, "clock.sun").lift, sc.readTone(ts, "clock.sun").curve, sc.readTone(ts, "clock.big").lift], [10, 30, 40]);
+  assert.deepEqual(sc.readTone(ts, "media.vinyl"), def, "источник испорчен — умолчания");
+  tm.set(sc.toneKey("clock.flip"), "{");
+  assert.equal(sc.readTone(ts, "clock.flip").lift, 40, "свои испорчены — от источника");
+  {  // экран сцены для цвета и тона: выбранный скин; у «Динамических уведомлений» — последняя настоящая сцена
+    const m = new Map(), z = new sc.Scene({ get: (k) => m.get(k) || "", set: (k, v) => m.set(k, v) });
+    assert.equal(z.toneId, "clock.big");
+    z.setSkin("sun");
+    assert.equal(z.toneId, "clock.sun");
+    z.setSource("media");
+    assert.equal(z.toneId, "media.cover");
+    z.setSource(sc.POPUP_ID);
+    assert.equal(z.sceneToneId, "media.cover");
+  }
   assert.equal(sc.toneOf({ ...def, on: false, lift: 50 }), null);
   // обработка кадра: альфа не меняется; кривая без контраста и баланса оставляет 0 и 255; насыщенность 0 — серое
   const f = sc.toneOf({ ...def, lift: 64, curve: 80 });
@@ -454,4 +648,56 @@ for (const [id, datas] of [["media", mediaData], ["notify", noteData]]) {
   assert.ok(hi[0] < 64 && hi[1] === 128 && hi[2] > 192, "контраст вокруг середины");
 }
 
-console.log(`OK: dirtyRects, RGB565, ${cases.length} фраз, настройки сцены, источники и скины (${drawn} отрисовок), обложка, белый список, уведомления поверх сцены, цвет и тон`);
+// календарь, солнце и луна
+{
+  assert.equal(sc.isoWeek(new Date(2026, 10, 10)), 46);
+  assert.equal(sc.isoWeek(new Date(2021, 0, 3)), 53);   // воскресенье — ещё последняя неделя 2020 года
+  assert.equal(sc.isoWeek(new Date(2024, 11, 30)), 1);  // понедельник — уже первая неделя 2025-го
+  assert.equal(sc.dayOfYear(new Date(2026, 0, 1)), 1);
+  assert.equal(sc.dayOfYear(new Date(2024, 11, 31)), 366);
+  const pd = sc.periodsDone(new Date(2026, 10, 9, 0, 0, 0));  // понедельник, полночь
+  assert.deepEqual([pd.day, pd.week], [0, 0]);
+  assert.ok(Math.abs(sc.periodsDone(new Date(2026, 10, 15, 12)).week - 13 / 14) < 1e-9);  // воскресенье, полдень
+  assert.equal(sc.durRu(9 * 3600000 + 45 * 60000), "9 ч 45 мин");
+  assert.equal(sc.durRu(5 * 60000), "5 мин");
+  assert.deepEqual(sc.parseCoords("55.75, 37.62"), { lat: 55.75, lon: 37.62 });
+  assert.deepEqual(sc.parseCoords("-33.9 151.2"), { lat: -33.9, lon: 151.2 });
+  assert.equal(sc.parseCoords("Москва"), null);
+  assert.equal(sc.parseCoords("95, 10"), null);
+  // Москва, 21 июня: восход ~00:44 UTC, закат ~18:17 UTC
+  const sun = sc.sunTimes(Date.UTC(2026, 5, 21, 12), 55.75, 37.62), near = (ms, h, m) => Math.abs(ms - Date.UTC(2026, 5, 21, h, m)) < 4 * 60000;
+  assert.ok(near(sun.rise, 0, 44), new Date(sun.rise).toISOString());
+  assert.ok(near(sun.set, 18, 17), new Date(sun.set).toISOString());
+  assert.equal(sc.sunTimes(Date.UTC(2026, 5, 21, 12), 78.2, 15.6).polar, "day");    // Шпицберген
+  assert.equal(sc.sunTimes(Date.UTC(2026, 11, 21, 12), 78.2, 15.6).polar, "night");
+  const ph = (iso) => sc.moonPhase(Date.parse(iso));
+  assert.ok(Math.abs(ph("2024-04-23T23:49Z") - 0.5) < 0.04, "полнолуние");
+  assert.ok(ph("2024-04-08T18:21Z") < 0.04 || ph("2024-04-08T18:21Z") > 0.96, "новолуние");
+  assert.equal(sc.moonName(0.5), "полнолуние");
+  assert.ok(sc.moonLit(0.5) > 0.99 && sc.moonLit(0) < 0.01);
+}
+
+// аватары, важные уведомления, цвет обложки
+{
+  assert.equal(sc.initials("Анна Петрова"), "АП");
+  assert.equal(sc.initials("telegram"), "T");
+  assert.equal(sc.initials("  @john   doe smith"), "JD");
+  assert.equal(sc.initials("😀"), "😀");
+  assert.equal(sc.initials(""), "?");
+  const words = sc.keywords("Срочно; звонок ,,");
+  assert.deepEqual(words, ["срочно", "звонок"]);
+  assert.ok(sc.isImportant({ app: "Чат", title: "Анна", body: "СРОЧНО перезвони" }, words));
+  assert.ok(!sc.isImportant({ app: "Чат", title: "Анна", body: "привет" }, words));
+  assert.ok(!sc.isImportant({ title: "срочно" }, []));
+  const img = (f) => { const d = new Uint8ClampedArray(16 * 16 * 4); for (let i = 0; i < 256; i++) d.set([...f(i), 255], i * 4); return d; };
+  assert.equal(sc.vividColor(img(() => [200, 10, 10])), "#ff0000");
+  assert.equal(sc.vividColor(img(() => [128, 128, 128])), null);  // серая обложка — цвет темы
+  assert.equal(sc.vividColor(img(() => [5, 5, 5])), null);
+  const blue = sc.vividColor(img((i) => (i < 200 ? [20, 60, 220] : [230, 20, 20])));
+  assert.equal(blue.slice(5), "ff", `синий преобладает: ${blue}`);
+  for (const col of [sc.vividColor(img(() => [90, 160, 40])), sc.vividColor(img(() => [250, 200, 100]))]) {
+    assert.ok(/ff/.test(col.slice(1, 3) + "|" + col.slice(3, 5) + "|" + col.slice(5)), `один канал 255: ${col}`);
+  }
+}
+
+console.log(`OK: dirtyRects, RGB565, ${cases.length} фраз, настройки сцены, источники и скины (${drawn} отрисовок), обложка, белый список, динамические уведомления (очередь, правила, скины), цвет и тон`);
