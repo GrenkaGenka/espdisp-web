@@ -71,18 +71,6 @@ function fitPx(c, text, maxW, maxPx, th, weight = 500, digits = false) {
   return Math.max(6, Math.min(maxPx, Math.floor(100 * maxW / Math.max(1, w))));
 }
 
-/** Слова по строкам шириной не больше maxW (текущим шрифтом). */
-function wrap(c, text, maxW) {
-  const lines = [];
-  let line = "";
-  for (const word of text.split(" ")) {
-    const t = line ? `${line} ${word}` : word;
-    if (line && c.measureText(t).width > maxW) { lines.push(line); line = word; } else line = t;
-  }
-  if (line) lines.push(line);
-  return lines;
-}
-
 function roundRect(c, x, y, w, h, r) {
   c.beginPath();
   c.roundRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h), r);
@@ -185,30 +173,6 @@ export function agoRu(ms) {
   return d === 1 ? "вчера" : `${d} дн. назад`;
 }
 
-// ---------- часы словами ----------
-
-const H_NOM = ["двенадцать", "час", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять", "десять", "одиннадцать"];
-const H_GEN = ["двенадцатого", "первого", "второго", "третьего", "четвёртого", "пятого", "шестого", "седьмого", "восьмого",
-  "девятого", "десятого", "одиннадцатого"];
-const MIN_NOM = { 5: "пять минут", 10: "десять минут", 20: "двадцать минут", 25: "двадцать пять минут" };
-const MIN_GEN = { 5: "пяти", 10: "десяти", 20: "двадцати", 25: "двадцати пяти" };
-const partOfDay = (h) => (h < 4 ? "ночи" : h < 12 ? "утра" : h < 17 ? "дня" : "вечера");
-
-/** «без четверти шесть вечера»: время H:M словами с точностью step минут (5 или 15); part — добавить «утра/дня…». */
-export function phrase(H, M, step = 5, part = false) {
-  let m = Math.round(M / step) * step, h = H;
-  if (m === 60) { m = 0; h = (h + 1) % 24; }
-  const next = (h + 1) % 24;
-  const special = (hh) => (hh === 0 ? "полночь" : hh === 12 ? "полдень" : null);
-  const tail = (hh) => (part && !special(hh) ? ` ${partOfDay(hh)}` : "");
-  if (m === 0) return special(h) ?? `ровно ${H_NOM[h % 12]}${tail(h)}`;
-  if (m === 15) return `четверть ${H_GEN[next % 12]}${tail(next)}`;
-  if (m === 30) return `половина ${H_GEN[next % 12]}${tail(next)}`;
-  if (m < 30) return `${MIN_NOM[m]} ${H_GEN[next % 12]}${tail(next)}`;
-  const word = m === 45 ? "четверти" : MIN_GEN[60 - m];
-  return `без ${word} ${special(next) ?? H_NOM[next % 12]}${tail(next)}`;
-}
-
 // ---------- семисегментные цифры ----------
 
 const SEG = ["abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg"];
@@ -236,8 +200,6 @@ function segDigit(c, d, x, y, w, h, t, on, off) {
 // ---------- календарь, солнце и луна (всё считается на странице, без сети) ----------
 
 const DAY = 86400000, RAD = Math.PI / 180;
-const WD_SHORT = ["ВС", "ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ"];
-const MON_SHORT = ["ЯНВ", "ФЕВ", "МАР", "АПР", "МАЙ", "ИЮН", "ИЮЛ", "АВГ", "СЕН", "ОКТ", "НОЯ", "ДЕК"];
 const hhmm = (d, h24 = true) => `${P2(hour(d.getHours(), h24))}:${P2(d.getMinutes())}`;
 
 /** Номер недели по ISO 8601: неделя с понедельника, первая — та, где первый четверг года. */
@@ -267,13 +229,6 @@ export function periodsDone(d) {
 export function durRu(ms) {
   const m = Math.max(0, Math.round(ms / 60000)), h = Math.floor(m / 60);
   return h ? `${h} ч ${P2(m % 60)} мин` : `${m} мин`;
-}
-
-/** Сколько осталось до конца суток, недели, месяца, года — подписью. */
-function leftRu(kind, d) {
-  if (kind === "day") return `ещё ${durRu(DAY - (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) * 1000)}`;
-  const n = kind === "week" ? 6 - (d.getDay() + 6) % 7 : kind === "month" ? daysInMonth(d) - d.getDate() : daysInYear(d.getFullYear()) - dayOfYear(d);
-  return n ? `ещё ${n} дн.` : "последний день";
 }
 
 /** «55.75, 37.62» -> {lat, lon}; дробь — через точку. Неверное — null. */
@@ -581,65 +536,6 @@ const CLOCK_SKINS = [
     },
   },
   {
-    id: "words", name: "Словами",
-    params: [
-      { key: "step", type: "select", label: "Точность", options: [[5, "5 минут"], [15, "15 минут"]], def: 5 },
-      { key: "part", type: "bool", label: "Утра / дня / вечера", def: true },
-      { key: "digits", type: "bool", label: "Цифры внизу", def: true },
-      { key: "color", type: "color", label: "Цвет текста", theme: "fg" },
-    ],
-    period: () => 60000,
-    draw(c, t, p, th, W, H) {
-      const text = phrase(t.H, t.M, p.step, p.part);
-      const boxW = W * 0.88, boxH = H * (p.digits ? 0.58 : 0.7), cy = H * (p.digits ? 0.44 : 0.5);
-      let px = Math.min(H * 0.22, W * 0.2), lines;
-      for (; ; px -= 2) {  // крупнейший кегль, при котором фраза помещается в рамку
-        font(c, px, th, 600);
-        lines = wrap(c, text, boxW);
-        if ((lines.length * px * 1.15 <= boxH && lines.every((l) => c.measureText(l).width <= boxW)) || px <= 12) break;
-      }
-      c.fillStyle = p.color; c.textAlign = "center";
-      const lh = px * 1.15, y0 = cy - (lines.length - 1) * lh / 2;
-      lines.forEach((l, i) => c.fillText(l, Math.round(W / 2), baseFor(c, y0 + i * lh)));
-      if (p.digits) {
-        font(c, H * 0.08, th, 500);
-        c.fillStyle = th.muted;
-        const s = `${P2(t.H)}:${P2(t.M)}`;
-        drawDigits(c, s, Math.round((W - digitsWidth(c, s)) / 2), baseFor(c, H * 0.86), () => th.muted);
-      }
-    },
-  },
-  {
-    id: "rings", name: "Кольца",
-    params: [
-      H24,
-      { key: "seconds", type: "bool", label: "Кольцо секунд", def: true },
-      { key: "width", type: "range", label: "Толщина колец", min: 6, max: 24, def: 14 },
-      { key: "time", type: "bool", label: "Время в центре", def: true },
-    ],
-    period: (p) => (p.seconds ? 1000 : 60000),
-    draw(c, t, p, th, W, H) {
-      const cx = W / 2, cy = H / 2, R = Math.min(W, H) * 0.45 - p.width / 2, step = p.width * 1.6;
-      const rings = [[((t.H % 12) + t.M / 60) / 12, th.accent], [t.M / 60, th.accent2]];
-      if (p.seconds) rings.push([t.S / 60, th.fg]);
-      c.lineWidth = p.width; c.lineCap = "round";
-      rings.forEach(([f, color], i) => {
-        const rr = R - i * step;
-        c.strokeStyle = th.dim;
-        c.beginPath(); c.arc(cx, cy, rr, 0, Math.PI * 2); c.stroke();
-        if (f <= 0) return;
-        c.strokeStyle = color;
-        c.beginPath(); c.arc(cx, cy, rr, -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2); c.stroke();
-      });
-      if (p.time) {
-        const inner = R - rings.length * step;
-        const s = `${P2(hour(t.H, p.h24))}:${P2(t.M)}`;
-        font(c, fitPx(c, s, inner * 1.5, inner * 0.7, th, 600, true), th, 600);
-        drawDigits(c, s, Math.round(cx - digitsWidth(c, s) / 2), baseFor(c, cy), () => th.fg);
-      }
-    },
-  },
-  {
     id: "flip", name: "Flip",
     params: [
       H24,
@@ -799,79 +695,6 @@ const CLOCK_SKINS = [
     },
   },
   {
-    id: "board", name: "Табло",
-    params: [
-      H24,
-      { key: "date", type: "bool", label: "День и дата", def: true },
-      { key: "style", type: "select", label: "Плитки", options: [["line", "контур"], ["fill", "заливка"]], def: "line" },
-      { key: "anim", type: "bool", label: "Переворот (3 кадра)", def: true },
-      { key: "color", type: "color", label: "Цвет знаков", theme: "fg" },
-      { key: "accent", type: "color", label: "Цвет контура", theme: "accent" },
-      { key: "card", type: "color", label: "Цвет заливки", theme: "card" },
-    ],
-    period: () => 60000,
-    draw(c, t, p, th, W, H, mem) {
-      // плитки как на вокзальном табло: часы и минуты (в портрете — друг над другом), ниже — «ВТ 10 НОЯ»;
-      // пробел — узкий промежуток. Строка даты вдвое ниже строки времени
-      const hh = [...P2(hour(t.H, p.h24))], mm = [...P2(t.M)];
-      const rows = H > W ? [hh, mm] : [[...hh, " ", ...mm]], digitRows = rows.length;
-      if (p.date) rows.push([...WD_SHORT[t.d.getDay()], " ", ...P2(t.d.getDate()), " ", ...MON_SHORT[t.d.getMonth()]]);
-      const units = (r) => r.reduce((a, ch) => a + (ch === " " ? 0.4 : 1), 0) + 0.08 * (r.length - 1);
-      const gapR = H * 0.05, DUR = 360, fill = p.style === "fill", wt = (i) => (i < digitRows ? 1 : 0.5);
-      const avail = H * 0.88 - gapR * (rows.length - 1), tot = rows.reduce((a, _, i) => a + wt(i), 0);
-      const sizes = rows.map((r, i) => Math.min(W * 0.92 / units(r), avail * wt(i) / tot / 1.4));
-      let y = (H - sizes.reduce((a, w) => a + w * 1.4, 0) - gapR * (rows.length - 1)) / 2, again = 0;
-      mem.board ??= {};
-      rows.forEach((r, i) => {
-        const w = sizes[i], h = w * 1.4;
-        let x = (W - units(r) * w) / 2;
-        r.forEach((ch, j) => {
-          if (ch === " ") { x += w * 0.48; return; }
-          const m = (mem.board[`${i}:${j}`] ??= { v: ch, old: ch, t0: 0 });
-          if (m.v !== ch) { m.old = m.v; m.v = ch; m.t0 = t.now; }
-          const k = p.anim ? Math.min(1, (t.now - m.t0) / DUR) : 1;
-          if (k < 1) again = 120;
-          flipCard(c, x, y, w, h, m.v, m.old, k, th, { card: fill ? p.card : th.bg, color: p.color });
-          if (!fill) { roundRect(c, x + 1, y + 1, w - 2, h - 2, Math.max(3, w * 0.08)); c.strokeStyle = p.accent; c.lineWidth = 2; c.stroke(); }
-          x += w * 1.08;
-        });
-        y += h + gapR;
-      });
-      return again;
-    },
-  },
-  {
-    id: "progress", name: "Прогресс",
-    params: [
-      H24,
-      { key: "week", type: "bool", label: "Неделя", def: true },
-      { key: "month", type: "bool", label: "Месяц", def: true },
-      { key: "year", type: "bool", label: "Год", def: true },
-      { key: "label", type: "select", label: "Подпись", options: [["pct", "проценты"], ["left", "сколько осталось"]], def: "pct" },
-      { key: "color", type: "color", label: "Цвет времени и чисел", theme: "fg" },
-      { key: "accent", type: "color", label: "Цвет полос", theme: "accent" },
-    ],
-    period: () => 60000,
-    draw(c, t, p, th, W, H) {
-      const done = periodsDone(t.d), u = Math.min(W, H), m = Math.round(u * 0.06);
-      const rows = [["day", "День"], ["week", "Неделя"], ["month", "Месяц"], ["year", "Год"]].filter(([k]) => k === "day" || p[k]);
-      const s = hhmm(t.d, p.h24), topH = Math.round(H * (rows.length > 2 ? 0.3 : 0.4));
-      font(c, fitPx(c, s, W - 2 * m, topH * 0.85, th, 700, true), th, 700);
-      drawDigits(c, s, Math.round((W - digitsWidth(c, s)) / 2), baseFor(c, m + topH / 2), () => p.color);
-      const rowH = (H - topH - 2 * m) / rows.length, lp = Math.min(u * 0.06, rowH * 0.32), bh = Math.max(6, Math.round(rowH * 0.24));
-      rows.forEach(([k, name], i) => {
-        const y = m + topH + i * rowH, val = p.label === "pct" ? `${Math.floor(done[k] * 100)}%` : leftRu(k, t.d);
-        font(c, lp, th, 600);
-        const vw = c.measureText(val).width;
-        c.textAlign = "right"; c.fillStyle = p.color;
-        c.fillText(val, W - m, Math.round(y + lp));
-        c.textAlign = "left"; c.fillStyle = p.accent;
-        c.fillText(ellipsize(c, name, W - 2 * m - vw - 8), m, Math.round(y + lp));
-        outlineBar(c, m, y + lp * 1.45, W - 2 * m, bh, done[k], p.accent);
-      });
-    },
-  },
-  {
     id: "sun", name: "Солнце",
     params: [
       H24, COORDS,
@@ -930,45 +753,6 @@ const CLOCK_SKINS = [
         c.fillStyle = p.accent2; c.textAlign = "right";
         c.fillText(`${Math.round(moonLit(ph) * 100)}%`, W - m - 2 * mr - 6, baseFor(c, m + mr));
       }
-    },
-  },
-  {
-    id: "term", name: "Терминал",
-    params: [
-      H24,
-      { key: "seconds", type: "bool", label: "Секунды", def: true },
-      { key: "host", type: "text", label: "Имя в приглашении", def: "espdisp" },
-      { key: "cursor", type: "bool", label: "Мигающий курсор", def: true },
-      { key: "color", type: "color", label: "Цвет вывода", theme: "fg" },
-      { key: "accent", type: "color", label: "Цвет приглашения", theme: "accent" },
-    ],
-    period: (p) => (p.seconds || p.cursor ? 1000 : 60000),
-    draw(c, t, p, th, W, H) {
-      const tm = { ...th, font: MONO }, u = Math.min(W, H), m = Math.round(u * 0.05), w = W - 2 * m;
-      const lp = Math.round(u * 0.06), lh = Math.round(lp * 1.35), bigH = H - 2 * m - 5 * lh, prompt = `${clean(p.host, 40) || "espdisp"}:~$ `;
-      const line = (y, cmd, out = "") => {  // cmd — приглашение и команда; cmd = null — строка вывода out. Возвращает конец строки
-        font(c, lp, tm, 600);
-        c.textAlign = "left";
-        let x = m;
-        if (cmd !== null) {
-          const pr = ellipsize(c, prompt, w * 0.6);
-          c.fillStyle = p.accent; c.fillText(pr, m, y);
-          x += c.measureText(pr).width;
-        }
-        const s = ellipsize(c, cmd ?? out, w - (x - m));
-        if (s) { c.fillStyle = p.color; c.fillText(s, x, y); }
-        return x + c.measureText(s).width;
-      };
-      line(m + lp, "date +%T");
-      const time = `${P2(hour(t.H, p.h24))}:${P2(t.M)}${p.seconds ? `:${P2(t.S)}` : ""}`;
-      font(c, fitPx(c, time, w, bigH * 0.8, tm, 700, true), tm, 700);
-      drawDigits(c, time, m, baseFor(c, m + lh + bigH / 2), () => p.color);
-      let y = m + lh + bigH + lp;
-      line(y, "date +\"%A, %x\"");
-      line(y += lh, null, t.d.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long", year: "numeric" }));
-      line(y += lh, null, `неделя ${isoWeek(t.d)} · день ${dayOfYear(t.d)}`);
-      const x = line(y += lh, "");
-      if (p.cursor && t.S % 2 === 0) { c.fillStyle = p.color; c.fillRect(Math.round(x + 2), Math.round(y - lp * 0.8), Math.round(lp * 0.55), lp); }
     },
   },
   {

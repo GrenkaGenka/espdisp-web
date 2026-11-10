@@ -1,4 +1,4 @@
-// Сцены без браузера: что слать на плату (dirtyRects, RGB565), часы словами, настройки, источники «Сейчас играет»,
+// Сцены без браузера: что слать на плату (dirtyRects, RGB565), настройки, источники «Сейчас играет»,
 // «Уведомления» и «Динамические уведомления» (скины на заглушке 2D-контекста, обработка обложки, белый список, очередь
 // всплывающих уведомлений). node web/tests/scenes.test.mjs
 import assert from "node:assert/strict";
@@ -42,15 +42,6 @@ const dst = frame();
 sc.copyRect(dst, big, W, { x: 8, y: 20, w: 4, h: 2 });
 assert.equal(dst[(20 * W + 10) * 4], 77);
 
-// часы словами
-const cases = [[17, 15, "четверть шестого вечера"], [17, 30, "половина шестого вечера"], [17, 40, "без двадцати шесть вечера"],
-  [17, 45, "без четверти шесть вечера"], [5, 50, "без десяти шесть утра"], [13, 0, "ровно час дня"], [12, 0, "полдень"],
-  [23, 58, "полночь"], [23, 50, "без десяти полночь"], [0, 15, "четверть первого ночи"], [9, 5, "пять минут десятого утра"],
-  [9, 25, "двадцать пять минут десятого утра"], [9, 35, "без двадцати пяти десять утра"]];
-for (const [h, m, want] of cases) assert.equal(sc.phrase(h, m, 5, true), want, `${h}:${m}`);
-assert.equal(sc.phrase(10, 20, 15), "четверть одиннадцатого");
-assert.equal(sc.phrase(10, 7, 5), "пять минут одиннадцатого");
-
 assert.deepEqual(sc.parseZones("Лондон=Europe/London; Asia/Tokyo"), [{ name: "Лондон", tz: "Europe/London" }, { name: "Tokyo", tz: "Asia/Tokyo" }]);
 
 // настройки: умолчания, цвета из темы, проверка значений, экспорт и импорт
@@ -65,11 +56,11 @@ s.setParam("seconds", "never");   // нет такого варианта — н
 s.setParam("h24", "yes");         // не bool — не сохраняется
 assert.deepEqual(s.saved(), { color: "#123456", size: 100 });
 s.setTheme("amber");
-s.setSkin("words");
-assert.equal(s.params().step, 5);
+s.setSkin("flip");
+assert.equal(s.params().anim, true);
 const exp = JSON.parse(JSON.stringify({ ...s.exportObj(), skin: "big", params: { size: 70, color: "", bogus: 1 } }));
 const s2 = new sc.Scene(store);
-assert.deepEqual([s2.skinId, s2.themeId], ["words", "amber"]);  // выбор запомнился
+assert.deepEqual([s2.skinId, s2.themeId], ["flip", "amber"]);  // выбор запомнился
 s2.importObj(exp);
 assert.deepEqual([s2.skinId, s2.saved()], ["big", { size: 70, color: "" }]);
 assert.equal(s2.params().color, sc.THEMES.amber.fg);
@@ -700,4 +691,4 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   }
 }
 
-console.log(`OK: dirtyRects, RGB565, ${cases.length} фраз, настройки сцены, источники и скины (${drawn} отрисовок), обложка, белый список, динамические уведомления (очередь, правила, скины), цвет и тон`);
+console.log(`OK: dirtyRects, RGB565, настройки сцены, источники и скины (${drawn} отрисовок), обложка, белый список, динамические уведомления (очередь, правила, скины), цвет и тон`);
