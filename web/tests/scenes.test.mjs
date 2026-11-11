@@ -376,7 +376,7 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   const mm = new Map(), st = { get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) };
   const s6 = new sc.Scene(st);
   const DEF = { on: true, scenes: true, stream: true, secs: 8, order: "replace", group: true, imp: "boost",
-    words: "срочно, важно, позвони, звонок, urgent", quiet: "", privacy: "all", anim: true, progress: true, style: "strip", theme: "", bg: "scene" };
+    words: "срочно, важно, позвони, звонок, urgent", quiet: "", privacy: "all", anim: true, progress: true, style: "strip", theme: "", bg: "scene", demo: "real" };
   assert.deepEqual(s6.overlay, DEF);  // по умолчанию включено, полосой снизу
   s6.setOverlay({ secs: 1000 }); assert.equal(s6.overlay.secs, 60);
   s6.setOverlay({ secs: 0 }); assert.equal(s6.overlay.secs, 3);
@@ -616,6 +616,57 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.deepEqual(sc.allowedNotes(tg, ["preset:telegram"]).map((n) => n.id), ["1", "2", "3"]);
   assert.deepEqual(sc.allowedNotes(tg, ["app.mail"]).map((n) => n.id), ["4"]);
   assert.equal(sc.presetOf(tg[3]), undefined);
+}
+
+// конструктор уведомлений: заголовок Telegram без «→ аккаунт», строки капсулы, значок приложения, прежний вид аватара
+{
+  const tgN = { appId: "com.tdesktop.telegram", app: "Telegram", title: "Йота → gkhmelevtsov_DC", body: "Пп", time: nowT };
+  const claude = { appId: "com.anthropic.claudefordesktop", app: "Claude", title: "MR review", body: "Claude ждет вашего ответа", time: nowT };
+  assert.equal(sc.tidyTitle(tgN), "Йота");
+  assert.equal(sc.tidyTitle({ ...tgN, title: "Анна ➜ Работа ➜ Личный" }), "Анна ➜ Работа");  // отрезается только последнее
+  assert.equal(sc.tidyTitle({ ...claude, title: "A → B" }), "A → B", "у остальных приложений стрелка — часть заголовка");
+  const R = (x = {}) => ({ secs: 8, order: "replace", group: true, imp: "boost", words: "", quiet: "", privacy: "all", anim: false, progress: true, ...x });
+  const viewOf = (n, x) => { const p = new sc.Popups(); p.push(n, R(x), nowT); return p.view(nowT, R(x)).n; };
+  // по умолчанию: сверху — от кого / проект, снизу — текст
+  assert.deepEqual(sc.popLines(viewOf(tgN), "who", "text"), ["Йота", "Пп"]);
+  assert.deepEqual(sc.popLines(viewOf(claude), "who", "text"), ["MR review", "Claude ждет вашего ответа"]);
+  assert.deepEqual(sc.popLines(viewOf(claude), "app", "who"), ["Claude", "MR review"], "прежний вид");
+  // пустое сдвигается вниз, сверху — приложение; «Что видно» скрыло всё — приложение и «Новое уведомление»
+  assert.deepEqual(sc.popLines(viewOf({ ...tgN, title: "" }), "who", "text"), ["Telegram", "Пп"]);
+  assert.deepEqual(sc.popLines(viewOf(tgN), "who", "none"), ["Telegram", "Йота"]);
+  assert.deepEqual(sc.popLines(viewOf(tgN, { privacy: "title" }), "who", "text"), ["Telegram", "Йота"]);
+  assert.deepEqual(sc.popLines(viewOf(tgN, { privacy: "app" }), "who", "text"), ["Telegram", "Новое уведомление"]);
+  assert.deepEqual(sc.popLines(viewOf(tgN), "app", "app"), ["Telegram", "Йота"], "повтор не дублируется");
+  assert.deepEqual(sc.popLines(viewOf(tgN), "none", "none"), ["Telegram", "Йота"]);
+  // капсула рисует выбранные строки; значок есть — drawImage, нет — инициалы
+  const mm = new Map(), s = new sc.Scene({ get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) });
+  s.setSource(sc.POPUP_ID); s.setSkin("pill");
+  const pill = sc.POPUP_SKINS.find((k) => k.id === "pill"), v = { n: viewOf(tgN), count: 1, more: 0, hot: false, k: 1, left: 1, progress: false, now: nowT };
+  let c = ctx();
+  pill.draw(c, v, s.params(), s.popTheme, 480, 320);
+  assert.deepEqual(c.calls.text.map((x) => x.t), ["Й", "Йота", "Пп"], "без значка — инициалы; времени и ×N по умолчанию нет");
+  c = ctx();
+  pill.draw(c, { ...v, count: 3 }, { ...s.params(), meta: true }, s.popTheme, 480, 320);
+  assert.deepEqual(c.calls.text.map((x) => x.t), ["Й", "Йота", " · ×3", "Пп"], "включено — после верхней строки");
+  sc.appIcons.set("com.tdesktop.telegram", { width: 128, height: 128 });
+  c = ctx();
+  pill.draw(c, v, s.params(), s.popTheme, 480, 320);
+  assert.equal(c.calls.images, 1);
+  assert.ok(!c.calls.text.some((x) => x.t === "Й"), "со значком инициалов нет");
+  sc.appIcons.clear();
+  // прежний флажок «Аватар с инициалами»: true — значок, false — без аватара
+  mm.set("espd.scene.popup.pill", JSON.stringify({ avatar: false }));
+  assert.equal(s.params().avatar, "none");
+  mm.set("espd.scene.popup.pill", JSON.stringify({ avatar: true }));
+  assert.equal(s.params().avatar, "icon");
+  // превью на настоящих уведомлениях: свежее от каждого приложения, не больше трёх; образцы — по выбору или когда их нет
+  assert.equal(s.popReal(), null);
+  s.feed("notify", { status: { available: true }, items: [claude, { ...tgN, title: "Старое" }, tgN, { ...claude, appId: "a" }, { ...claude, appId: "b" }] });
+  assert.deepEqual(s.popReal().map((n) => n.appId), ["b", "a", "com.tdesktop.telegram"]);
+  s.setOverlay({ demo: "sample" });
+  assert.equal(s.popReal(), null);
+  s.setOverlay({ demo: "real" });
+  for (let t = 0; t < 60000; t += 700) { s.draw(ctx(), 480, 320, nowT + t); drawn++; }
 }
 
 // цвет и тон экрана: тоновая кривая; умолчания ничего не меняют; свои настройки у каждого экрана; обработка кадра

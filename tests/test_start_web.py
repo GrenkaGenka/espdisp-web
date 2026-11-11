@@ -2,10 +2,13 @@
 
   python -m unittest discover -s tests
 """
+import base64
 import pathlib
 import plistlib
 import queue
+import subprocess
 import sys
+import types
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -55,6 +58,28 @@ class MacNotifications(unittest.TestCase):
         self.assertEqual(sw.mac_app_name("com.apple.Mail"), "Почта")
         self.assertEqual(sw.mac_app_name("org.foo.Bar"), "Bar")
         self.assertEqual(sw.mac_app_name(None), "")
+        self.assertEqual(sw.mac_app_name("com.tdesktop.Telegram"), "Telegram")
+        self.assertEqual(sw.mac_app_name("com.anthropic.claudefordesktop"), "Claude")
+        self.assertEqual(sw.mac_app_name("org.example.client.app"), "example")  # «app», «client» ничего не говорят
+        self.assertEqual(sw.mac_app_name("app"), "app")
+
+    def test_app_icon(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"x" * 20
+        ok = lambda out: lambda *a, **k: types.SimpleNamespace(stdout=out)
+        self.assertEqual(sw.mac_app_icon("com.x", ok(base64.b64encode(png) + b"\n")), png)
+        self.assertEqual(sw.mac_app_icon("com.x", ok(b"")), b"")  # нет такого приложения
+        self.assertEqual(sw.mac_app_icon("com.x", ok(b"%%%")), b"")  # мусор
+        self.assertEqual(sw.mac_app_icon("com.x", ok(base64.b64encode(b"GIF89a"))), b"")  # не PNG
+
+        def boom(*a, **k):
+            raise subprocess.TimeoutExpired("osascript", 10)
+        self.assertEqual(sw.mac_app_icon("com.x", boom), b"")
+
+    def test_valid_app_id(self):
+        for good in ("com.tdesktop.telegram", "Telegram.TelegramDesktop", "Microsoft.Office_8wekyb3d8bbwe!Outlook", "chrome.exe"):
+            self.assertTrue(sw.valid_app_id(good), good)
+        for bad in ("", None, "a b", "x;rm -rf", "../etc", "a" * 201, "a\nb"):
+            self.assertFalse(sw.valid_app_id(bad), bad)
 
 
 US = "\x1f"
@@ -185,6 +210,18 @@ class WinNames(unittest.TestCase):
 
 
 class HubTest(unittest.TestCase):
+    def test_icons(self):
+        h = sw.Hub()
+        h.set_icon("a", b"png")
+        h.set_icon("none", None)
+        self.assertEqual(h.get_icon("a"), b"png")
+        self.assertTrue(h.has_icon("none"))
+        self.assertIsNone(h.get_icon("none"))  # известно, что значка нет: систему заново не спрашиваем
+        for i in range(sw.ICONS_KEEP + 5):
+            h.set_icon(f"x{i}", b"p")
+        self.assertEqual(len(h.icons), sw.ICONS_KEEP)
+        self.assertFalse(h.has_icon("a"))  # старые вытесняются
+
     def test_snapshot_and_events(self):
         h = sw.Hub()
         for i in range(30):

@@ -294,6 +294,21 @@ export function initials(s) {
   return words.slice(0, 2).map((w) => [...w][0].toUpperCase()).join("");
 }
 
+/** Значки приложений для уведомлений: appId -> картинка (ImageBitmap, canvas). Кладёт страница (/api/icon). */
+export const appIcons = new Map();
+
+/** Аватар уведомления n по параметру look: "icon" — значок приложения (значка нет — инициалы who), "initials" — круг
+ *  цвета color с инициалами who. */
+function drawBadge(c, th, cx, cy, r, n, who, color, look) {
+  const img = look === "icon" ? appIcons.get(n.appId) : null;
+  if (!img) { drawAvatar(c, th, cx, cy, r, who, color); return; }
+  const s = Math.round(2 * r * 1.08);  // у значков macOS прозрачные поля — чуть крупнее круга
+  c.save();
+  c.imageSmoothingEnabled = true; c.imageSmoothingQuality = "high";
+  c.drawImage(img, Math.round(cx - s / 2), Math.round(cy - s / 2), s, s);
+  c.restore();
+}
+
 /** Круг цвета color с инициалами name чёрным. */
 function drawAvatar(c, th, cx, cy, r, name, color) {
   c.fillStyle = color;
@@ -1305,6 +1320,12 @@ export const noteKey = (n) => n.appId || n.app || "?";
 export const NOTIFY_PRESETS = [{ key: "preset:telegram", name: "Telegram", re: /telegram/i }];
 export const presetOf = (n) => NOTIFY_PRESETS.find((p) => p.re.test(`${n.app || ""} ${n.appId || ""}`));
 
+/** Заголовок без лишнего: Telegram Desktop с несколькими аккаунтами дописывает «→ аккаунт» («Анна → Работа» — «Анна»). */
+export function tidyTitle(n) {
+  const t = String(n.title ?? "");
+  return presetOf(n)?.key === "preset:telegram" ? t.replace(/\s+[→➜]\s+[^→➜]*$/u, "") : t;
+}
+
 /** Уведомления только от разрешённых приложений (allow — ключи noteKey и NOTIFY_PRESETS); пустой список — ничего. */
 export function allowedNotes(list, allow) {
   const a = new Set(allow);
@@ -1332,7 +1353,7 @@ function notifyState(now, data) {
   if (status?.available === false) return { ...base, mode: "off", reason: clean(status.reason, 120) };
   if (!data?.items) return { ...base, mode: "wait" };
   const items = data.items.slice(-50).reverse().map((n) => {
-    const title = clean(n.title, 200), body = clean(n.body, 400);
+    const title = clean(tidyTitle(n), 200), body = clean(n.body, 400);
     return { app: clean(n.app || n.appId, 60), title: title || body, body: title ? body : "", time: +n.time || +n.recv || now, recv: +n.recv || 0 };
   });
   const day = new Date(now).toDateString();
@@ -1669,6 +1690,8 @@ export const POPUP_RULES = [
 ];
 /** Фон превью в редакторе: на плату не влияет. */
 export const POPUP_BGS = [["scene", "сцена на плате"], ["screen", "рабочий стол"]];
+/** Что крутить в превью и на миниатюрах скинов: последние уведомления разрешённых приложений (пока их нет — образцы) или образцы. */
+export const POPUP_DEMOS = [["real", "последние уведомления"], ["sample", "образцы"]];
 
 /** «23:00-08:00» -> [минута начала, минута конца] (через полночь — начало больше конца); пусто или ошибка — null. */
 export function parseQuiet(s) {
@@ -1687,12 +1710,15 @@ export function inQuiet(now, q) {
   return q[0] < q[1] ? m >= q[0] && m < q[1] : m >= q[0] || m < q[1];
 }
 
-/** Уведомление для скина: почищенное и только то, что разрешено «Что видно». */
+/** Уведомление для скина: почищенное и только то, что разрешено «Что видно». title/body — заголовок (без заголовка —
+ *  текст) и текст под ним; who/text — поля как есть для строк, которые выбирает пользователь (POP_FIELDS): от кого или
+ *  проект (заголовок) и текст; пустые, если «Что видно» их скрывает. appId — для значка приложения. */
 function privacyOf(n, mode, now) {
-  const app = clean(n.app || n.appId, 60) || "Уведомление", title = clean(n.title, 200), body = clean(n.body, 400), time = +n.time || now;
-  if (mode === "app") return { app, title: "Новое уведомление", body: "", time };
-  if (mode === "title") return { app, title: title || "Новое уведомление", body: "", time };
-  return { app, title: title || body || "Новое уведомление", body: title ? body : "", time };
+  const app = clean(n.app || n.appId, 60) || "Уведомление", title = clean(tidyTitle(n), 200), body = clean(n.body, 400), time = +n.time || now;
+  const appId = String(n.appId || "");
+  if (mode === "app") return { appId, app, title: "Новое уведомление", body: "", who: "", text: "", time };
+  if (mode === "title") return { appId, app, title: title || "Новое уведомление", body: "", who: title, text: "", time };
+  return { appId, app, title: title || body || "Новое уведомление", body: title ? body : "", who: title, text: body, time };
 }
 
 const POP_STEPS = [0.45, 0.8, 1], POP_STEP_MS = 110;  // выезд — 3 кадра: доля пути на кадре
@@ -1794,14 +1820,30 @@ function popMeta(v) {
 const whoOf = (n) => (n.body ? n.title : n.app) || n.app || "?";
 
 const POP_POS = { key: "pos", type: "select", label: "Где", options: [["bottom", "снизу"], ["top", "сверху"]], def: "bottom" };
-const POP_AVATAR = { key: "avatar", type: "bool", label: "Аватар с инициалами", def: true };
+// compat — прежние значения: аватар был флажком «с инициалами» (был — значок, теперь он по умолчанию; не было — без аватара)
+const POP_AVATAR = { key: "avatar", type: "select", label: "Аватар", options: [["icon", "значок приложения"], ["initials", "инициалы"], ["none", "нет"]],
+  def: "icon", compat: { true: "icon", false: "none" } };
+/** Что может стоять в строке уведомления (конструктор строк): от кого или проект — заголовок уведомления (у мессенджеров
+ *  отправитель, у Claude — название чата), текст, приложение. */
+export const POP_FIELDS = [["who", "от кого / проект"], ["text", "текст уведомления"], ["app", "приложение"], ["none", "ничего"]];
+
+/** [верхняя, нижняя] строки из полей l1, l2 (POP_FIELDS) уведомления n (privacyOf). Пустое или повтор — строка
+ *  сдвигается вниз, сверху тогда приложение; совсем пусто («Что видно» всё скрыло) — приложение и «Новое уведомление». */
+export function popLines(n, l1, l2) {
+  const val = (k) => (k === "app" ? n.app : k === "who" ? n.who ?? (n.body ? n.title : "") : k === "text" ? n.text ?? n.body : "") || "";
+  let [a, b] = [...new Set([val(l1), val(l2)].filter(Boolean))];
+  if (!b) { b = a; a = ""; }  // одна строка — она внизу
+  if (!b) b = n.title;
+  if (!a) [a, b] = b === n.app ? [n.app, n.title] : [n.app, b];
+  return [a, b];
+}
 const POP_COLOR = { key: "color", type: "color", label: "Цвет текста", theme: "fg" };
 const POP_ACCENT = { key: "accent", type: "color", label: "Цвет приложения и рамки", theme: "accent" };
 
 export const POPUP_SKINS = [
   {
     id: "strip", name: "Полоса",
-    params: [POP_POS, { key: "size", type: "range", label: "Высота, % экрана", min: 20, max: 45, def: 32 }, { ...POP_AVATAR, def: false },
+    params: [POP_POS, { key: "size", type: "range", label: "Высота, % экрана", min: 20, max: 45, def: 32 }, { ...POP_AVATAR, def: "none" },
       POP_COLOR, POP_ACCENT],
     draw(c, v, p, th, W, H) {
       // во всю ширину у края; черта со стороны картинки — она же оставшееся время
@@ -1813,9 +1855,9 @@ export const POPUP_SKINS = [
       c.fillStyle = a;
       c.fillRect(0, top ? y + h - line : y, v.progress ? Math.round(W * v.left) : W, line);
       let x = m;
-      if (p.avatar) {
+      if (p.avatar !== "none") {
         const r = Math.round(h * 0.27);
-        drawAvatar(c, th, m + r, y + (top ? 0 : line) + (h - line) / 2, r, whoOf(n), a);
+        drawBadge(c, th, m + r, y + (top ? 0 : line) + (h - line) / 2, r, n, whoOf(n), a, p.avatar);
         x = m + 2 * r + m;
       }
       const tw = W - m - x, body = n.body, ap = h * 0.17, tp = h * (body ? 0.25 : 0.32), bp = h * 0.19;
@@ -1847,7 +1889,7 @@ export const POPUP_SKINS = [
     draw(c, v, p, th, W, H) {
       // карточка в углу, выезжает сбоку; высота — по тексту
       const u = Math.min(W, H), m = Math.round(u * 0.035), pad = Math.round(u * 0.035), gap = Math.round(u * 0.015), n = v.n, a = popAccent(v, p, th);
-      const w = Math.min(W - 2 * m, Math.round(W * p.width / 100)), r = p.avatar ? Math.round(u * 0.065) : 0;
+      const w = Math.min(W - 2 * m, Math.round(W * p.width / 100)), r = p.avatar !== "none" ? Math.round(u * 0.065) : 0;
       const tx = pad + (r ? 2 * r + pad : 0), tw = w - tx - pad, hp = Math.round(u * 0.05), head = Math.round(hp * 1.45);
       const bar = v.progress ? Math.max(3, Math.round(u * 0.012)) : 0;
       const bl = fitBlocks(c, th, tw, H - 2 * m - 2 * pad - head - (bar ? bar + gap : 0), [
@@ -1859,7 +1901,7 @@ export const POPUP_SKINS = [
       roundRect(c, x, y, w, h, u * 0.03);
       c.fillStyle = th.bg; c.fill();
       c.strokeStyle = a; c.lineWidth = 2; c.stroke();
-      if (r) drawAvatar(c, th, x + pad + r, y + pad + r, r, whoOf(n), a);
+      if (r) drawBadge(c, th, x + pad + r, y + pad + r, r, n, whoOf(n), a, p.avatar);
       font(c, hp, th, 500);
       const meta = popMeta(v), metaW = c.measureText(meta).width;
       c.fillStyle = p.color; c.textAlign = "right";
@@ -1874,15 +1916,21 @@ export const POPUP_SKINS = [
   {
     id: "pill", name: "Капсула",
     params: [{ ...POP_POS, def: "top" }, { key: "size", type: "range", label: "Высота, % экрана", min: 12, max: 24, def: 17 }, POP_AVATAR,
+      { key: "l1", type: "select", label: "Верхняя строка (мелко, цветом)", options: POP_FIELDS, def: "who" },
+      { key: "l2", type: "select", label: "Нижняя строка (крупно)", options: POP_FIELDS, def: "text" },
+      { key: "meta", type: "bool", label: "Время и ×N в верхней строке", def: false },
       POP_COLOR, POP_ACCENT],
     draw(c, v, p, th, W, H) {
-      // компактная капсула по центру у края: приложение и заголовок в две строки; ширина — по тексту
+      // компактная капсула по центру у края: две строки из выбранных полей (popLines); ширина — по тексту
       const u = Math.min(W, H), m = Math.round(u * 0.035), h = Math.round(u * p.size / 100), n = v.n, a = popAccent(v, p, th);
-      const r = p.avatar ? Math.round(h * 0.36) : 0, ap = h * 0.24, tp = h * 0.32, meta = popMeta(v);
+      const r = p.avatar !== "none" ? Math.round(h * 0.36) : 0, ap = h * 0.24, tp = h * 0.32, meta = popMeta(v), [hi, lo] = popLines(n, p.l1, p.l2);
+      const rest = p.meta ? ` · ${meta}` : "";
       font(c, tp, th, 700);
-      const tW = c.measureText(n.title).width;
-      font(c, ap, th, 600);
-      const aW = c.measureText(`${n.app} · ${meta}`).width;
+      const tW = c.measureText(lo).width;
+      font(c, ap, th, 500);
+      const restW = c.measureText(rest).width;
+      font(c, ap, th, 700);
+      const aW = c.measureText(hi).width + restW;
       const lead = r ? h / 2 + r + h * 0.18 : h * 0.45, tail = h * 0.45;
       const w = Math.min(W - 2 * m, Math.max(Math.round(W * 0.45), Math.round(lead + Math.max(tW, aW) + tail)));
       const x = Math.round((W - w) / 2), top = p.pos === "top", y = top ? m : H - m - h, tw = w - lead - tail;
@@ -1890,19 +1938,17 @@ export const POPUP_SKINS = [
       roundRect(c, x, y, w, h, h / 2);
       c.fillStyle = th.bg; c.fill();
       c.strokeStyle = a; c.lineWidth = 2; c.stroke();
-      if (r) drawAvatar(c, th, x + h / 2, y + h / 2, r, whoOf(n), a);
-      const rest = ` · ${meta}`, ay = Math.round(y + h * 0.42);
-      font(c, ap, th, 500);
-      const restW = c.measureText(rest).width;
+      if (r) drawBadge(c, th, x + h / 2, y + h / 2, r, n, whoOf(n), a, p.avatar);
+      const ay = Math.round(y + h * 0.42);
       font(c, ap, th, 700);
-      const app = ellipsize(c, n.app, Math.max(20, tw - restW)), appW = c.measureText(app).width;
+      const head = ellipsize(c, hi, Math.max(20, tw - restW)), headW = c.measureText(head).width;
       c.textAlign = "left"; c.fillStyle = a;
-      c.fillText(app, Math.round(x + lead), ay);
+      c.fillText(head, Math.round(x + lead), ay);
       font(c, ap, th, 500);
       c.fillStyle = p.color;
-      if (appW + restW <= tw) c.fillText(rest, Math.round(x + lead + appW), ay);  // не влезло — без «×N» и времени
+      if (rest && headW + restW <= tw) c.fillText(rest, Math.round(x + lead + headW), ay);  // не влезло — без «×N» и времени
       font(c, tp, th, 700);
-      c.fillText(ellipsize(c, n.title, tw), Math.round(x + lead), Math.round(y + h * 0.8));
+      c.fillText(ellipsize(c, lo, tw), Math.round(x + lead), Math.round(y + h * 0.8));
       if (v.progress) {
         const bh = Math.max(2, Math.round(h * 0.05));
         c.fillStyle = a;
@@ -1913,6 +1959,7 @@ export const POPUP_SKINS = [
   {
     id: "chat", name: "Сообщение",
     params: [POP_POS, { key: "lines", type: "select", label: "Строк текста", options: [[1, "1"], [2, "2"], [3, "3"]], def: 2 },
+      { key: "avatar", type: "select", label: "Аватар", options: [["initials", "инициалы отправителя"], ["icon", "значок приложения"]], def: "initials" },
       { key: "colors", type: "bool", label: "Разноцветные аватары", def: true }, POP_COLOR, { ...POP_ACCENT, label: "Цвет имени и рамки" }],
     draw(c, v, p, th, W, H) {
       // как в мессенджере: аватар отправителя и пузырь с именем и текстом
@@ -1924,7 +1971,7 @@ export const POPUP_SKINS = [
       const h = Math.round(Math.max(2 * r, 2 * pad + head + blockH(bl, 0) + (bar ? bar + g : 0)));
       const top = p.pos === "top", y = top ? m : H - m - h;
       c.translate(0, top ? -slide(v, h + m) : slide(v, h + m));
-      drawAvatar(c, th, m + r, top ? y + r : y + h - r, r, who, col);
+      drawBadge(c, th, m + r, top ? y + r : y + h - r, r, n, who, col, p.avatar);
       roundRect(c, bx, y, bw, h, u * 0.035);
       c.fillStyle = th.bg; c.fill();
       c.strokeStyle = col; c.lineWidth = 2; c.stroke();
@@ -2026,15 +2073,16 @@ const POP_DEMO = [
 export const popupSample = (now = Date.now()) => ({ id: `test-${now}`, ...POP_DEMO[0], time: now, recv: now });
 
 /** Превью правил: по кругу обычное уведомление, важное и три подряд от одного отправителя. Очередь настоящая (Popups),
- *  поэтому в превью видно, как работают время показа, очередь, группировка, важные и тихие часы. */
-function popTimeline(now, r) {
-  const D = r.secs * 1000, GAP = 1500, t1 = 600 + D + GAP, t2 = t1 + 2 * D + GAP;
-  const ev = [[600, 0], [t1, 1], [t2, 0], [t2 + 600, 2], [t2 + 1200, 3]];
+ *  поэтому в превью видно, как работают время показа, очередь, группировка, важные и тихие часы. real — последние
+ *  настоящие уведомления (POPUP_DEMOS): тогда по кругу они, по одному. */
+function popTimeline(now, r, real) {
+  const D = r.secs * 1000, GAP = 1500, t1 = 600 + D + GAP, t2 = t1 + 2 * D + GAP, demo = real ?? POP_DEMO;
+  const ev = real ? real.map((_, i) => [600 + i * (D + GAP), i]) : [[600, 0], [t1, 1], [t2, 0], [t2 + 600, 2], [t2 + 1200, 3]];
   const sim = new Popups(), rr = { ...r, quiet: "" };
-  for (const [t, i] of ev) sim.push(POP_DEMO[i], rr, t);
+  for (const [t, i] of ev) sim.push(demo[i], rr, t);
   const L = sim.idleAt(ev[ev.length - 1][0]) + GAP, t = now % L, base = now - t;
   const pops = new Popups();
-  for (const [at, i] of ev) if (at <= t) pops.push({ ...POP_DEMO[i], time: base + at }, r, base + at);
+  for (const [at, i] of ev) if (at <= t) pops.push({ ...demo[i], time: base + at }, r, base + at);
   return { pops, wake: (ev.find(([at]) => at > t)?.[0] ?? L) - t };
 }
 
@@ -2144,6 +2192,7 @@ const COLOR_RE = /^#[0-9a-f]{6}$/i;
 
 /** Значение параметра из файла/хранилища, если оно допустимо по схеме d; иначе undefined. */
 function validParam(d, v) {
+  if (d.compat && typeof v !== "object" && Object.hasOwn(d.compat, String(v))) v = d.compat[String(v)];  // прежний вид значения
   if (d.type === "bool") return typeof v === "boolean" ? v : undefined;
   if (d.type === "range") return Number.isFinite(v) ? Math.min(d.max, Math.max(d.min, Math.round(v))) : undefined;
   if (d.type === "select") return d.options.some(([o]) => o === v) ? v : undefined;
@@ -2154,7 +2203,7 @@ function validParam(d, v) {
 
 // Уведомления поверх изображения (сцены или трансляции экрана) — источник «Динамические уведомления»: правила
 // POPUP_RULES, скин style, тема theme ("" — как у сцены), фон превью bg. По умолчанию включены, полосой снизу.
-const OVERLAY_DEF = { ...Object.fromEntries(POPUP_RULES.map((d) => [d.key, d.def])), style: "strip", theme: "", bg: "scene" };
+const OVERLAY_DEF = { ...Object.fromEntries(POPUP_RULES.map((d) => [d.key, d.def])), style: "strip", theme: "", bg: "scene", demo: "real" };
 export const OVERLAY_KEY = "espd.scene.overlay";
 const LEGACY_STYLE = { bottom: "strip", top: "strip", full: "full" };  // было до «Динамических уведомлений»
 
@@ -2167,6 +2216,7 @@ function normOverlay(o, base = OVERLAY_DEF) {
   out.style = POPUP_SKINS.some((k) => k.id === style) ? style : base.style ?? OVERLAY_DEF.style;
   out.theme = o.theme === "" || THEMES[o.theme] ? o.theme : base.theme ?? "";
   out.bg = POPUP_BGS.some(([v]) => v === o.bg) ? o.bg : base.bg ?? OVERLAY_DEF.bg;
+  out.demo = POPUP_DEMOS.some(([v]) => v === o.demo) ? o.demo : base.demo ?? OVERLAY_DEF.demo;
   return out;
 }
 
@@ -2375,9 +2425,21 @@ export class Scene {
     return v ? Math.min(next, this.pops.next(now, o)) : next;
   }
 
+  /** Последние настоящие уведомления для превью (POPUP_DEMOS «real»): самое свежее от каждого приложения, не больше трёх,
+   *  новые первыми; null — их нет или выбраны образцы. items уже отфильтрованы страницей по белому списку. */
+  popReal(o = this.overlay) {
+    if (o.demo !== "real") return null;
+    const items = this.data.notify?.items ?? [], out = [], seen = new Set();
+    for (let i = items.length - 1; i >= 0 && out.length < 3; i--) {
+      const k = noteKey(items[i]);
+      if (!seen.has(k)) { seen.add(k); out.push(items[i]); }
+    }
+    return out.length ? out : null;
+  }
+
   _popPreview(c, W, H, now, skin, still) {
-    const o = this.overlay, tl = still ? null : popTimeline(now, o);
-    const v = still ? { n: privacyOf(POP_DEMO[0], o.privacy, now), count: 1, more: 0, hot: false, test: false, k: 1, left: 0.65, progress: o.progress, now }
+    const o = this.overlay, real = this.popReal(o), tl = still ? null : popTimeline(now, o, real);
+    const v = still ? { n: privacyOf(real?.[0] ?? POP_DEMO[0], o.privacy, now), count: 1, more: 0, hot: false, test: false, k: 1, left: 0.65, progress: o.progress, now }
       : tl.pops.view(now, o);
     if (!(v && skin.cover)) {
       if (o.bg === "screen") { c.save(); drawDesk(c, W, H); c.restore(); }

@@ -1578,7 +1578,8 @@ function renderEditorState() {
     st.className = "hint";
     st.textContent = !o.on ? "выключены" : w ? `показываются ${w}` : "не показываются: не выбрано, поверх чего";
     $("prevName").textContent = `— ${draft.source.name} · ${draft.skin.name}`;
-    $("srcHint").textContent = `Превью: уведомления по кругу поверх ${o.bg === "screen" ? "рабочего стола" : "сцены на плате"}.`;
+    const what = draft.popReal() ? "последние уведомления" : o.demo === "real" ? "образцы (настоящих уведомлений от разрешённых приложений пока нет)" : "образцы";
+    $("srcHint").textContent = `Превью: ${what} по кругу поверх ${o.bg === "screen" ? "рабочего стола" : "сцены на плате"}.`;
     return;
   }
   if (liveEdit()) {  // правки сразу на плате — ни «Применить», ни «Отменить» не нужны
@@ -1709,7 +1710,8 @@ function buildParams() {
 
 /** «Динамические уведомления»: правила показа (общие для всех скинов) и фон превью. */
 function buildRules() {
-  const defs = [...scenes.POPUP_RULES, { key: "bg", type: "select", label: "Фон превью", options: scenes.POPUP_BGS }];
+  const defs = [...scenes.POPUP_RULES, { key: "bg", type: "select", label: "Фон превью", options: scenes.POPUP_BGS },
+    { key: "demo", type: "select", label: "Примеры в превью и миниатюрах", options: scenes.POPUP_DEMOS }];
   buildForm($("popRulesForm"), defs, draft.overlay, () => false, (k, v) => {
     draft.setOverlay({ [k]: v });
     if (k === "on") log(`уведомления поверх изображения: ${v ? "включены" : "выключены"}`);
@@ -1828,7 +1830,7 @@ function syncEvents() {
 
 function onStatus(d) {
   const was = live.status[d.source];
-  live.status[d.source] = d.starting ? undefined : { available: !!d.available, reason: String(d.reason || ""), hint: String(d.hint || "") };
+  live.status[d.source] = d.starting ? undefined : { available: !!d.available, reason: String(d.reason || ""), hint: String(d.hint || ""), fix: String(d.fix || "") };
   const st = live.status[d.source];
   if (st && (!was || was.available !== st.available)) {
     const name = scenes.SOURCES.find((x) => x.id === d.source)?.name ?? d.source;
@@ -1872,6 +1874,7 @@ function addNote(d) {
   const next = scenes.mergeNote(live.notes, n, NOTES_MAX);
   if (next === live.notes) return false;
   live.notes = next;
+  loadIcon(n.appId);
   const key = scenes.noteKey(n);
   if (!(key in seenApps)) {
     seenApps[key] = n.app || n.appId || "Без названия";
@@ -1887,10 +1890,33 @@ function onNote(d) {
   // свежее и разрешённое — в очередь показа поверх изображения (правила — «Динамические уведомления»)
   if (n.recv && scenes.allowedNotes([n], [...allowApps]).length && noteHost().popup(n)) popKick();
   feedLive("notify");
+  popThumbs();
 }
 function onSnapshot(list) {
   if (Array.isArray(list)) for (const d of list) addNote(d);
   feedLive("notify");
+  popThumbs();
+}
+
+/** Миниатюры скинов «Динамических уведомлений» — на последнем настоящем уведомлении: пришло новое или его значок — перерисовать. */
+function popThumbs() {
+  if (draft?.source.overlay && draftShown()) { buildSkins(); renderEditorState(); }
+}
+
+// Значки приложений для уведомлений (/api/icon): по одному запросу на приложение за сессию страницы; нет значка —
+// скин рисует инициалы. Хранятся в scenes.appIcons (общие у сцены на плате, уведомлений поверх захвата и превью).
+const iconAsked = new Set();
+async function loadIcon(appId) {
+  if (!appId || iconAsked.has(appId)) return;
+  iconAsked.add(appId);
+  try {
+    const r = await fetch(`/api/icon?app=${encodeURIComponent(appId)}`);
+    if (!r.ok) return;
+    scenes.appIcons.set(appId, await createImageBitmap(await r.blob()));
+  } catch { return; }
+  if (noteHost().popping()) popKick();  // уведомление этого приложения уже на экране — со значком
+  draftWakeFn?.();
+  popThumbs();
 }
 
 // --- состояние источников, блок «Уведомления» и белый список приложений ---
@@ -1924,7 +1950,27 @@ function paintStatus(el, sourceId, okText) {
         el.append(code, copy);
       } else el.append(st.hint);
     }
+    if (st.fix === "fda") el.append(document.createElement("br"), fdaButton());
   }
+}
+
+/** Кнопка «Открыть настройки» для Full Disk Access: macOS не даёт запросить доступ диалогом, только открыть нужный
+ *  раздел Системных настроек — это делает start_web.py. После выдачи доступа источник подхватится сам (повтор раз в 5 с);
+ *  если нет — перезапустите терминал и start_web.py. */
+function fdaButton() {
+  const b = document.createElement("button");
+  b.textContent = "Открыть настройки доступа";
+  b.style.marginTop = "6px";
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const r = await fetch("/api/open-fda-settings", { method: "POST" });
+      const j = await r.json().catch(() => ({}));
+      b.textContent = r.ok ? "Открыто — включите терминал в списке" : (j.error || `ошибка ${r.status}`);
+    } catch { b.textContent = "нет связи с start_web.py"; }
+    setTimeout(() => { b.disabled = false; b.textContent = "Открыть настройки доступа"; }, 4000);
+  };
+  return b;
 }
 
 /** В редакторе «Сцена» — состояние источника с живыми данными («Сейчас играет», «Уведомления»). */
