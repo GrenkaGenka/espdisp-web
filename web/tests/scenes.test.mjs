@@ -402,9 +402,12 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   c = ctx(); next = s6.draw(c, 480, 320, nowT + 50);
   assert.ok(texts(c).includes("Новое сообщение"), `поверх сцены — уведомление: ${texts(c)}`);
   assert.ok(next <= 110, `кадр выезда скоро: ${next}`);
+  // на плату без JPEG — когда выезд закончился (кадры выезда — движение, им можно)
+  assert.ok(!s6.popSettled(nowT + 50) && !s6.popSettled(nowT + 150) && s6.popSettled(nowT + 250));
   next = s6.draw(ctx(), 480, 320, nowT + 9500);
   assert.ok(next <= 515, `вернуться к часам вовремя: ${next}`);
-  assert.ok(s6.popping(nowT + 9999) && !s6.popping(nowT + 10000));
+  assert.ok(s6.popping(nowT + 9999) && s6.popSettled(nowT + 9999) && !s6.popping(nowT + 10000));
+  assert.ok(!s6.popSettled(nowT + 10000), "показ кончился");
   c = ctx(); s6.draw(c, 480, 320, nowT + 10001);
   assert.ok(!texts(c).includes("Новое сообщение"), "показ кончился — снова часы");
   // миниатюры скинов во время показа рисуют свой образец, а не уведомление
@@ -437,6 +440,7 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   s6.setOverlay({ style: "full" }); s6.popup(n1, nowT);
   c = ctx(); s6.draw(c, 480, 320, nowT + 500);
   assert.ok(texts(c).includes("Новое сообщение") && !c.calls.text.some((x) => /^\d$/.test(x.t)), `на весь экран: ${texts(c)}`);
+  assert.ok(!s6.popSettled(nowT + 500), "на весь экран — RAW565 был бы ~2 с по UART: JPEG и досылка");
   // трансляция экрана: отдельный экземпляр показывает поверх при любом выбранном источнике, рисует поверх кадра
   const s8 = new sc.Scene(st, { stream: true });
   s8.setSource("notify"); s8.setOverlay({ style: "toast" });

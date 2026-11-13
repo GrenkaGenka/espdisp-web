@@ -2306,6 +2306,14 @@ export class Scene {
     return this.popping(now, o) ? this.pops.next(now, o) : null;
   }
 
+  /** Уведомление поверх стоит на месте (выезд закончился) и закрывает не весь экран: его области на плату — сразу RAW565.
+   *  JPEG на мелком тексте карточки «звенит», а досылка RAW565 после него — только через ~1 с, когда на уведомление уже
+   *  смотрят. Кадры выезда — движение, им JPEG можно. */
+  popSettled(now = Date.now()) {
+    const v = this.popping(now);
+    return !!v && v.k >= 1 && !this.popSkin.cover;
+  }
+
   /** Уведомление поверх уже нарисованного W×H (кадр трансляции экрана). Возвращает popNext. */
   drawPopup(c, W, H, now = Date.now()) {
     const o = this.overlay, v = this.popping(now, o);

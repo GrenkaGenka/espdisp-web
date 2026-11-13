@@ -22,7 +22,7 @@ def plist(**req):
 class MacNotifications(unittest.TestCase):
     def test_record(self):
         n = sw.mac_record(7, "com.apple.mobilesms", plist(titl="Анна", subt="чат", body="Привет!"), 800000000.0)
-        self.assertEqual(n, {"id": "m7", "appId": "com.apple.mobilesms", "app": "Сообщения", "title": "Анна",
+        self.assertEqual(n, {"id": "m7.800000000000", "appId": "com.apple.mobilesms", "app": "Сообщения", "title": "Анна",
                              "body": "чат\nПривет!", "time": (800000000 + 978307200) * 1000})
 
     def test_title_only_and_subtitle_as_title(self):
@@ -38,7 +38,31 @@ class MacNotifications(unittest.TestCase):
 
     def test_no_app_no_date(self):
         n = sw.mac_record(3, None, plist(titl="T"), None, now=123)
-        self.assertEqual((n["appId"], n["app"], n["time"]), ("", "", 123))
+        self.assertEqual((n["id"], n["appId"], n["app"], n["time"]), ("m3", "", "", 123))
+
+    def test_poll_reused_rec_id(self):
+        # Telegram убирает прочитанные уведомления: номера освобождаются, SQLite отдаёт их новым записям
+        import sqlite3
+        db = sqlite3.connect(":memory:")
+        db.executescript("CREATE TABLE app(app_id INTEGER PRIMARY KEY, identifier TEXT);"
+                         "CREATE TABLE record(rec_id INTEGER PRIMARY KEY, app_id INTEGER, data BLOB, delivered_date REAL);"
+                         "INSERT INTO app VALUES (1, 'com.tdesktop.telegram');")
+        add = lambda t, d: db.execute("INSERT INTO record(app_id, data, delivered_date) VALUES (1, ?, ?)", (plist(titl=t), d)).lastrowid
+        for k in range(25):
+            add(f"old{k}", 1000.0 + k)
+        notes, seen = sw.mac_poll(db, None)
+        self.assertEqual(len(notes), sw.SNAPSHOT_N)  # первый опрос: последние, «не новые»
+        self.assertTrue(all(n["initial"] for n in notes))
+        self.assertEqual(notes[-1]["title"], "old24")
+        self.assertEqual(sw.mac_poll(db, seen), ([], seen))
+        db.execute("DELETE FROM record WHERE rec_id > 20")  # прочитали — убраны из центра
+        rid = add("new", 2000.0)
+        self.assertEqual(rid, 21)  # номер уже был
+        notes, seen = sw.mac_poll(db, seen)
+        self.assertEqual([(n["title"], "initial" in n) for n in notes], [("new", False)])
+        self.assertNotIn(notes[0]["id"], {f"m{k}.{(1000 + k - 1) * 1000}" for k in range(1, 26)})  # не совпадает со старым m21
+        add("next", 2001.0)
+        self.assertEqual([n["title"] for n in sw.mac_poll(db, seen)[0]], ["next"])
 
     def test_abs_time(self):
         self.assertEqual(sw.mac_abs_ms(0), 978307200000)

@@ -1364,6 +1364,9 @@ function report(dt, acc, capT) {
 // область до RAW_SPLIT уходит несколькими такими кусками (секундные лампы Nixie 15–27 КБ, катушки «Кассеты»: иначе
 // JPEG каждую секунду, и досылка не успевает), крупнее — JPEG (смена скина, весь экран, карточка уведомления).
 const RAW_MAX = 12 * 1024, RAW_SPLIT = 32 * 1024;
+// Уведомление поверх встало на место (Scene.popSettled): его области — RAW565 до RAW_POP (полоса во всю ширину — ~100 КБ,
+// по UART ~0,7 с один раз), чтобы карточка сразу была чёткой; крупнее (сменилось и остальное) — как обычно.
+const RAW_POP = 128 * 1024;
 // Ушедшее JPEG на плате с пятнами (scenes.markTiles): через JPEG_QUIET мс без изменений его плитки досылаются RAW565,
 // не дольше FIX_BUDGET мс за виток цикла. lossy — время отправки JPEG по плиткам, живёт вместе с shown (lossyFor).
 const JPEG_QUIET = 500, FIX_BUDGET = 400;
@@ -1388,7 +1391,7 @@ let sceneLoopOn = false;
 async function sceneLoop() {
   if (sceneLoopOn) { sceneWake(); return; }
   sceneLoopOn = true;
-  let acc = newSceneAcc(), tRep = performance.now(), warned = false;
+  let acc = newSceneAcc(), tRep = performance.now(), warned = false, popWas = false;
   try {
     while (scene) {
       const [W, H] = sceneSize();
@@ -1399,7 +1402,11 @@ async function sceneLoop() {
         if (!caps) { out.width = W; out.height = H; }  // плата ещё не подключена — «На плате» показывает сцену в её размере
         if (Math.min(W, H) < 240 && !warned) { warned = true; log(`сцены рассчитаны на экран 480×320, у платы ${W}×${H} — может выглядеть плохо`); }
       }
-      let due = Date.now() + scene.draw(sceneCtx, W, H);
+      const t = Date.now();
+      let due = t + scene.draw(sceneCtx, W, H, t);
+      // уведомление встало на место или только что ушло (под ним снова сцена) — эти области без JPEG
+      const popNow = scene.popSettled(t), exact = popNow || (popWas && !scene.popping(t));
+      popWas = popNow;
       toneCanvas(sceneCtx, W, H, scene.toneId);  // цвет и тон скина — прямо в кадре: их увидят и сравнение с платой, и превью
       outCtx.drawImage(sceneWork, 0, 0, out.width, out.height);  // «На плате»: сцена видна и без «Старт»
       if (running && link) {
@@ -1413,7 +1420,7 @@ async function sceneLoop() {
         if (W !== caps.width || H !== caps.height) continue;  // размер экрана сменился — перерисовать под новый
         // не всё подтверждено (плата вытеснила кадр, потерялся UDP) — повторить скоро, а не через минуту у минутных скинов
         // досылка RAW565 — когда подойдёт срок затишья у плиток, ушедших JPEG
-        const r = await pushScene(W, H, acc, due);
+        const r = await pushScene(W, H, acc, due, exact ? RAW_POP : RAW_SPLIT);
         due = Math.min(due, r.ok ? r.fixAt : Date.now() + 300);
       }
       const now = performance.now();
@@ -1427,8 +1434,8 @@ async function sceneLoop() {
 
 /** Отправить изменившиеся области, затем (пока есть время до due, не дольше FIX_BUDGET) дослать RAW565 затихшие
  *  области, ушедшие раньше JPEG. ok — всё подтверждено (или слать было нечего); fixAt — когда досылать дальше (мс,
- *  Date.now; Infinity — нечего). */
-async function pushScene(W, H, acc, due) {
+ *  Date.now; Infinity — нечего). rawUpTo — области до стольких байт RAW565 уходят без JPEG. */
+async function pushScene(W, H, acc, due, rawUpTo = RAW_SPLIT) {
   const t0 = performance.now();
   const px = sceneCtx.getImageData(0, 0, W, H).data;
   shown ??= new Uint8ClampedArray(px.length);  // нули с альфой 0: не совпадут ни с одним пикселем сцены — уйдёт весь экран
@@ -1452,7 +1459,7 @@ async function pushScene(W, H, acc, due) {
   if (rects.length) {
     acc.updates++;
     for (const r of rects) {
-      for (const part of await encodeRect(px, W, r)) {
+      for (const part of await encodeRect(px, W, r, rawUpTo)) {
         if (part.enc === espd.ENC_RAW565) acc.raw++; else acc.jpeg++;
         const res = await send(part);
         if (res === null) return fail;
@@ -1474,17 +1481,17 @@ async function pushScene(W, H, acc, due) {
   return { ok, fixAt: first + JPEG_QUIET };
 }
 
-/** Область -> части для FRAME: до RAW_SPLIT — RAW565 (кусками до RAW_MAX), крупнее — JPEG; JPEG не влез в буфер
+/** Область -> части для FRAME: до rawUpTo байт — RAW565 (кусками до RAW_MAX), крупнее — JPEG; JPEG не влез в буфер
  *  платы — пополам по высоте. */
-async function encodeRect(px, W, r) {
-  if (r.w * r.h * 2 <= RAW_SPLIT) {
+async function encodeRect(px, W, r, rawUpTo = RAW_SPLIT) {
+  if (r.w * r.h * 2 <= rawUpTo) {
     return scenes.rawParts(r, Math.floor(Math.min(RAW_MAX, caps.maxPayload) / 2))
       .map((p) => ({ r: p, enc: espd.ENC_RAW565, payload: scenes.rgb565(px, W, p) }));
   }
   const { jpeg } = await encodeRgba(scenes.cropRgba(px, W, r).buffer, r.w, r.h, +$("q").value);
   if (jpeg.byteLength <= caps.maxPayload || r.h <= 16) return [{ r, enc: espd.ENC_JPEG, payload: new Uint8Array(jpeg) }];
   const h1 = Math.max(16, Math.round(r.h / 32) * 16);  // по границе плиток 16 px
-  return [...await encodeRect(px, W, { ...r, h: h1 }), ...await encodeRect(px, W, { x: r.x, y: r.y + h1, w: r.w, h: r.h - h1 })];
+  return [...await encodeRect(px, W, { ...r, h: h1 }, rawUpTo), ...await encodeRect(px, W, { x: r.x, y: r.y + h1, w: r.w, h: r.h - h1 }, rawUpTo)];
 }
 
 const newSceneAcc = () => ({ updates: 0, raw: 0, jpeg: 0, fix: 0, lost: 0, bytes: 0, ms: 0 });
