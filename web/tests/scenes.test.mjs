@@ -33,6 +33,22 @@ assert.equal(sc.dirtyRects(a, b, W, H).length, 1);
 // RGB565 big-endian, как ESPD_ENC_RAW565
 const px = new Uint8ClampedArray([255, 255, 255, 255, 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]);
 assert.deepEqual([...sc.rgb565(px, 4, { x: 0, y: 0, w: 4, h: 1 })], [0xff, 0xff, 0xf8, 0x00, 0x07, 0xe0, 0x00, 0x1f]);
+// дизеринг: градиент 8 бит -> уровни RGB565 в среднем точны (обрезка давала систематический недолёт), узор привязан к x, y кадра
+{
+  const GW = 64, GH = 8, g = new Uint8ClampedArray(GW * GH * 4);
+  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) g.set([100, 100, 100, 255], (y * GW + x) * 4);
+  const lv = (o) => { const out = []; for (let i = 0; i < o.length; i += 2) { const v = (o[i] << 8) | o[i + 1]; out.push([v >> 11, (v >> 5) & 63, v & 31]); } return out; };
+  const whole = sc.rgb565(g, GW, { x: 0, y: 0, w: GW, h: GH });
+  const mean = (c) => lv(whole).reduce((s, p) => s + p[c], 0) / (GW * GH);
+  assert.ok(Math.abs(mean(0) - 100 * 31 / 255) < 0.1 && Math.abs(mean(1) - 100 * 63 / 255) < 0.1 && Math.abs(mean(2) - 100 * 31 / 255) < 0.1);
+  // кусок из середины — те же байты, что в полном проходе (одинаковый узор на стыках)
+  const part = sc.rgb565(g, GW, { x: 5, y: 3, w: 9, h: 4 });
+  for (let y = 0; y < 4; y++) assert.deepEqual([...part.subarray(y * 18, (y + 1) * 18)], [...whole.subarray(((3 + y) * GW + 5) * 2, ((3 + y) * GW + 14) * 2)]);
+  // без дизеринга — прежняя обрезка
+  assert.deepEqual([...sc.rgb565(g, GW, { x: 0, y: 0, w: 2, h: 1 }, false)], [0x63, 0x2c, 0x63, 0x2c]);
+  // чистые цвета и чёрный остаются точными в любой фазе узора
+  for (const v of [0, 255]) { const f = new Uint8ClampedArray(16 * 4).fill(v); const o = sc.rgb565(f, 4, { x: 0, y: 0, w: 4, h: 4 }); assert.ok([...o].every((b) => b === (v ? 0xff : 0))); }
+}
 // вырезка и копирование области
 const big = frame();
 poke(big, 10, 20, 77);

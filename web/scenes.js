@@ -2566,13 +2566,26 @@ export function dirtyRects(cur, prev, W, H, { tile = 16, maxRects = 6, merge = 0
   return rs.map((r) => ({ x: r.x0 * tile, y: r.y0 * tile, w: Math.min(W, r.x1 * tile) - r.x0 * tile, h: Math.min(H, r.y1 * tile) - r.y0 * tile }));
 }
 
-/** Область r кадра RGBA (ширина W) в RGB565 big-endian — ESPD_ENC_RAW565. */
-export function rgb565(px, W, r) {
+// Пороги упорядоченного дизеринга 4×4 (Байер) в долях 1/255 шага уровня RGB565: DITHER_T[(y & 3) * 4 + (x & 3)]
+const DITHER_T = BAYER4.map((b) => Math.round((b + 0.5) * 255 / 16));
+
+/** Область r кадра RGBA (ширина W) в RGB565 big-endian — ESPD_ENC_RAW565.
+ *  dither (по умолчанию) — упорядоченный дизеринг 4×4 по абсолютным x, y кадра (стыки кусков и областей совпадают):
+ *  плавный градиент не рассыпается на полосы RGB565 (R, B — 32 уровня, G — 64), а даёт мелкий узор. Чистые цвета (0 и 255
+ *  в канале) не меняются. Уровень = floor(v·n/255 + порог): плата получает ровно его, ничего не отбрасывая. */
+export function rgb565(px, W, r, dither = true) {
   const out = new Uint8Array(r.w * r.h * 2);
   let o = 0;
   for (let y = r.y; y < r.y + r.h; y++) {
-    for (let i = (y * W + r.x) * 4, e = i + r.w * 4; i < e; i += 4) {
-      const v = ((px[i] & 0xf8) << 8) | ((px[i + 1] & 0xfc) << 3) | (px[i + 2] >> 3);
+    const row = (y & 3) * 4;
+    for (let i = (y * W + r.x) * 4, e = i + r.w * 4, x = r.x; i < e; i += 4, x++) {
+      let v;
+      if (dither) {
+        const t = DITHER_T[row + (x & 3)];
+        v = ((((px[i] * 31 + t) / 255) | 0) << 11) | ((((px[i + 1] * 63 + t) / 255) | 0) << 5) | (((px[i + 2] * 31 + t) / 255) | 0);
+      } else {
+        v = ((px[i] & 0xf8) << 8) | ((px[i + 1] & 0xfc) << 3) | (px[i + 2] >> 3);
+      }
       out[o++] = v >> 8;
       out[o++] = v & 0xff;
     }
