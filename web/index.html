@@ -371,7 +371,8 @@
       <h2>Источник <span class="out" id="prevName"></span></h2>
       <div class="src" id="srcBox">
         <div class="empty" id="srcEmpty">Вкладка, окно или экран ещё не выбраны<br>
-          <button id="srcPick" class="primary">Выбрать вкладку, окно или экран…</button></div>
+          <button id="srcPick" class="primary">Выбрать вкладку, окно или экран…</button>
+          <div class="hint" id="extHint"></div></div>
         <video id="video" class="off" muted playsinline></video>
         <canvas id="sel" hidden></canvas>
         <canvas id="draftPrev" class="prev" hidden></canvas>
@@ -425,6 +426,8 @@ let regionSz = "";          // размер кадра "w×h", под котор
 let newFrame = true;        // пришёл ли новый кадр видео с прошлой отправки
 let latest = null;          // последний VideoFrame из MediaStreamTrackProcessor (или null — берём <video>)
 let frameReader = null;
+let resumeOnSource = false; // захват оборвался во время передачи — продолжить её, когда источник выберут снова
+let srcTitle = "", srcExt = false;  // имя вкладки от расширения (у его захвата track.label бессмысленный); захват через расширение
 let qMax = 92, quality = 92, ctl = null;
 // На плату идёт одно: сцена (scene) или захват экрана (stream). Захват при сцене на плате не закрывается, а стоит на
 // паузе — вернуть его можно без повторного выбора окна. Редактор сцены правит черновик (draft): пока на плате сцена,
@@ -668,36 +671,144 @@ $("btnFull").onclick = () => setRegion(null);
 
 async function openSource(surface = "browser") {
   try {
-    stream?.getTracks().forEach((t) => t.stop());
     // CaptureController: после «Поделиться» Chrome по умолчанию переключается на захваченное окно/вкладку,
     // перекрывая нашу страницу. setFocusBehavior нужно вызвать сразу после выбора, пока фокус не ушёл.
     const controller = "CaptureController" in window ? new CaptureController() : null;
-    stream = await navigator.mediaDevices.getDisplayMedia({
+    const st = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: { ideal: 30, max: 60 }, displaySurface: surface },
       audio: false, preferCurrentTab: false, selfBrowserSurface: "exclude", surfaceSwitching: "include",
       monitorTypeSurfaces: "include",
       ...(controller && { controller }),
     });
     try { controller?.setFocusBehavior("no-focus-change"); } catch {}  // для экрана целиком не применимо — не страшно
-    video.srcObject = stream;
-    await video.play();
-    regionSz = "";  // рамка (regionWant) остаётся: перестроится под размер нового источника с первым кадром
-    const track = stream.getVideoTracks()[0];
-    log(`источник: ${track.label || "без имени"} ${video.videoWidth}×${video.videoHeight}`);
-    track.onended = () => {
-      log("источник остановлен"); closePicker(false);
-      stream = null;
-      if (!scene) stop();  // на плате сцена — она и идёт дальше: пропал только захват на паузе
-      showOutput();
-      updateButtons();
-    };
-    watchFrames(track);
-    srcSel = "screen";
-    outputCapture();  // новый захват — сразу на плату (сцена, если была на плате, уступает место)
+    extUse(false);  // выбрали окном выбора — запомненную расширением вкладку больше не восстанавливать
+    await useStream(st);
   } catch (e) {
     log(`захват: ${e.message}`);
   }
 }
+
+/** Новый захват st — в превью и на плату; прежний закрывается. title — имя вкладки (у захвата через расширение
+ *  track.label бессмысленный), ext — захват через расширение. */
+async function useStream(st, { title = "", ext = false } = {}) {
+  const old = stream;
+  for (const t of old?.getTracks() ?? []) { t.onended = null; t.stop(); }
+  stream = st; srcTitle = title; srcExt = ext;
+  video.srcObject = stream;
+  await video.play().catch(() => {});  // фоновая вкладка: play() может ждать видимости — кадры всё равно идут из трека
+  regionSz = "";  // рамка (regionWant) остаётся: перестроится под размер нового источника с первым кадром
+  const track = stream.getVideoTracks()[0];
+  log(`источник: ${title || track.label || "без имени"}${ext ? " (через расширение)" : ""} ${video.videoWidth}×${video.videoHeight}`);
+  track.onended = () => {
+    if (stream !== st) return;
+    closePicker(false);
+    stream = null;
+    // Chrome сам закрывает любой захват getDisplayMedia (и вкладки тоже) при блокировке экрана — без флага, чтобы
+    // это отключить, и снова открыть его без окна выбора нельзя. Поэтому при новом выборе источника передача
+    // продолжится сама, без «Старт»; захват через расширение страница восстанавливает сама (extRestore).
+    resumeOnSource = running && !scene;
+    log(ext ? "захват вкладки оборвался — восстанавливаю через расширение"
+      : resumeOnSource ? "источник остановлен (Chrome закрывает захват и при блокировке экрана) — выберите его снова, передача продолжится сама"
+      : "источник остановлен");
+    if (!scene) stop();  // на плате сцена — она и идёт дальше: пропал только захват на паузе
+    showOutput();
+    updateButtons();
+    if (ext) extRestoreSoon(1000);
+  };
+  watchFrames(track);
+  srcSel = "screen";
+  outputCapture();  // новый захват — сразу на плату (сцена, если была на плате, уступает место)
+  if (resumeOnSource && !running && link) { log("передача продолжена"); start(); }
+  resumeOnSource = false;
+}
+
+// ---------- расширение «espdisp: захват вкладки» (папка extension/) ----------
+// getDisplayMedia Chrome закрывает при блокировке экрана, а открыть снова можно только по клику и через окно выбора.
+// Захват вкладки расширением (chrome.tabCapture) блокировку переживает; вкладку расширение запоминает, и если захват
+// всё же оборвался (перезагрузка страницы или вкладки) — страница сама просит новый, без окна выбора.
+// Связь — window.postMessage с content-скриптом расширения (extension/content.js).
+
+let ext = null;              // ответ расширения на hello: {target: {title} | null}; null — расширения нет
+let extSeq = 0, extRetryT = 0, extFails = 0;
+const extWait = new Map();
+const EXT_KEY = "espd.extSrc";  // "1" — источник выбран расширением: восстанавливать его после перезагрузки страницы
+
+function extCall(type, data = {}) {
+  return new Promise((res) => {
+    const id = ++extSeq;
+    extWait.set(id, res);
+    window.postMessage({ ...data, espdExt: "page", id, type }, location.origin);
+    setTimeout(() => { if (extWait.delete(id)) res({ error: "нет ответа" }); }, 3000);
+  });
+}
+
+window.addEventListener("message", (e) => {
+  if (e.source !== window || e.origin !== location.origin || e.data?.espdExt !== "ext") return;
+  const m = e.data;
+  if (m.re) { extWait.get(m.re)?.(m); extWait.delete(m.re); return; }
+  if (m.type === "stream") { log(`расширение: вкладка «${m.title || "без имени"}»`); extUse(true); extStream(m); }
+  else if (m.type === "release" && srcExt) { for (const t of stream?.getTracks() ?? []) { t.onended = null; t.stop(); } }
+  else if (m.type === "unlocked" && store.get(EXT_KEY) === "1" && !(srcExt && stream)) extRestoreSoon(500);
+});
+
+function extUse(on) {
+  store.set(EXT_KEY, on ? "1" : "");
+  if (!on) clearTimeout(extRetryT);
+}
+
+/** Поток вкладки по streamId от расширения -> источник. false — не вышло (экран заблокирован, id устарел …). */
+async function extStream({ id, title }) {
+  const dpr = devicePixelRatio || 1;
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({
+      audio: false,  // звук не берём: иначе Chrome глушит его во вкладке
+      video: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: id, maxFrameRate: 60,
+        maxWidth: Math.round(screen.width * dpr), maxHeight: Math.round(screen.height * dpr) } },
+    });
+    extFails = 0;
+    await useStream(st, { title, ext: true });
+    return true;
+  } catch (e) {
+    if (!extFails++) log(`захват через расширение: ${e.message}`);
+    return false;
+  }
+}
+
+function extRestoreSoon(ms) { clearTimeout(extRetryT); extRetryT = setTimeout(extRestore, ms); }
+
+/** Восстановить захват запомненной расширением вкладки. Не вышло — повтор через 5 с (на экране блокировки Chrome
+ *  захват не даёт; после разблокировки расширение само будит страницу — «unlocked»). */
+async function extRestore() {
+  clearTimeout(extRetryT);
+  if (!ext || store.get(EXT_KEY) !== "1" || (srcExt && stream)) return;
+  const r = await extCall("restore");
+  if (r.id && (await extStream(r))) return;
+  if (r.error === "none" || r.error === "closed" || r.error === "invoke") {
+    log(r.error === "invoke"
+      ? `расширение: нажмите его значок на вкладке «${r.title || "с видео"}» ещё раз — Chrome отозвал разрешение на захват (вкладку увели на другой сайт)`
+      : "расширение: запомненной вкладки больше нет — нажмите значок расширения на нужной вкладке");
+    extUse(false);
+    return;
+  }
+  if (r.error && !extFails++) log(`расширение: ${r.error} — повторяю`);
+  extRestoreSoon(5000);
+}
+
+(async () => {
+  const r = await extCall("hello");
+  if (r.error) return;  // расширения нет
+  ext = r;
+  log(`расширение захвата вкладки на месте${r.target ? `, вкладка: «${r.target.title || "без имени"}»` : ""}`);
+  showExtHint();
+  if (r.target && store.get(EXT_KEY) === "1" && !stream) extRestore();
+})();
+
+function showExtHint() {
+  $("extHint").textContent = ext
+    ? "…или нажмите значок расширения espdisp на вкладке с видео: такой захват переживает блокировку экрана и восстанавливается сам."
+    : "Захват через окно выбора Chrome закрывает при блокировке экрана. Чтобы не выбирать вкладку заново — расширение из папки extension/ (см. README).";
+}
+showExtHint();
 
 // Кадры берём прямо из трека (MediaStreamTrackProcessor, Chrome/Edge): не зависят от отрисовки страницы.
 // <video> и requestVideoFrameCallback в фоновой/свёрнутой вкладке обновляются ~1 раз в секунду.
@@ -1143,7 +1254,7 @@ function start() {
 // --- что на плате: захват или сцена; переключение не прерывает передачу ---
 
 const trackLabel = () => {  // имя окна или вкладки бывает длинным — в заголовок только начало
-  const s = stream?.getVideoTracks()[0]?.label || "экран";
+  const s = srcTitle || stream?.getVideoTracks()[0]?.label || "экран";
   return s.length > 48 ? `${s.slice(0, 47)}…` : s;
 };
 

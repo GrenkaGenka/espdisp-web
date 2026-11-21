@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "espdisp: захват вкладки",
+  "version": "1.0",
+  "description": "Транслирует вкладку на плату espdisp: захват переживает блокировку экрана и сам восстанавливается.",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabCapture", "activeTab", "storage", "idle"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "espdisp: транслировать эту вкладку" },
+  "content_scripts": [
+    {
+      "matches": ["http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}
