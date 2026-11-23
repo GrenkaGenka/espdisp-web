@@ -185,9 +185,13 @@ assert.equal(sc.agoRu(-1), "только что");
   assert.deepEqual(seen.map((x) => x.mode), ["wait", "play", "off", "idle"]);
   assert.equal(seen[1].pos, 30);
   assert.equal(seen[2].reason, "нет пакета PyWinRT");
-  // период: играет — раз в секунду, пауза и пусто — раз в минуту
+  // период: играет — когда полоса прогресса (480 px) подрастает на пиксель, но не реже раза в секунду и не чаще 100 мс;
+  // пауза и пусто — раз в минуту
   const sk = s3.skin;
-  assert.equal(sk.period(s3.params(), seen[1]), 1000);
+  assert.equal(sk.period(s3.params(), seen[1]), Math.ceil(seen[1].dur * 1000 / 480));
+  assert.equal(sk.period(s3.params(), { ...seen[1], dur: 3600 }), 1000);
+  assert.equal(sk.period(s3.params(), { ...seen[1], dur: 10 }), 100);
+  assert.equal(sk.period(s3.params(), { ...seen[1], dur: 0 }), 1000);
   assert.equal(sk.period(s3.params(), { ...seen[1], playing: false }), 60000);
   assert.equal(sk.period(s3.params(), seen[3]), 60000);
 }
@@ -401,9 +405,12 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.ok(s6.popup(n1, nowT));  // время в очереди идёт только вперёд: проверки — по возрастанию
   c = ctx(); next = s6.draw(c, 480, 320, nowT + 50);
   assert.ok(texts(c).includes("Новое сообщение"), `поверх сцены — уведомление: ${texts(c)}`);
-  assert.ok(next <= 110, `кадр выезда скоро: ${next}`);
+  assert.equal(next, 1, "выезд — следующий кадр как можно скорее");
+  assert.ok(s6.anim, "выезд — движение: кадры подряд");
   // на плату без JPEG — когда выезд закончился (кадры выезда — движение, им можно)
-  assert.ok(!s6.popSettled(nowT + 50) && !s6.popSettled(nowT + 150) && s6.popSettled(nowT + 250));
+  assert.ok(!s6.popSettled(nowT + 50) && !s6.popSettled(nowT + 250) && s6.popSettled(nowT + sc.POP_SLIDE));
+  next = s6.draw(ctx(), 480, 320, nowT + 400);
+  assert.ok(!s6.anim && next >= 16 && next <= 21, `встало — только полоска времени, шаг на пиксель: ${next}`);
   next = s6.draw(ctx(), 480, 320, nowT + 9500);
   assert.ok(next <= 515, `вернуться к часам вовремя: ${next}`);
   assert.ok(s6.popping(nowT + 9999) && s6.popSettled(nowT + 9999) && !s6.popping(nowT + 10000));
@@ -491,7 +498,7 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
     a.setOverlay({ bg });
     for (let t = 0; t < 40000; t += 700) {
       const cc = ctx(), next = a.draw(cc, 480, 320, nowT + t, skin);
-      assert.ok(next >= 15 && next <= 1015, `превью ${skin.id}: ${next}`);
+      assert.ok(next >= 1 && next <= 1015, `превью ${skin.id}: ${next}`);
     }
     const cc = ctx();
     a.draw(cc, 480, 320, nowT, skin, {}, true);
@@ -506,14 +513,20 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
     words: "срочно", quiet: "", privacy: "all", anim: true, progress: true, ...o });
   const N = (app, title, body = "") => ({ appId: app, app, title, body, time: nowT });
   let p = new sc.Popups();
-  // обычное: 8 с; выезд — 3 кадра; доля оставшегося убывает
+  // обычное: 8 с; выезд — непрерывный, POP_SLIDE мс с торможением; доля оставшегося убывает
   assert.ok(p.push(N("a", "раз"), R(), nowT));
-  assert.deepEqual([0, 120, 230].map((t) => p.view(nowT + t, R()).k), [0.45, 0.8, 1]);
+  assert.deepEqual([0, sc.POP_SLIDE / 2, sc.POP_SLIDE, 5000].map((t) => p.view(nowT + t, R()).k), [0, 0.875, 1, 1]);
+  const ks = Array.from({ length: 33 }, (_, i) => p.view(nowT + i * 10, R()).k);
+  assert.ok(ks.every((k, i) => !i || k >= ks[i - 1]), "выезд не идёт назад");
   assert.equal(p.view(nowT, R({ anim: false })).k, 1);
   assert.equal(p.view(nowT + 4000, R()).left, 0.5);
-  assert.equal(p.next(nowT + 5, R()), 105);
-  assert.equal(p.next(nowT + 300, R()), 700);  // полоска — раз в секунду
-  assert.equal(p.next(nowT + 300, R({ progress: false })), 7700);
+  assert.equal(p.next(nowT + 5, R()), 1, "выезд — кадр как можно скорее");
+  assert.equal(p.next(nowT + 5, R({ anim: false })), 17 - 5, "без выезда — шаг полоски");
+  assert.equal(p.next(nowT + 400, R()), 17 - (400 % 17));  // полоска — когда укоротится на пиксель: 8000 / 480 ≈ 17 мс
+  assert.equal(p.next(nowT + 400, R({ progress: false })), 7600);
+  const p3 = new sc.Popups();
+  p3.push(N("a", "раз"), R({ secs: 3 }), nowT);
+  assert.equal(p3.next(nowT + 400, R({ secs: 3 })), 16 - (400 % 16), "шаг не короче 16 мс");
   assert.equal(p.view(nowT + 8000, R()), null);
   // группировка: то же приложение — «×2», новый текст, время заново; без группировки — замена
   p = new sc.Popups();
@@ -523,7 +536,7 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.equal(p.view(nowT + 13000, R()), null);
   p = new sc.Popups();
   p.push(N("a", "раз"), R({ group: false }), nowT); p.push(N("a", "два"), R({ group: false }), nowT + 1000);
-  assert.deepEqual([p.view(nowT + 1000, R()).count, p.view(nowT + 1000, R()).k], [1, 0.45], "заменило и выезжает заново");
+  assert.deepEqual([p.view(nowT + 1000, R()).count, p.view(nowT + 1000, R()).k], [1, 0], "заменило и выезжает заново");
   // важное: вдвое дольше и hot; обычное его не вытесняет, а ждёт; «как обычные» — не hot
   p = new sc.Popups();
   p.push(N("cal", "Срочно: созвон"), R(), nowT);
@@ -776,6 +789,56 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   for (const col of [sc.vividColor(img(() => [90, 160, 40])), sc.vividColor(img(() => [250, 200, 100]))]) {
     assert.ok(/ff/.test(col.slice(1, 3) + "|" + col.slice(3, 5) + "|" + col.slice(5)), `один канал 255: ${col}`);
   }
+}
+
+// ---------- движение: Scene.anim и сроки перерисовки ----------
+{
+  const m = new Map(), st = { get: (k) => m.get(k) || "", set: (k, v) => m.set(k, v) };
+  const s = new sc.Scene(st);
+  const t0 = new Date(2026, 10, 1, 12, 34, 59, 990).getTime();  // за 10 мс до смены минуты
+  // секундный скин у границы секунды: срок короткий, но это не движение
+  s.setSkin("big"); s.setParam("seconds", "digits");
+  assert.ok(s.draw(ctx(), 480, 320, t0) < sc.ANIM_MS && !s.anim, "граница секунды — не анимация");
+  // полоса секунд растёт непрерывно: перерисовка, когда подросла на пиксель
+  s.setParam("seconds", "bar");
+  const bars = (t) => { const c = ctx(), r = []; c.fillRect = (x, y, w, h) => r.push(w); s.draw(c, 480, 320, t); return r.at(-1); };
+  assert.ok(bars(t0 - 59990 + 1500) > bars(t0 - 59990 + 1000) && bars(t0 - 59990 + 1000) > 0, "полоса растёт и внутри секунды");
+  assert.ok(s.draw(ctx(), 480, 320, t0 - 500) > sc.ANIM_MS && !s.anim, "полоса — не движение: одна плитка раз в ~150 мс");
+  // flip: смена минуты — кадры переворота подряд, потом минута тишины
+  s.setSkin("flip");
+  s.draw(ctx(), 480, 320, t0);
+  assert.equal(s.draw(ctx(), 480, 320, t0 + 20), 1, "переворот — кадр как можно скорее");
+  assert.ok(s.anim);
+  assert.ok(s.draw(ctx(), 480, 320, t0 + 600) > 1000 && !s.anim, "переворот кончился");
+  s.setParam("anim", false);
+  s.draw(ctx(), 480, 320, t0 + 60000);
+  assert.ok(!s.anim, "без переворота — без движения");
+  // аналог: плавная секундная — движение, обычная — раз в секунду
+  s.setSkin("analog");
+  s.draw(ctx(), 480, 320, t0 + 300);
+  assert.ok(!s.anim);
+  s.setParam("sweep", true);
+  assert.equal(s.draw(ctx(), 480, 320, t0 + 300), 1);
+  assert.ok(s.anim);
+  s.setParam("seconds", false);
+  s.draw(ctx(), 480, 320, t0 + 300);
+  assert.ok(!s.anim, "без секундной плавности нет");
+  // «Кассета»: спицы крутятся, пока играет; пауза — тишина
+  s.setSource("media"); s.setSkin("tape");
+  s.feed("media", { status: { available: true }, media: mkTrack("T", "A", "B", { at: t0 }), cover: null, coverId: null });
+  assert.equal(s.draw(ctx(), 480, 320, t0 + 100), 1);
+  assert.ok(s.anim);
+  s.feed("media", { status: { available: true }, media: mkTrack("T", "A", "B", { at: t0, playing: false }), cover: null, coverId: null });
+  s.draw(ctx(), 480, 320, t0 + 100);
+  assert.ok(!s.anim);
+}
+// forgetRect: забытая область не совпадёт со сценой — уйдёт снова
+{
+  const a = frame(), b = frame();
+  for (let i = 3; i < a.length; i += 4) a[i] = b[i] = 255;
+  assert.deepEqual(sc.dirtyRects(a, b, W, H), []);
+  sc.forgetRect(b, W, { x: 16, y: 0, w: 16, h: 16 });
+  assert.deepEqual(sc.dirtyRects(a, b, W, H), [{ x: 16, y: 0, w: 16, h: 16 }]);
 }
 
 console.log(`OK: dirtyRects, RGB565, настройки сцены, источники и скины (${drawn} отрисовок), обложка, белый список, динамические уведомления (очередь, правила, скины), цвет и тон`);

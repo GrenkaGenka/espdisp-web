@@ -381,8 +381,13 @@ function drawDots(c, text, x, y, pitch, color, square, off) {
 
 // ---------- скины часов ----------
 // draw(c, t, p, th, W, H, mem): t — состояние источника, p — параметры (цвета уже из темы, если свои не заданы),
-// mem — память скина между кадрами (анимация flip). Вернуть число — перерисовать через столько мс (анимация).
+// mem — память скина между кадрами (анимация flip). Вернуть число — перерисовать через столько мс. Анимация считается
+// по времени (t.now), а не по номеру кадра, и возвращает 1 — «следующий кадр как можно скорее»: страница шлёт кадры
+// подряд, сколько успевают канал и плата (не чаще «Кадров/с»), пропущенные кадры просто не видны.
 // period(p) — как часто меняется картинка без анимации: 1000 — с секундами, 60000 — без.
+
+/** Следующий кадр раньше стольких мс — это движение (Scene.anim): кадры подряд, промежуточные — JPEG. */
+export const ANIM_MS = 100;
 
 const H24 = { key: "h24", type: "bool", label: "24 часа", def: true };
 
@@ -458,7 +463,9 @@ const CLOCK_SKINS = [
       if (p.seconds === "bar") {
         const bw = Math.round(W * 0.84), bh = Math.max(3, Math.round(H * 0.015)), bx = Math.round((W - bw) / 2), by = H - bh - Math.round(H * 0.05);
         c.fillStyle = th.dim; c.fillRect(bx, by, bw, bh);
-        c.fillStyle = p.accent; c.fillRect(bx, by, Math.round(bw * t.S / 59), bh);
+        // полоса растёт непрерывно: перерисовка — когда она подросла на пиксель (~150 мс), уходит одна плитка
+        c.fillStyle = p.accent; c.fillRect(bx, by, Math.round(bw * (t.S * 1000 + (t.now % 1000)) / 60000), bh);
+        return Math.ceil(60000 / bw);
       }
     },
   },
@@ -505,6 +512,7 @@ const CLOCK_SKINS = [
     id: "analog", name: "Аналог",
     params: [
       { key: "seconds", type: "bool", label: "Секундная стрелка", def: true },
+      { key: "sweep", type: "bool", label: "Плавный ход секундной", def: false },
       { key: "numbers", type: "select", label: "Цифры", options: [["4", "12, 3, 6, 9"], ["12", "все"], ["no", "нет"]], def: "4" },
       { key: "minutes", type: "bool", label: "Минутные метки", def: true },
       { key: "date", type: "bool", label: "Число", def: true },
@@ -543,11 +551,14 @@ const CLOCK_SKINS = [
         c.strokeStyle = color; c.lineWidth = w;
         c.beginPath(); c.moveTo(...at(a + Math.PI, tail)); c.lineTo(...at(a, len)); c.stroke();
       };
+      // плавный ход: секунды с долями — стрелка движется каждый кадр, сколько успеет канал
+      const sweep = p.seconds && p.sweep, sec = t.S + (sweep ? (t.now % 1000) / 1000 : 0);
       hand(((t.H % 12) + t.M / 60) * (Math.PI / 6), r * 0.5, Math.max(4, r * 0.075), p.color);
-      hand((t.M + (p.seconds ? t.S / 60 : 0)) * (Math.PI / 30), r * 0.8, Math.max(3, r * 0.05), p.color);
-      if (p.seconds) hand(t.S * (Math.PI / 30), r * 0.88, Math.max(1.5, r * 0.018), p.accent, r * 0.15);
+      hand((t.M + (p.seconds ? sec / 60 : 0)) * (Math.PI / 30), r * 0.8, Math.max(3, r * 0.05), p.color);
+      if (p.seconds) hand(sec * (Math.PI / 30), r * 0.88, Math.max(1.5, r * 0.018), p.accent, r * 0.15);
       c.fillStyle = p.seconds ? p.accent : p.color;
       c.beginPath(); c.arc(cx, cy, Math.max(3, r * 0.045), 0, Math.PI * 2); c.fill();
+      return sweep ? 1 : 0;
     },
   },
   {
@@ -555,7 +566,7 @@ const CLOCK_SKINS = [
     params: [
       H24,
       { key: "date", type: "bool", label: "Дата", def: true },
-      { key: "anim", type: "bool", label: "Переворот (3 кадра)", def: true },
+      { key: "anim", type: "bool", label: "Переворот", def: true },
       { key: "card", type: "color", label: "Цвет карточек", theme: "card" },
       { key: "color", type: "color", label: "Цвет цифр", theme: "fg" },
     ],
@@ -564,15 +575,15 @@ const CLOCK_SKINS = [
       const vals = [P2(hour(t.H, p.h24)), P2(t.M)];
       const gap = W * 0.04, cw = Math.min(W * 0.42, (H * 0.68) / 1.05), ch = Math.min(H * (p.date ? 0.62 : 0.72), cw * 1.05);
       const x0 = (W - 2 * cw - gap) / 2, y0 = (H - ch) / 2 - (p.date ? H * 0.06 : 0);
-      const DUR = 360;
+      const DUR = 480;
       let again = 0;
       mem.cards ??= [];
       vals.forEach((v, i) => {
         const m = (mem.cards[i] ??= { v, old: v, t0: 0 });
         if (m.v !== v) { m.old = m.v; m.v = v; m.t0 = t.now; }
         const k = p.anim ? Math.min(1, (t.now - m.t0) / DUR) : 1;
-        if (k < 1) again = 120;  // ~3 кадра на переворот: плавная анимация на плате всё равно не выйдет
-        flipCard(c, x0 + i * (cw + gap), y0, cw, ch, m.v, m.old, k, th, p);
+        if (k < 1) again = 1;  // кадры переворота подряд — сколько успеет канал
+        flipCard(c, x0 + i * (cw + gap), y0, cw, ch, m.v, m.old, k * k * (3 - 2 * k), th, p);  // плавный разгон и торможение
       });
       if (p.date) {
         const s = dateRu(t.d);
@@ -1037,7 +1048,10 @@ const MEDIA_FLAGS = [
 ];
 const COVER_PROC = { key: "proc", type: "select", label: "Обработка обложки",
   options: [["raw", "как есть"], ["poster", "постер"], ["dither", "дизеринг"]], def: "raw" };
-const mediaPeriod = (p, st) => (st?.mode === "play" && st.playing ? 1000 : 60000);
+/** Играет — перерисовка, когда полоса прогресса (до 480 px) подрастает на пиксель, но не реже раза в секунду (время);
+ *  пауза или без плеера — раз в минуту. */
+const playStep = (st) => (st?.dur > 0 ? Math.max(100, Math.min(1000, Math.ceil(st.dur * 1000 / 480))) : 1000);
+const mediaPeriod = (p, st) => (st?.mode === "play" && st.playing ? playStep(st) : 60000);
 
 const MEDIA_SKINS = [
   {
@@ -1179,7 +1193,7 @@ const MEDIA_SKINS = [
         c.beginPath(); c.arc(x, cy, rh, 0, Math.PI * 2); c.fill();
         c.strokeStyle = p.color; c.lineWidth = Math.max(2, rh * 0.14);
         c.beginPath(); c.arc(x, cy, rh, 0, Math.PI * 2); c.stroke();
-        for (let i = 0; i < 3; i++) {  // спицы поворачиваются раз в секунду
+        for (let i = 0; i < 3; i++) {  // спицы вращаются непрерывно, пока играет: позиция трека с долями секунды
           const a = st.pos * 1.3 + i * Math.PI * 2 / 3;
           c.beginPath(); c.moveTo(x + Math.cos(a) * rh * 0.35, cy + Math.sin(a) * rh * 0.35); c.lineTo(x + Math.cos(a) * rh, cy + Math.sin(a) * rh); c.stroke();
         }
@@ -1188,6 +1202,7 @@ const MEDIA_SKINS = [
       c.beginPath();
       c.moveTo(bx + bw * 0.2, by + bh); c.lineTo(bx + bw * 0.25, by + bh - pad * 0.8); c.lineTo(bx + bw * 0.75, by + bh - pad * 0.8); c.lineTo(bx + bw * 0.8, by + bh);
       c.stroke();
+      return st.playing ? 1 : 0;
     },
   },
   {
@@ -1196,7 +1211,7 @@ const MEDIA_SKINS = [
       { key: "progress", type: "bool", label: "Полоса прогресса", def: true },
       { key: "color", type: "color", label: "Цвет часов и названия", theme: "fg" },
       { key: "accent", type: "color", label: "Цвет даты, исполнителя и полосы", theme: "accent" }],
-    period: (p, st) => (st?.mode === "play" && st.playing && p.progress ? 1000 : 60000),
+    period: (p, st) => (st?.mode === "play" && st.playing && p.progress ? playStep(st) : 60000),
     draw(c, st, p, th, W, H) {
       // крупные часы, под ними — что играет; ничего не играет — только часы и дата
       const u = Math.min(W, H), m = Math.round(u * 0.05), play = st.mode === "play", clockH = H * (play ? 0.46 : 0.66);
@@ -1721,7 +1736,12 @@ function privacyOf(n, mode, now) {
   return { appId, app, title: title || body || "Новое уведомление", body: title ? body : "", who: title, text: body, time };
 }
 
-const POP_STEPS = [0.45, 0.8, 1], POP_STEP_MS = 110;  // выезд — 3 кадра: доля пути на кадре
+// Выезд — POP_SLIDE мс с торможением к концу (popEase); кадры подряд, сколько успеет канал. Полоска оставшегося
+// времени — перерисовка, когда она укоротилась на пиксель (до 480 px), но не чаще раза в POP_BAR_MIN мс.
+export const POP_SLIDE = 320;
+const POP_BAR_MIN = 16;
+/** Доля пути выезда через t мс: 0 — за краем, 1 — на месте. */
+export const popEase = (t) => (t >= POP_SLIDE ? 1 : 1 - (1 - Math.max(0, t) / POP_SLIDE) ** 3);
 const POP_QUEUE = 4, POP_FAST = 3000;                   // очередь не длиннее; пока кто-то ждёт — показ короче (не меньше 3 с)
 
 /** Очередь всплывающих уведомлений. Время — параметр (мс), поэтому логика проверяется без таймеров.
@@ -1776,9 +1796,9 @@ export class Popups {
   view(now, r) {
     const x = this.tick(now);
     if (!x) return null;
-    const end = this._end(x), t = now - x.shown, step = r.anim ? Math.floor(t / POP_STEP_MS) : POP_STEPS.length;
+    const end = this._end(x), t = now - x.shown;
     return { n: privacyOf(x.n, r.privacy, now), count: x.count, more: this.queue.length, hot: x.hot, test: x.test,
-      k: POP_STEPS[Math.max(0, Math.min(step, POP_STEPS.length - 1))], left: Math.min(1, Math.max(0, (end - now) / Math.max(1, end - x.shown))),
+      k: r.anim ? popEase(t) : 1, left: Math.min(1, Math.max(0, (end - now) / Math.max(1, end - x.shown))),
       progress: r.progress, now };
   }
 
@@ -1788,8 +1808,8 @@ export class Popups {
     if (!x) return null;
     const t = now - x.shown;
     let ms = this._end(x) - now;
-    if (r.anim && t < POP_STEP_MS * (POP_STEPS.length - 1)) ms = Math.min(ms, POP_STEP_MS - (t % POP_STEP_MS));
-    if (r.progress) ms = Math.min(ms, 1000 - (t % 1000));
+    if (r.anim && t < POP_SLIDE) ms = 1;  // выезд: следующий кадр как можно скорее
+    if (r.progress) { const step = Math.max(POP_BAR_MIN, Math.ceil((this._end(x) - x.shown) / 480)); ms = Math.min(ms, step - (t % step)); }
     return Math.max(1, Math.ceil(ms));
   }
 
@@ -2264,6 +2284,7 @@ export class Scene {
     this.bgMem = {};
     this.data = {};  // живые данные источников: scene.feed(id, data)
     this.pops = new Popups();  // уведомления поверх изображения: очередь и что показано сейчас
+    this.anim = false;  // последний draw — кадр движения (следующий нужен раньше ANIM_MS): страница шлёт кадры подряд
   }
 
   /** Настройки показа поверх (правила, скин, тема). Читаются из store каждый раз — общие у сцены и трансляции. */
@@ -2425,11 +2446,14 @@ export class Scene {
     if (this.source.overlay) return this._popPreview(c, W, H, now, skin, demo);
     const o = this.overlay, v = !demo && skin === this.skin ? this.popping(now, o) : null;
     let next;
+    this._again = 0;
     if (v && this.popSkin.cover) { this._drawPop(c, W, H, v, o); next = 60000; }  // под карточкой на весь экран сцену не рисуем
     else {
       next = this._paint(c, W, H, now, this.source, skin, this.params(skin), mem, demo);
       if (v) this._drawPop(c, W, H, v, o);
     }
+    // движение — анимация скина или выезд уведомления; полоска уведомления (шаг ~16 мс, одна плитка) — нет
+    if (!demo && skin === this.skin) this.anim = (this._again > 0 && this._again < ANIM_MS) || (!!v && v.k < 1);
     return v ? Math.min(next, this.pops.next(now, o)) : next;
   }
 
@@ -2458,7 +2482,10 @@ export class Scene {
     }
     if (v) this._drawPop(c, W, H, v, o, skin);
     const next = 1000 - (now % 1000) + 15;  // фон — часы: раз в секунду
-    return still ? next : Math.max(15, Math.min(next, tl.wake, tl.pops.next(now, o) ?? Infinity));
+    if (still) return next;
+    const ms = Math.max(1, Math.min(next, tl.wake, tl.pops.next(now, o) ?? Infinity));
+    if (skin === this.skin) this.anim = !!v && v.k < 1;
+    return ms;
   }
 
   _paint(c, W, H, now, src, skin, p, mem, demo) {
@@ -2470,6 +2497,7 @@ export class Scene {
     c.textBaseline = "alphabetic";
     const again = skin.draw(c, st, p, th, W, H, mem);
     c.restore();
+    if (!demo) this._again = again || 0;  // срок от самого скина (анимация), не от границы секунды
     const per = skin.period?.(p, st) ?? 1000;
     const next = per - (now % per) + 15;  // чуть позже границы секунды или минуты
     return again ? Math.min(again, next) : next;
@@ -2590,4 +2618,10 @@ export function cropRgba(px, W, r) {
 /** Скопировать область r из src в dst (оба RGBA ширины W): «на экране платы теперь это». */
 export function copyRect(dst, src, W, r) {
   for (let y = r.y; y < r.y + r.h; y++) dst.set(src.subarray((y * W + r.x) * 4, (y * W + r.x + r.w) * 4), (y * W + r.x) * 4);
+}
+
+/** Забыть область r в dst (RGBA ширины W): нули с альфой 0 не совпадут ни с одним пикселем сцены — при следующем
+ *  сравнении область уйдёт снова. */
+export function forgetRect(dst, W, r) {
+  for (let y = r.y; y < r.y + r.h; y++) dst.fill(0, (y * W + r.x) * 4, (y * W + r.x + r.w) * 4);
 }
