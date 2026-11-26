@@ -59,7 +59,7 @@ blob: URL; в DevTools — под прежними именами). Удобно
 
 Кроме протокола, повторены в `espd.js`: порог «ACK потерян» (`_expire`, пара `host/espdisp/link.py`),
 адаптивное качество (`AdaptiveQuality`, пара `host/espdisp/adapt.py`), скорость serial (`SERIAL_BAUD`,
-пара `ESPD_UART_BAUD` прошивки и `proto.SERIAL_BAUD`). В `start_web.py` — разбор HELLO/CAPS для поиска
+пара `proto.SERIAL_BAUD`). В `start_web.py` — разбор HELLO/CAPS для поиска
 и порт UDP.
 
 Порядок при изменении протокола:
@@ -74,5 +74,4 @@ blob: URL; в DevTools — под прежними именами). Удобно
 
 - Web Serial — только Chrome/Edge (Chromium), только на localhost/https.
 - COM-порт платы занимает одна программа: страница или host-приложение.
-- Кодировка `ENC_JPEG_SPLIT` (два JPEG для двух ядер платы) страницей пока не используется — шлёт один JPEG.
 - `DIAG` страница пока не разбирает.

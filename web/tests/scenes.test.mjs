@@ -456,7 +456,7 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   s6.setOverlay({ style: "full" }); s6.popup(n1, nowT);
   c = ctx(); s6.draw(c, 480, 320, nowT + 500);
   assert.ok(texts(c).includes("Новое сообщение") && !c.calls.text.some((x) => /^\d$/.test(x.t)), `на весь экран: ${texts(c)}`);
-  assert.ok(!s6.popSettled(nowT + 500), "на весь экран — RAW565 был бы ~2 с по UART: JPEG и досылка");
+  assert.ok(!s6.popSettled(nowT + 500), "на весь экран — RAW565 был бы слишком долгим: JPEG и досылка");
   // трансляция экрана: отдельный экземпляр показывает поверх при любом выбранном источнике, рисует поверх кадра
   const s8 = new sc.Scene(st, { stream: true });
   s8.setSource("notify"); s8.setOverlay({ style: "toast" });

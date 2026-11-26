@@ -64,10 +64,6 @@ wl._handle(ackPkt(7, espd.ACK_DROPPED));
 assert.equal(await waitOk, espd.ACK_DROPPED);
 assert.equal(await waitNone, null);
 
-// ×1.5: кадр 320×213 для экрана 480×320 (как proto.scaled_src), плата растягивает пару в 3 — кадр ложится в экран
-const outLen = (n, s) => (s === espd.FRAME_SCALE_3_2 ? 3 * (n >> 1) + 2 * (n & 1) : n << s);
-assert.deepEqual([espd.scaledSrc(480, 3), espd.scaledSrc(320, 3)], [320, 213]);
-for (let n = 16; n < 600; n++) assert.ok(outLen(espd.scaledSrc(n, 3), 3) <= n, `×1.5 ${n}`);
-assert.deepEqual([0, 1, 2].map((s) => espd.scaledSrc(480, s)), [480, 240, 120]);
-assert.equal(espd.CAPS_SCALE_3_2 & 0x07, 0);  // не пересекается с битами кодировок
-console.log(`OK: ${n} векторов + CRC/адаптация + Wi-Fi + UDP-фрагменты (${uf.frames.length}) + области x/y и waitAck + ×1.5`);
+// растяжение: кадр в 2^s раз меньше экрана (как proto.scaled_src)
+assert.deepEqual([0, 1, 2].map((s) => espd.scaledSrc(240, s)), [240, 120, 60]);
+console.log(`OK: ${n} векторов + CRC/адаптация + Wi-Fi + UDP-фрагменты (${uf.frames.length}) + области x/y и waitAck + растяжение`);
