@@ -128,6 +128,17 @@ export function parseStats(p) {
   };
 }
 
+/** DIAG (только по USB, раз в секунду вслед за STATS): EspdDiag, 26 Б. Накопительные поля — с загрузки платы,
+ *  rxProcPeakUs — пик с прошлого DIAG. bufKb — размер приёмного буфера, КБ (CAPS.max_payload). */
+export function parseDiag(p) {
+  const d = view(p);
+  const u = (i) => d.getUint32(i * 4, true);
+  return {
+    framesRx: u(0), decodeErrors: u(1), nackSent: u(2), rxProcPeakUs: u(3), minFreeHeap: u(4), largestBlock: u(5),
+    wifiState: p[24], bufKb: p[25],
+  };
+}
+
 /** WIFI_SET: flags u8, ssid[33], password[65] = 99 Б (EspdWifiSet в include/proto.h).
  *  flags (WIFI_START / WIFI_STOP) — включить / выключить радио платы, сеть в пакете не нужна. */
 export function wifiSetPayload(ssid, password = "", forget = false, flags = 0) {

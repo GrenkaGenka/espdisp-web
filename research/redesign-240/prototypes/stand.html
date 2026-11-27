@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Стенд сцен 240×240</title>
+<style>
+  :root { --bg:#0d0f12; --fg:#e8eaee; --muted:#8b93a0; --card:#161a20; --line:#262b33; --acc:#ffb000; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, -apple-system, sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:#0d0f12ee; backdrop-filter: blur(6px); padding:10px 16px; display:flex; gap:14px; flex-wrap:wrap; align-items:center; border-bottom:1px solid var(--line); }
+  header b { font-size:15px; }
+  label { color:var(--muted); display:flex; gap:6px; align-items:center; }
+  select, input { accent-color: var(--acc); }
+  main { padding:16px; }
+  h2 { margin:28px 0 10px; font-size:16px; color:var(--acc); font-weight:600; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px; cursor:pointer; }
+  .card canvas { display:block; width:100%; aspect-ratio:1; image-rendering:pixelated; border-radius:6px; background:#000; }
+  .card .nm { margin-top:8px; font-weight:600; }
+  .card .ds { color:var(--muted); font-size:12px; margin-top:2px; }
+  .card .bw { color:#6fd08c; font:11px ui-monospace, monospace; margin-top:6px; }
+  #focus { position:fixed; inset:0; background:#000d; display:none; z-index:10; align-items:center; justify-content:center; flex-direction:column; gap:10px; padding:16px; }
+  #focus canvas { width:min(720px, 92vw, 80vh); aspect-ratio:1; image-rendering:pixelated; }
+  #focus .ds { max-width:720px; color:var(--muted); }
+  .phys canvas { width:120px !important; }
+</style>
+</head>
+<body>
+<header>
+  <b>Стенд сцен 240×240</b>
+  <label>Файлы <select id="file"><option value="">все</option></select></label>
+  <label><input type="checkbox" id="q565" checked> RGB565 + дизер как на плате</label>
+  <label><input type="checkbox" id="phys"> реальный размер (~1.3")</label>
+  <label>Ускорить время <select id="speed"><option>1</option><option>10</option><option>60</option><option>600</option></select></label>
+  <span id="info" style="color:var(--muted)"></span>
+</header>
+<main id="main"></main>
+<div id="focus"><canvas width="240" height="240"></canvas><div class="nm"></div><div class="ds"></div><div class="bw"></div></div>
+<script>
+// API сцены: SCENES.push({ id, group, name, desc, fps, draw(ctx, t, S, mem) })
+//  ctx — 2D-контекст 240×240; t — мс с запуска (монотонно, для анимаций); S — мок-состояние (см. MOCK ниже);
+//  mem — объект, живущий между кадрами этой сцены; fps — целевая частота (по умолчанию 30).
+window.SCENES = [];
+const W = 240, H = 240;
+const t0 = performance.now(), wall0 = Date.now();
+let speed = 1;
+
+// Процедурная обложка для «Сейчас играет»
+function makeCover(seed) {
+  const c = new OffscreenCanvas(240, 240), x = c.getContext("2d");
+  const g = x.createLinearGradient(0, 0, 240, 240);
+  g.addColorStop(0, "#ff5f6d"); g.addColorStop(0.5, "#7b2ff7"); g.addColorStop(1, "#00c6ff");
+  x.fillStyle = g; x.fillRect(0, 0, 240, 240);
+  x.globalAlpha = 0.5; x.fillStyle = "#ffd166"; x.beginPath(); x.arc(160, 80, 50, 0, 7); x.fill();
+  x.globalAlpha = 1; x.fillStyle = "#111"; x.font = "800 36px system-ui"; x.fillText("NEON", 20, 210);
+  return c;
+}
+window.MOCK = {
+  get now() { return new Date(wall0 + (performance.now() - t0) * speed); },
+  media: { title: "Midnight City", artist: "M83", album: "Hurry Up, We're Dreaming", durationMs: 243000,
+           get positionMs() { return ((performance.now() - t0) * 1 + 61000) % 243000; }, playing: true,
+           cover: makeCover(1), coverColors: ["#7b2ff7", "#ff5f6d", "#00c6ff"],
+           // приблизительные уровни спектра 16 полос 0..1 (у реального источника их пока нет — фантазия)
+           get bands() { const t = performance.now() / 1000; return Array.from({ length: 16 }, (_, i) => Math.max(0, Math.min(1, 0.5 + 0.45 * Math.sin(t * (2 + i * 0.37) + i) * Math.sin(t * 0.7 + i * 0.2)))); } },
+  notes: [
+    { app: "Telegram", appColor: "#2aabee", title: "Анна", body: "Ты сегодня будешь на созвоне в 18:00? Скинь ссылку, пожалуйста", ago: 0 },
+    { app: "Slack", appColor: "#e01e5a", title: "#release", body: "Билд 2.14 ушёл в стор, всем спасибо!", ago: 120000 },
+    { app: "Почта", appColor: "#4cc2ff", title: "GitHub", body: "[espdisp] PR #42 approved", ago: 900000 },
+  ],
+  sensors: { get cpu() { return 35 + 25 * Math.sin(performance.now() / 1700); }, get gpu() { return 60 + 30 * Math.sin(performance.now() / 2300); },
+             ram: 62, cpuTemp: 67, gpuTemp: 58, get netDown() { return 4.2 + 3 * Math.sin(performance.now() / 900); }, netUp: 0.4 },
+  weather: { temp: -4, feels: -9, code: "snow", wind: 5, humidity: 82, hi: -2, lo: -8,
+             hours: [-4, -4, -5, -5, -6, -6, -7, -7, -6, -5, -3, -2], city: "Москва" },
+  calendar: [{ at: "18:00", title: "Созвон с командой" }, { at: "20:30", title: "Тренировка" }],
+};
+
+// RGB565 + Bayer 4×4, как в web/index.html (ordered dither в RAW565)
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+function to565(img) {
+  const d = img.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4, b = (BAYER[(y & 3) * 4 + (x & 3)] + 0.5) / 16 - 0.5;
+    const r = Math.min(31, Math.max(0, Math.round(d[i] / 255 * 31 + b))), g = Math.min(63, Math.max(0, Math.round(d[i + 1] / 255 * 63 + b))), bl = Math.min(31, Math.max(0, Math.round(d[i + 2] / 255 * 31 + b)));
+    d[i] = r * 255 / 31; d[i + 1] = g * 255 / 63; d[i + 2] = bl * 255 / 31;
+  }
+  return img;
+}
+// Сколько плиток 16×16 изменилось за кадр — цена передачи
+function diffTiles(a, b) {
+  if (!b) return 225;
+  let n = 0;
+  for (let ty = 0; ty < 15; ty++) for (let tx = 0; tx < 15; tx++) {
+    let ch = false;
+    for (let y = ty * 16; y < ty * 16 + 16 && !ch; y++) { const o = (y * W + tx * 16) * 4; for (let k = 0; k < 64; k++) if (a[o + k] !== b[o + k]) { ch = true; break; } }
+    if (ch) n++;
+  }
+  return n;
+}
+
+const cards = [];
+function build() {
+  const main = document.getElementById("main"); main.innerHTML = "";
+  const sel = document.getElementById("file").value;
+  const groups = {};
+  for (const s of SCENES) if (!sel || s.file === sel) (groups[s.group || "Без группы"] ??= []).push(s);
+  cards.length = 0;
+  for (const [g, list] of Object.entries(groups)) {
+    const h = document.createElement("h2"); h.textContent = g; main.append(h);
+    const grid = document.createElement("div"); grid.className = "grid"; main.append(grid);
+    for (const s of list) {
+      const el = document.createElement("div"); el.className = "card";
+      el.innerHTML = `<canvas width="240" height="240"></canvas><div class="nm"></div><div class="ds"></div><div class="bw"></div>`;
+      el.querySelector(".nm").textContent = s.name; el.querySelector(".ds").textContent = s.desc || "";
+      grid.append(el);
+      const cv = el.querySelector("canvas");
+      const card = { s, cv, out: cv.getContext("2d"), bw: el.querySelector(".bw"), mem: {}, last: 0, prev: null, tiles: [], work: new OffscreenCanvas(W, H) };
+      card.wctx = card.work.getContext("2d", { willReadFrequently: true });
+      el.onclick = () => openFocus(card);
+      cards.push(card);
+    }
+  }
+}
+let focusCard = null;
+const fz = document.getElementById("focus");
+function openFocus(c) { focusCard = c; fz.style.display = "flex"; fz.querySelector(".nm").textContent = c.s.name; fz.querySelector(".ds").textContent = c.s.desc || ""; }
+fz.onclick = () => { focusCard = null; fz.style.display = "none"; };
+const fzCtx = fz.querySelector("canvas").getContext("2d");
+
+function frame() {
+  const now = performance.now(), t = (now - t0) * 1, q = document.getElementById("q565").checked;
+  let errs = 0;
+  for (const c of cards) {
+    const fps = c.s.fps || 30;
+    if (now - c.last < 1000 / fps - 2) continue;
+    c.last = now;
+    const x = c.wctx;
+    x.save();
+    try { c.s.draw(x, t, MOCK, c.mem); } catch (e) { errs++; if (!c.err) { c.err = 1; console.error(c.s.id, e); } }
+    x.restore();
+    let img = x.getImageData(0, 0, W, H);
+    if (q) img = to565(img);
+    const n = diffTiles(img.data, c.prev); c.prev = img.data;
+    c.tiles.push(n); if (c.tiles.length > fps * 2) c.tiles.shift();
+    c.out.putImageData(img, 0, 0);
+    if (focusCard === c) fzCtx.putImageData(img, 0, 0);
+    const avg = c.tiles.reduce((a, b) => a + b, 0) / c.tiles.length;
+    const kbps = avg * 512 * fps / 1024;
+    c.bw.textContent = `${fps} fps · ${avg.toFixed(0)}/225 плиток/кадр · RAW565 ≈ ${kbps.toFixed(0)} КБ/с`;
+    if (focusCard === c) fz.querySelector(".bw").textContent = c.bw.textContent;
+  }
+  document.getElementById("info").textContent = `${SCENES.length} сцен` + (errs ? ` · ошибок: ${errs}` : "");
+  requestAnimationFrame(frame);
+}
+
+// Загрузка модулей сцен: ?files=a.js,b.js или файлы по умолчанию
+const files = (new URLSearchParams(location.search).get("files") || "scenes-clock.js,scenes-media.js,scenes-new.js").split(",");
+let pending = files.length;
+for (const f of files) {
+  const o = document.createElement("option"); o.value = f; o.textContent = f; document.getElementById("file").append(o);
+  const sc = document.createElement("script");
+  sc.async = false;  // по порядку: onload файла идёт сразу после его выполнения
+  sc.src = f + "?v=" + Date.now();
+  sc.onload = () => { for (const s of SCENES) s.file ??= f; done(); };
+  sc.onerror = done;
+  document.body.append(sc);
+}
+// файлы грузятся по очереди, чтобы file проставлялся верно
+function done() { if (--pending === 0) { build(); requestAnimationFrame(frame); } }
+document.getElementById("file").onchange = build;
+document.getElementById("phys").onchange = (e) => document.body.classList.toggle("phys", e.target.checked);
+document.getElementById("speed").onchange = (e) => { speed = +e.target.value; };
+</script>
+</body>
+</html>

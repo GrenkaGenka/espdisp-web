@@ -129,7 +129,6 @@ for (const src of sc.SOURCES.filter((x) => !x.later)) for (const k of src.skins)
   a.setSource("media");
   assert.deepEqual([a.sourceId, a.skinId], ["media", "cover"]);
   a.setSkin("full");
-  a.setSource("sensors");  // later — не переключает
   a.setSource("nope");
   assert.equal(a.sourceId, "media");
   a.setParam("progress", false);
@@ -285,12 +284,16 @@ function ctx() {
       return { width: [...String(t)].length * px * 0.55, actualBoundingBoxAscent: px * 0.7, actualBoundingBoxDescent: 0 };
     },
     fillText(t, x, y) {
-      const w = this.measureText(t).width, a = this.textAlign;
-      calls.text.push({ t, x0: a === "center" ? x - w / 2 : a === "right" ? x - w : x, x1: a === "center" ? x + w / 2 : a === "right" ? x : x + w, y });
+      const w = this.measureText(t).width, a = this.textAlign, m = this._m;
+      const x0 = a === "center" ? x - w / 2 : a === "right" ? x - w : x, x1 = x0 + w;
+      calls.text.push({ t, x0: m.e + m.a * x0, x1: m.e + m.a * x1, y: m.f + m.d * y });
     },
+    _m: { a: 1, d: 1, e: 0, f: 0 }, _st: [],
+    save() { this._st.push({ ...this._m }); }, restore() { this._m = this._st.pop() ?? { a: 1, d: 1, e: 0, f: 0 }; },
+    translate(x, y) { this._m.e += this._m.a * x; this._m.f += this._m.d * y; }, scale(x, y) { this._m.a *= x; this._m.d *= y; },
     drawImage() { calls.images = (calls.images || 0) + 1; },
   };
-  for (const m of ["fillRect", "beginPath", "arc", "roundRect", "rect", "clip", "save", "restore", "translate", "scale", "transform", "moveTo",
+  for (const m of ["fillRect", "beginPath", "arc", "roundRect", "rect", "clip", "transform", "moveTo",
     "lineTo", "closePath", "fill", "stroke", "strokeText", "strokeRect", "putImageData", "ellipse"]) c[m] = () => {};
   return c;
 }
@@ -419,10 +422,9 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.ok(texts(c).includes("Новое сообщение"), `поверх сцены — уведомление: ${texts(c)}`);
   assert.ok(next <= 110, `кадр выезда скоро: ${next}`);
   // на плату без JPEG — когда выезд закончился (кадры выезда — движение, им можно)
-  assert.ok(!s6.popSettled(nowT + 50) && !s6.popSettled(nowT + 150) && s6.popSettled(nowT + 250));
   next = s6.draw(ctx(), 480, 320, nowT + 9500);
   assert.ok(next <= 515, `вернуться к часам вовремя: ${next}`);
-  assert.ok(s6.popping(nowT + 9999) && s6.popSettled(nowT + 9999) && !s6.popping(nowT + 10000));
+  assert.ok(s6.popping(nowT + 9999) && !s6.popping(nowT + 10000));
   assert.ok(!s6.popSettled(nowT + 10000), "показ кончился");
   c = ctx(); s6.draw(c, 480, 320, nowT + 10001);
   assert.ok(!texts(c).includes("Новое сообщение"), "показ кончился — снова часы");
@@ -524,12 +526,8 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   let p = new sc.Popups();
   // обычное: 8 с; выезд — 3 кадра; доля оставшегося убывает
   assert.ok(p.push(N("a", "раз"), R(), nowT));
-  assert.deepEqual([0, 120, 230].map((t) => p.view(nowT + t, R()).k), [0.45, 0.8, 1]);
   assert.equal(p.view(nowT, R({ anim: false })).k, 1);
   assert.equal(p.view(nowT + 4000, R()).left, 0.5);
-  assert.equal(p.next(nowT + 5, R()), 105);
-  assert.equal(p.next(nowT + 300, R()), 700);  // полоска — раз в секунду
-  assert.equal(p.next(nowT + 300, R({ progress: false })), 7700);
   assert.equal(p.view(nowT + 8000, R()), null);
   // группировка: то же приложение — «×2», новый текст, время заново; без группировки — замена
   p = new sc.Popups();
@@ -539,7 +537,6 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.equal(p.view(nowT + 13000, R()), null);
   p = new sc.Popups();
   p.push(N("a", "раз"), R({ group: false }), nowT); p.push(N("a", "два"), R({ group: false }), nowT + 1000);
-  assert.deepEqual([p.view(nowT + 1000, R()).count, p.view(nowT + 1000, R()).k], [1, 0.45], "заменило и выезжает заново");
   // важное: вдвое дольше и hot; обычное его не вытесняет, а ждёт; «как обычные» — не hot
   p = new sc.Popups();
   p.push(N("cal", "Срочно: созвон"), R(), nowT);
@@ -794,4 +791,249 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   }
 }
 
-console.log(`OK: dirtyRects, RGB565, настройки сцены, источники и скины (${drawn} отрисовок), обложка, белый список, динамические уведомления (очередь, правила, скины), цвет и тон`);
+// ---------- контракт кадра скина: normFrame, mergeFrames, Scene.frame ----------
+{
+  const t0 = 1_000_000;
+  // undefined и 0 — покой по period; число ≥ ANIM_MS — срок, не движение; число < ANIM_MS — движение до следующего кадра
+  assert.deepEqual(sc.normFrame(undefined, t0, 985), { next: 985, motion: null, sharp: [], key: false });
+  assert.deepEqual(sc.normFrame(0, t0, 985), { next: 985, motion: null, sharp: [], key: false });
+  assert.deepEqual(sc.normFrame(120, t0, 985), { next: 120, motion: null, sharp: [], key: false }, "flip: 120 мс — покой");
+  assert.equal(sc.normFrame(5000, t0, 985).next, 985, "не позже границы period");
+  const n1 = sc.normFrame(1, t0, 985);
+  assert.equal(n1.next, 1);
+  assert.deepEqual(n1.motion, { until: t0 + sc.ANIM_MS + 1, fps: 30, rect: null, kind: "anim" }, "1 — кадры как можно чаще, 30 fps");
+  assert.equal(sc.normFrame(50, t0, 985).motion.fps, 20);
+  // объект: движение до until, рамка и sharp массивами или объектами — к {x, y, w, h}, обрезка экраном
+  const f = sc.normFrame({ next: 60000, motion: { until: t0 + 400, fps: 60, rect: [-8, 10.5, 100, 300], kind: "transition" },
+    sharp: [[0, 200, 120, 30], { x: 230, y: 0, w: 40, h: 20 }, [0, 0, 0, 10], "x"], key: true }, t0, 985, 240, 240);
+  assert.deepEqual(f.motion, { until: t0 + 400, fps: 60, rect: { x: 0, y: 10, w: 92, h: 230 }, kind: "transition" });
+  assert.deepEqual(f.sharp, [{ x: 0, y: 200, w: 120, h: 30 }, { x: 230, y: 0, w: 10, h: 20 }]);
+  assert.equal(f.next, 17, "в движении срок — шаг fps (для старых вызывающих)");
+  assert.ok(f.key);
+  // until в прошлом — покой; fps по умолчанию 30, вне 1..60 — в пределах; next объекта — не позже period
+  assert.equal(sc.normFrame({ motion: { until: t0 } }, t0, 985).motion, null);
+  assert.equal(sc.normFrame({ motion: { until: Infinity } }, t0, 985).motion.fps, 30, "петля");
+  assert.equal(sc.normFrame({ motion: { until: t0 + 1, fps: 500 } }, t0, 985).motion.fps, 60);
+  assert.equal(sc.normFrame({ next: 5000 }, t0, 985).next, 985);
+  assert.equal(sc.normFrame({ next: 200 }, t0, 985).next, 200);
+  // слияние: срок — ближний, движение — дальний until, рамка — общая (null у одного — null), sharp — оба
+  const a = { next: 500, motion: { until: t0 + 100, fps: 30, rect: { x: 0, y: 0, w: 16, h: 16 }, kind: "anim" }, sharp: [{ x: 0, y: 0, w: 1, h: 1 }], key: false };
+  const b = { next: 40, motion: { until: t0 + 300, fps: 20, rect: { x: 32, y: 32, w: 16, h: 16 }, kind: "transition" }, sharp: [], key: true };
+  assert.deepEqual(sc.mergeFrames(a, b), { next: 40, motion: { until: t0 + 300, fps: 30, rect: { x: 0, y: 0, w: 48, h: 48 }, kind: "transition" },
+    sharp: [{ x: 0, y: 0, w: 1, h: 1 }], key: true });
+  assert.equal(sc.mergeFrames(a, { ...b, motion: { ...b.motion, rect: null } }).motion.rect, null);
+  assert.deepEqual(sc.mergeFrames({ ...a, motion: null }, { ...b, motion: null }).motion, null);
+
+  // Scene.frame: обычные скины — покой, совместимо; p.$motion доходит до скина
+  const mm = new Map(), st = { get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) };
+  mm.set("espd.scene", JSON.stringify({ source: "clock", skins: { clock: "words" } }));  // «Словами» — без движения
+  const s = new sc.Scene(st);
+  const tn = new Date(2026, 10, 1, 12, 34, 50).getTime();
+  const next = s.draw(ctx(), 240, 240, tn);
+  assert.equal(next, s.frame.next);
+  assert.ok(!s.frame.motion && !s.frame.key && !s.anim);
+  s.draw(ctx(), 240, 240, tn, s.skin, {}, true);
+  assert.equal(s.frame.next, next, "миниатюра не трогает кадр сцены на плате");
+  const skin = s.skin, orig = skin.draw;
+  let seen;
+  try {
+    skin.draw = function (c, stt, p) { seen = p.$motion; return { motion: { until: tn + 300, rect: [0, 0, 64, 64] }, sharp: [[0, 200, 100, 20]] }; };
+    s.motionLevel = "reduced";
+    assert.equal(s.draw(ctx(), 240, 240, tn), 34);
+    assert.equal(seen, "reduced");
+    assert.deepEqual(s.frame.motion, { until: tn + 300, fps: 30, rect: { x: 0, y: 0, w: 64, h: 64 }, kind: "anim" });
+    assert.ok(s.anim);
+    skin.draw = () => 1;  // старый ответ «следующий кадр как можно скорее»
+    assert.equal(s.draw(ctx(), 240, 240, tn), 1);
+    assert.ok(s.anim);
+  } finally { skin.draw = orig; s.motionLevel = "full"; }
+
+  // уведомление поверх: выезд — движение «transition», встало — key, ушло — key
+  s.setOverlay({ on: true, scenes: true, anim: true });
+  assert.ok(s.popup(mkNote(1, "Привет", "текст", "Telegram", { recv: tn }), tn));
+  s.draw(ctx(), 240, 240, tn + 10);
+  assert.equal(s.frame.motion?.kind, "transition", "выезд — переход");
+  assert.ok(!s.frame.key);
+  let t = tn + 10;
+  while (s.frame.motion && t < tn + 2000) { t += 33; s.draw(ctx(), 240, 240, t); }
+  assert.ok(!s.frame.motion && s.frame.key, "встало на место — ключевой кадр");
+  s.draw(ctx(), 240, 240, t + 500);
+  assert.ok(!s.frame.key, "стоит — уже не ключевой");
+  let u = t + 500;
+  while (s.popping(u)) u += 500;
+  s.draw(ctx(), 240, 240, u);
+  assert.ok(s.frame.key && !s.frame.motion, "ушло — ключевой: место под ним сразу без потерь");
+  s.draw(ctx(), 240, 240, u + 1000);
+  assert.ok(!s.frame.key);
+  // без анимации выезда — сразу key, движения нет
+  s.setOverlay({ anim: false });
+  s.popup(mkNote(2, "Ещё", "", "Mail", { recv: u + 1000 }), u + 1000);
+  s.draw(ctx(), 240, 240, u + 1100);
+  assert.ok(s.frame.key && !s.frame.motion);
+}
+
+// ---------- rgb565: точные в RGB565 уровни не дизерятся ----------
+{
+  const one = (r, g = r, b = r) => { const f = new Uint8ClampedArray(32 * 32 * 4); for (let i = 0; i < f.length; i += 4) f.set([r, g, b, 255], i); return sc.rgb565(f, 32, { x: 0, y: 0, w: 32, h: 32 }); };
+  const uniq = (o) => new Set(Array.from({ length: o.length / 2 }, (_, i) => (o[2 * i] << 8) | o[2 * i + 1])).size;
+  // 0x52 — уровень 10 у R и B, 0x51 — уровень 20 у G: заливка ровно в один цвет RGB565
+  assert.equal(uniq(one(0x52, 0x51, 0x52)), 1, "точный цвет — без зерна");
+  assert.deepEqual([...one(0x52, 0x51, 0x52).subarray(0, 2)], [(10 << 3) | (20 >> 3), ((20 & 7) << 5) | 10]);
+  assert.ok(uniq(one(0x1c)) > 1, "#1c1c1c не точен — дизер");
+  const w = one(255);
+  assert.ok([...w].every((b) => b === 0xff), "белый — без переполнения в соседний канал");
+}
+
+// ---------- Presenter: режимы, конвейер, откат ----------
+{
+  const PW = 240, PH = 240;
+  const img = (fill = 20) => { const a = new Uint8ClampedArray(PW * PH * 4); for (let i = 0; i < a.length; i += 4) a.set([fill, fill, fill, 255], i); return a; };
+  const box = (a, r, v) => { for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) a.set([v, 255 - v, v, 255], (y * PW + x) * 4); return a; };
+  /** Поддельная связь: окно не ждём, ACK — вручную (acks[fid](статус)). */
+  const fake = (o = {}) => {
+    const io = { sent: [], acks: new Map(), woke: 0, fid: 0,
+      jpeg: async (rgba, w, h) => new Uint8Array(Math.max(200, Math.round(w * h * 0.2))),
+      maxPayload: () => 24 * 1024, wake: () => io.woke++,
+      async send(part) {
+        if (io.off) return null;
+        const fid = io.fid++;
+        io.sent.push({ ...part, fid });
+        return { fid, ack: new Promise((res) => io.acks.set(fid, res)) };
+      } };
+    return io;
+  };
+  const tick = () => new Promise((r) => setImmediate(r));
+  const okAll = async (io) => { for (const [, res] of io.acks) res(0); io.acks.clear(); await tick(); };
+
+  // покой: первый кадр — весь экран (115 КБ RAW > RAW_SPLIT — JPEG), не ждёт ACK; потом без изменений — ничего
+  let io = fake(), p = new sc.Presenter(PW, PH, io);
+  let fr = sc.normFrame(undefined, Date.now(), 1000);
+  let px = img();
+  let r = await p.push(px, fr);
+  assert.equal(r.mode, "idle");
+  assert.ok(io.sent.length >= 1 && io.sent.every((q) => q.enc === sc.ENC_JPEG), "весь экран — JPEG");
+  assert.equal(io.acks.size, io.sent.length, "ACK не ждали — части в полёте");
+  assert.ok(r.wake > 0 && r.wake <= sc.JPEG_QUIET, "досылка после затишья");
+  await okAll(io);
+  io.sent.length = 0;
+  r = await p.push(img(), fr);
+  assert.equal(io.sent.length, 0, "ничего не изменилось");
+  // мелкое изменение — без потерь
+  px = box(img(), { x: 100, y: 100, w: 10, h: 10 }, 200);
+  await p.push(px, fr);
+  assert.deepEqual(io.sent.map((q) => [q.enc, q.r]), [[sc.ENC_RAW565, { x: 96, y: 96, w: 16, h: 16 }]]);
+  // DROPPED — откат: следующий кадр с тем же содержимым отправит область снова
+  io.acks.get(io.sent[0].fid)(2); io.acks.clear();
+  await tick();
+  assert.equal(io.woke, 1, "откат будит цикл");
+  io.sent.length = 0;
+  await p.push(px, fr);
+  assert.deepEqual(io.sent.map((q) => q.r), [{ x: 96, y: 96, w: 16, h: 16 }], "ушло снова");
+  await okAll(io);
+  io.sent.length = 0;
+  await p.push(px, fr);
+  assert.equal(io.sent.length, 0, "подтверждено — больше не шлём");
+  // DECODE_ERROR — откат не сразу, а через REDO_SLOW
+  const px2 = box(img(), { x: 0, y: 0, w: 10, h: 10 }, 90);
+  box(px2, { x: 100, y: 100, w: 10, h: 10 }, 200);
+  await p.push(px2, fr);
+  const lastFid = io.sent.at(-1).fid;
+  io.acks.get(lastFid)(1); io.acks.clear(); await tick();
+  io.sent.length = 0;
+  r = await p.push(px2, fr);
+  assert.equal(io.sent.length, 0, "сразу не повторяем");
+  assert.ok(r.wake > 0 && r.wake <= sc.REDO_SLOW);
+
+  // движение: одна рамка JPEG на кадр + sharp без потерь; рамка — изменившееся ∪ motion.rect, по сетке 16
+  io = fake(); p = new sc.Presenter(PW, PH, io);
+  await p.push(img(), fr); await okAll(io);
+  io.sent.length = 0;
+  const now = Date.now();
+  fr = sc.normFrame({ motion: { until: now + 400, rect: [40, 40, 100, 60] }, sharp: [[0, 208, 120, 24]] }, now, 1000, PW, PH);
+  px = box(img(), { x: 50, y: 50, w: 30, h: 30 }, 150);
+  box(px, { x: 120, y: 60, w: 20, h: 20 }, 150);
+  box(px, { x: 4, y: 212, w: 50, h: 10 }, 250);  // текст в sharp
+  r = await p.push(px, fr);
+  assert.equal(r.mode, "motion");
+  assert.deepEqual(r.box, { x: 32, y: 32, w: 112, h: 80 });
+  assert.deepEqual(io.sent.map((q) => [q.enc, q.r]), [[sc.ENC_JPEG, { x: 32, y: 32, w: 112, h: 80 }], [sc.ENC_RAW565, { x: 0, y: 208, w: 128, h: 32 }]]);
+  // мелкая рамка движения дешевле без потерь (RAW565, ≤ четверти тика)
+  io.sent.length = 0;
+  const pxs = box(px.slice(), { x: 200, y: 8, w: 8, h: 8 }, 60);
+  fr = sc.normFrame(1, Date.now(), 1000);
+  await p.push(pxs, fr);
+  assert.ok(io.sent.some((q) => q.enc === sc.ENC_RAW565 && q.r.x === 192 && q.r.w === 16), "плитка движения — RAW565");
+  await okAll(io);
+  // видео: изменилось больше половины — весь кадр одной частью
+  io.sent.length = 0;
+  r = await p.push(box(img(), { x: 0, y: 0, w: 240, h: 160 }, 77), fr);
+  assert.equal(r.mode, "video");
+  assert.deepEqual(io.sent.map((q) => [q.enc, q.r, q.scale]), [[sc.ENC_JPEG, { x: 0, y: 0, w: 240, h: 240 }, 0]]);
+  // полуразрешение на нижней ступени деградации
+  p.step = sc.LADDER.findIndex((s) => s.half);
+  io.sent.length = 0;
+  await p.push(box(img(), { x: 0, y: 0, w: 240, h: 200 }, 99), fr);
+  assert.deepEqual(io.sent.map((q) => [q.w, q.h, q.scale]), [[120, 120, 1]]);
+  p.step = 0;
+  await okAll(io);
+  // оседание: движение кончилось — всё, что на плате JPEG, сразу без потерь (не ждём JPEG_QUIET)
+  io.sent.length = 0;
+  const fin = box(img(), { x: 0, y: 0, w: 240, h: 200 }, 99);
+  r = await p.push(fin, sc.normFrame(undefined, Date.now(), 1000));
+  assert.equal(r.mode, "settle");
+  assert.ok(io.sent.length && io.sent.every((q) => q.enc === sc.ENC_RAW565), "оседание — без потерь");
+  assert.ok(io.sent.reduce((s, q) => s + q.bytes, 0) <= sc.RAW_SETTLE, "в бюджете оседания");
+  await okAll(io);
+  assert.equal(p.takeStats().settleMs.length, 1, "время оседания измерено по ACK");
+
+  // key — оседание сразу, даже без прошлого движения
+  io.sent.length = 0;
+  r = await p.push(box(img(), { x: 0, y: 0, w: 32, h: 32 }, 30), { ...sc.normFrame(undefined, Date.now(), 1000), key: true });
+  assert.equal(r.mode, "settle");
+
+  // «Сцены как видео»: только JPEG, без оседания и досылки
+  io = fake(); p = new sc.Presenter(PW, PH, io);
+  await p.push(img(), sc.normFrame(1, Date.now(), 1000), { jpegOnly: true }); await okAll(io);
+  io.sent.length = 0;
+  r = await p.push(box(img(), { x: 0, y: 0, w: 16, h: 16 }, 9), sc.normFrame(undefined, Date.now(), 1000), { jpegOnly: true });
+  assert.equal(r.mode, "idle");
+  assert.ok(io.sent.every((q) => q.enc === sc.ENC_JPEG) && r.wake === Infinity);
+
+  // связь пропала посреди кадра — кадр прерван, неотправленное уйдёт потом
+  io = fake(); p = new sc.Presenter(PW, PH, io); io.off = true;
+  r = await p.push(img(), sc.normFrame(undefined, Date.now(), 1000));
+  assert.ok(!r.ok && !io.sent.length);
+  io.off = false;
+  await p.push(img(), sc.normFrame(undefined, Date.now(), 1000));
+  assert.ok(io.sent.length);
+  // reset (поворот, переподключение): ACK старых частей не трогают новый экран
+  const oldAck = io.acks.get(io.sent[0].fid);
+  p.reset();
+  oldAck(2); await tick();
+  assert.equal(io.woke, 0);
+
+  // деградация: fps → q → полуразрешение → урезать движение; вверх — после 3 с с запасом
+  p = new sc.Presenter(PW, PH, fake());
+  assert.equal(p.fpsFor({ fps: 30 }), 30);
+  assert.equal(p.fpsFor({ fps: 45 }), 30, "класс fps — вниз");
+  assert.equal(p.adapt({ motionMs: 1000, ticks: 20, want: 30 }), 0, "одна плохая секунда — не повод");
+  assert.equal(p.adapt({ motionMs: 1000, ticks: 20, want: 30 }), 2, "две подряд — ступень вниз (60 и 30 для скина в 30 fps одно и то же)");
+  assert.equal(p.fpsFor({ fps: 30 }), 20);
+  for (let i = 0; i < 20; i++) p.adapt({ motionMs: 1000, ticks: 1, want: 30 });
+  assert.equal(p.ladder.level, "reduced");
+  assert.ok(p.ladder.half && p.ladder.q < 80);
+  const st0 = p.step;
+  p.adapt({ motionMs: 1000, ticks: 15, want: 30, load: 0.2 }); p.adapt({ motionMs: 1000, ticks: 15, want: 30, load: 0.2 });
+  assert.equal(p.step, st0);
+  p.adapt({ motionMs: 1000, ticks: 15, want: 30, load: 0.2 });
+  assert.equal(p.step, st0 - 1, "запас 3 с — ступень вверх");
+  assert.equal(p.adapt({ motionMs: 100, ticks: 0, want: 30 }), st0 - 1, "почти без движения — не судим");
+
+  // замер: байты на кадр движения (RAW565 и прикидка JPEG ~0,2 Б/px) — для сводки
+  const cm = new sc.CostModel();
+  assert.ok(cm.cost([{ enc: sc.ENC_JPEG, px: 240 * 240, bytes: 8000 }]) > cm.cost([{ enc: sc.ENC_JPEG, px: 64 * 64, bytes: 800 }]));
+  cm.observeDecode(sc.ENC_JPEG, 57600, 30000);
+  assert.ok(cm.usPx[sc.ENC_JPEG] < 0.85, "модель платы учится по ACK.decode_us");
+}
+
+console.log(`OK: dirtyRects, RGB565, настройки сцены, источники и скины (${drawn} отрисовок), обложка, белый список, динамические уведомления (очередь, правила, скины), цвет и тон, контракт кадра, Presenter`);

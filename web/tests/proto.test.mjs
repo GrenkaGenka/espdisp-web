@@ -67,3 +67,18 @@ assert.equal(await waitNone, null);
 // растяжение: кадр в 2^s раз меньше экрана (как proto.scaled_src)
 assert.deepEqual([0, 1, 2].map((s) => espd.scaledSrc(240, s)), [240, 120, 60]);
 console.log(`OK: ${n} векторов + CRC/адаптация + Wi-Fi + UDP-фрагменты (${uf.frames.length}) + области x/y и waitAck + растяжение`);
+
+// DIAG: EspdDiag (reference/proto.h) — 6 × u32 LE, затем wifi_state, buf_kb = 26 Б
+{
+  const p = new Uint8Array(26), d = new DataView(p.buffer);
+  [120, 2, 3, 850, 98304, 61440].forEach((v, i) => d.setUint32(i * 4, v, true));
+  p.set([espd.WIFI_STOPPED, 24], 24);
+  const g = espd.parseDiag(p);
+  assert.deepEqual(
+    [g.framesRx, g.decodeErrors, g.nackSent, g.rxProcPeakUs, g.minFreeHeap, g.largestBlock, g.wifiState, g.bufKb],
+    [120, 2, 3, 850, 98304, 61440, espd.WIFI_STOPPED, 24]);
+  // payload внутри пакета (не с нуля буфера): разбор по byteOffset
+  const pkt = espd.parse(espd.buildRaw(espd.DIAG, p));
+  assert.equal(espd.parseDiag(pkt.payload).largestBlock, 61440);
+  console.log("OK: DIAG");
+}

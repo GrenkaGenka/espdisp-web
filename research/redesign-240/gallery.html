@@ -1,0 +1,2858 @@
+<title>espdisp 240: живые сцены</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Manrope:wght@400;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Макет: тёмный «стол» с квадратными экранами-карточками, как сама плата; сверху — ответы, ниже — живая галерея и план. */
+:root {
+  --bg: #0b0c0f; --panel: #14161b; --line: #262a33; --fg: #eceef2; --muted: #9298a4;
+  --amber: #ffb000; --cyan: #4cc2ff; --green: #5fe08a; --rose: #ff6f91;
+  --display: "Unbounded", "Manrope", system-ui, sans-serif;
+  --body: "Manrope", system-ui, -apple-system, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.55 var(--body); }
+.wrap { max-width: 1240px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 28px 64px; }
+h1 { font: 700 clamp(26px, 4.6vw, 44px)/1.1 var(--display); margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+h1 span { color: var(--amber); }
+h2 { font: 600 20px/1.25 var(--display); margin: 0; text-wrap: balance; }
+h3 { font: 700 15px/1.3 var(--body); margin: 0; }
+.lead { color: var(--muted); max-width: 68ch; margin: 12px 0 0; }
+.eyebrow { font: 600 11px/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+section { margin-top: 44px; display: grid; gap: 16px; }
+.answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; }
+.ans { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; display: grid; gap: 8px; align-content: start; min-width: 0; }
+.ans .q { font: 600 11px/1.2 var(--mono); color: var(--amber); letter-spacing: 0.06em; }
+.ans ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.ans li { color: #c9cdd5; }
+.ans b { color: var(--fg); }
+.chip { display: inline-block; font: 600 10.5px/1 var(--mono); padding: 4px 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); vertical-align: 2px; }
+.chip.fw { color: var(--rose); border-color: #5a2a37; }
+.chip.web { color: var(--green); border-color: #234a32; }
+.bar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: #0b0c0fef; backdrop-filter: blur(8px); border-block: 1px solid var(--line); padding: 10px 0; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
+.bar label { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; cursor: pointer; }
+.bar input, .bar select { accent-color: var(--amber); }
+.bar select { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font: inherit; }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.tabs button { font: 600 12px/1 var(--body); background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 7px 11px; cursor: pointer; }
+.tabs button[aria-pressed="true"] { color: #111; background: var(--amber); border-color: var(--amber); }
+.tabs button:focus-visible, .card:focus-visible, .bar select:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.group { display: grid; gap: 12px; }
+.group h2 { display: flex; gap: 10px; align-items: baseline; }
+.group h2 small { font: 400 12px var(--mono); color: var(--muted); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: grid; gap: 6px; align-content: start; cursor: zoom-in; min-width: 0; }
+.card canvas { display: block; width: 100%; max-width: 100%; aspect-ratio: 1; image-rendering: pixelated; border-radius: 4px; background: #000; box-shadow: 0 0 0 6px #050506, 0 0 0 7px #2a2d34; margin: 7px 7px 10px; width: calc(100% - 14px); }
+.card .nm { font-weight: 700; }
+.card .ds { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.card .bw { font: 11px/1.3 var(--mono); color: var(--green); font-variant-numeric: tabular-nums; }
+.card .bw.hi { color: var(--amber); }
+#focus { position: fixed; inset: 0; z-index: 20; background: #000e; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px max(16px, env(safe-area-inset-left, 0px)); cursor: zoom-out; }
+#focus[hidden] { display: none; }
+#focus canvas { width: min(640px, 92vw, 74vh); aspect-ratio: 1; image-rendering: pixelated; }
+#focus .ds { max-width: 640px; color: var(--muted); text-align: center; }
+#focus .nm { font: 600 18px var(--display); }
+.plan { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; counter-reset: st -1; }
+.plan li { counter-increment: st; display: grid; grid-template-columns: 44px 1fr; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.plan li::before { content: counter(st); font: 700 22px/1 var(--display); color: var(--amber); }
+.plan p { margin: 4px 0 0; color: #c9cdd5; }
+.note { color: var(--muted); font-size: 13px; }
+code { font: 12.5px var(--mono); color: #d7dbe3; background: #1c1f26; padding: 1px 5px; border-radius: 4px; }
+@media (prefers-reduced-motion: reduce) { .tabs button { transition: none; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">ESP32-C3 · ST7789 240×240 · исследование</div>
+    <h1 style="margin-top:10px">espdisp 240: <span>живые сцены</span></h1>
+    <p class="lead">Пять ответов на вопросы о вебе под маленький квадрат и 48 прототипов анимированных сцен. Прототипы
+      показаны так, как их увидит плата: RGB565 с тем же дизером. Под каждым — сколько трафика стоит анимация. Цифры
+      с пометкой «оценка» ещё не измерены на плате.</p>
+  </header>
+
+  <section aria-labelledby="h-ans">
+    <h2 id="h-ans">Пять ответов</h2>
+    <div class="answers">
+      <article class="ans">
+        <div class="q">1 · ВИДЕО</div>
+        <h3>Качество не трогать, убрать задержки и наследие</h3>
+        <ul>
+          <li>ПК не узкое место: масштаб ~1,9 мс, JPEG ~0,7 мс (замер). Предел — декод на плате, SPI и USB.</li>
+          <li><b>Быстро:</b> кодировать после открытия окна ACK (−25…40 мс), подбирать q под размер на том же кадре,
+            в fit слать только полосу без чёрных полей (−44 % работы платы при 16:9), таймер захвата — в Worker.</li>
+          <li><b>Средне:</b> частичные обновления захвата с досылкой RAW565 — чёткий текст рабочего стола.</li>
+          <li><b>Убрать:</b> растяжение платой, AdaptiveQuality, повтор кадра раз в секунду. <b>Не делать:</b> свой JPEG-кодер, 4:4:4.</li>
+        </ul>
+      </article>
+      <article class="ans">
+        <div class="q">2 · ПЕРЕДАЧА СЦЕН</div>
+        <h3>От «стоп-кадра с ожиданием» к конвейеру</h3>
+        <ul>
+          <li>Сейчас fps ограничен тем, что каждая область ждёт свой ACK, а досылка занимает до 400 мс за виток.</li>
+          <li><b>Presenter</b> с режимами: покой → движение (один FRAME-рамка JPEG на тик) → видео → оседание (финал сразу RAW565).
+            Окно 2 кадра, откат недошедшего, деградация fps → q → разрешение. <span class="chip web">без прошивки</span></li>
+          <li>Контракт скина: <code>{next, motion, sharp, key}</code>. Прототип конвейера уже есть в <code>main</code> (<code>f28560a</code>).</li>
+          <li>Полный кадр сцены — 4–10 КБ JPEG. С прошивкой: <b>QOI-565</b> без потерь (1,7–6,5 КБ на кадр движения), пакет областей, спрайты. <span class="chip fw">прошивка</span></li>
+        </ul>
+      </article>
+      <article class="ans">
+        <div class="q">3 · ДИЗАЙН СЦЕН</div>
+        <h3>48 прототипов ниже</h3>
+        <ul>
+          <li>Движение — событие (смена минуты, трека, уведомление), в покое трафик почти нулевой.</li>
+          <li>Хронопалитра: акцент следует за небом. «Нить» — свой векторный шрифт цифр для морфинга и частиц.</li>
+          <li>Уведомления: появление 350–500 мс на пружине, уход 250–320 мс, при чтении движется только полоска времени.</li>
+          <li>Кегли под ~261 ppi: с одного взгляда ≥ 48 px, второстепенное ≥ 32 px, детали ≥ 18 px.</li>
+        </ul>
+      </article>
+      <article class="ans">
+        <div class="q">4 · ПРОШИВКА БЕЗ ПК</div>
+        <h3>STREAM → HOLD → LOCAL</h3>
+        <ul>
+          <li>С Wi-Fi свободно ≈ 220 КБ (оценка): рисовать полосами 240×40 через DMA, кадр целиком не держать. Свой тонкий рендер или LovyanGFX.</li>
+          <li><b>MVP-1:</b> статус с IP и QR, 1–2 циферблата, заставки (звёзды, плазма, «Жизнь»), время от страницы и SNTP, подсветка ШИМ.</li>
+          <li><b>MVP-2:</b> файлы в LittleFS, «ESPD-клипы» (записанные FRAME), esptool-js в пульте.</li>
+          <li><b>Главное:</b> пакеты циферблатов. Страница работает как компилятор (атласы, слои), плата собирает картинку и сама ведёт время.</li>
+        </ul>
+      </article>
+      <article class="ans">
+        <div class="q">5 · О ЧЁМ НЕ ДУМАЛИ</div>
+        <h3>Дисплей и связка с ПК</h3>
+        <ul>
+          <li>ST7789: DISPOFF/SLPIN — погасить и вернуть картинку без пересылки; цифровая гамма R/B; FRCTRL2 против разрывов; зеркало MADCTL. Всё через одну команду <code>LCD_CMD</code>.</li>
+          <li>Partial и idle mode, RGB666 не нужны.</li>
+          <li><b>Топ:</b> <code>/api/notify</code> и статус CI, кнопка BOOT как ввод, гашение при блокировке, помодоро, «В эфире», QR, датчик освещённости, календарь.</li>
+          <li>У C3 нет USB-OTG: только BLE HID.</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-gal">
+    <h2 id="h-gal">Галерея сцен</h2>
+    <div class="bar">
+      <div class="tabs" id="tabs" role="group" aria-label="Раздел галереи"></div>
+      <label><input type="checkbox" id="q565" checked> RGB565 как на плате</label>
+      <label>Время <select id="speed"><option value="1">×1</option><option value="60">×60</option><option value="600">×600</option></select></label>
+    </div>
+    <div id="gallery" style="display:grid; gap:28px"></div>
+    <p class="note">Счётчик под экраном показывает, сколько плиток 16×16 из 225 меняется за кадр и сколько это стоило бы в RAW565. Жёлтым отмечены сцены, которые по сути видео и пойдут JPEG. Клик открывает сцену крупно. Данные (трек, уведомления, сенсоры, погода) — примеры.</p>
+  </section>
+
+  <section aria-labelledby="h-plan">
+    <h2 id="h-plan">Порядок работ</h2>
+    <ol class="plan">
+      <li><div><h3>Замеры на плате</h3><p>КБ/с USB и UDP, <code>decode_us</code> JPEG и RAW565, свободная память (DIAG). Нужна кнопка «Замер канала» в пульте — от неё зависят все оценки.</p></div></li>
+      <li><div><h3>Конвейер сцен и быстрые правки видео</h3><p>Перенести конвейер из <code>main</code>. Для видео: late latch, подбор q, fit-полоса, таймер захвата в Worker.</p></div></li>
+      <li><div><h3>Presenter и контракт скина</h3><p>Режимы, ровный тик fps, деградация, PING-keepalive для будущего офлайн-режима.</p></div></li>
+      <li><div><h3>Перенос лучших сцен</h3><p>6–8 прототипов в <code>scenes.js</code>, общие хелперы (сглаживания, «Нить», хронопалитра), новые правила кеглей.</p></div></li>
+      <li><div><h3>Один выпуск прошивки</h3><p>QOI-565, пакетный FRAME, MODE_SET, TIME_SET, STATE, офлайн MVP-1, подсветка, <code>LCD_CMD</code>.</p></div></li>
+      <li><div><h3>Файлы на плате</h3><p>ESPD-клипы, пакеты циферблатов, OTA.</p></div></li>
+    </ol>
+  </section>
+</div>
+
+<div id="focus" hidden><canvas width="240" height="240"></canvas><div class="nm"></div><div class="ds"></div></div>
+
+<script>
+window.SCENES = [];
+const W = 240, H = 240;
+const t0 = performance.now(), wall0 = Date.now();
+let speed = 1;
+function makeCover() {
+  const c = new OffscreenCanvas(240, 240), x = c.getContext("2d");
+  const g = x.createLinearGradient(0, 0, 240, 240);
+  g.addColorStop(0, "#ff5f6d"); g.addColorStop(0.5, "#7b2ff7"); g.addColorStop(1, "#00c6ff");
+  x.fillStyle = g; x.fillRect(0, 0, 240, 240);
+  x.globalAlpha = 0.5; x.fillStyle = "#ffd166"; x.beginPath(); x.arc(160, 80, 50, 0, 7); x.fill();
+  x.globalAlpha = 1; x.fillStyle = "#111"; x.font = "800 36px system-ui"; x.fillText("NEON", 20, 210);
+  return c;
+}
+window.MOCK = {
+  get now() { return new Date(wall0 + (performance.now() - t0) * speed); },
+  media: { title: "Midnight City", artist: "M83", album: "Hurry Up, We're Dreaming", durationMs: 243000,
+           get positionMs() { return ((performance.now() - t0) + 61000) % 243000; }, playing: true,
+           cover: makeCover(), coverColors: ["#7b2ff7", "#ff5f6d", "#00c6ff"],
+           get bands() { const t = performance.now() / 1000; return Array.from({ length: 16 }, (_, i) => Math.max(0, Math.min(1, 0.5 + 0.45 * Math.sin(t * (2 + i * 0.37) + i) * Math.sin(t * 0.7 + i * 0.2)))); } },
+  notes: [
+    { app: "Telegram", appColor: "#2aabee", title: "Анна", body: "Ты сегодня будешь на созвоне в 18:00? Скинь ссылку, пожалуйста", ago: 0 },
+    { app: "Slack", appColor: "#e01e5a", title: "#release", body: "Билд 2.14 ушёл в стор, всем спасибо!", ago: 120000 },
+    { app: "Почта", appColor: "#4cc2ff", title: "GitHub", body: "[espdisp] PR #42 approved", ago: 900000 },
+  ],
+  sensors: { get cpu() { return 35 + 25 * Math.sin(performance.now() / 1700); }, get gpu() { return 60 + 30 * Math.sin(performance.now() / 2300); },
+             ram: 62, cpuTemp: 67, gpuTemp: 58, get netDown() { return 4.2 + 3 * Math.sin(performance.now() / 900); }, netUp: 0.4 },
+  weather: { temp: -4, feels: -9, code: "snow", wind: 5, humidity: 82, hi: -2, lo: -8, hours: [-4, -4, -5, -5, -6, -6, -7, -7, -6, -5, -3, -2], city: "Москва" },
+  calendar: [{ at: "18:00", title: "Созвон с командой" }, { at: "20:30", title: "Тренировка" }],
+};
+</script>
+<script>
+// Часы 240×240 — живые циферблаты (стенд).
+// API стенда: SCENES.push({ id, group, name, desc, fps, draw(ctx, t, S, mem) }); t — мс с запуска, S.now — Date.
+// Всё в одной IIFE: вверху общие хелперы (перенести в web/scenes.js как модульные функции), ниже — сцены,
+// у каждой палитра — константами в начале. Каждый кадр рисуется целиком.
+(() => {
+"use strict";
+const W = 240, H = 240, TAU = Math.PI * 2, DAY = 86400000, RAD = Math.PI / 180;
+const SANS = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+const SERIF = 'Georgia, "Times New Roman", serif';
+const G1 = "Часы — переработка", G2 = "Часы — новые";
+const BG = "#000000";
+
+// ================= общие хелперы =================
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const P2 = (n) => String(n).padStart(2, "0");
+/** Сглаживания: k 0..1 -> 0..1 (back и spring перелетают и возвращаются). */
+const E = {
+  out: (k) => 1 - (1 - k) ** 3,
+  inOut: (k) => (k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2),
+  back: (k) => 1 + 2.70158 * (k - 1) ** 3 + 1.70158 * (k - 1) ** 2,
+  spring: (k) => (k >= 1 ? 1 : 1 - Math.exp(-7 * k) * Math.cos(9 * k)),
+  bounce: (k) => {
+    const n = 7.5625, d = 2.75;
+    if (k < 1 / d) return n * k * k;
+    if (k < 2 / d) return n * (k -= 1.5 / d) * k + 0.75;
+    if (k < 2.5 / d) return n * (k -= 2.25 / d) * k + 0.9375;
+    return n * (k -= 2.625 / d) * k + 0.984375;
+  },
+};
+/** Детерминированный «случай» 0..1 от целого: звёзды, окна, пузыри не прыгают между кадрами. */
+const hash = (n) => { let x = Math.imul((n | 0) ^ 0x9e3779b9, 0x85ebca6b); x ^= x >>> 13; x = Math.imul(x, 0xc2b2ae35); x ^= x >>> 16; return (x >>> 0) / 4294967296; };
+
+/** Переход значения: при смене запоминает прежнее (p) и момент (t0). prog — доля 0..1 за dur мс после delay. */
+function track(mem, key, v, t) {
+  const m = (mem[key] ??= { v, p: v, t0: -1e9 });
+  if (m.v !== v) { m.p = m.v; m.v = v; m.t0 = t; }
+  return m;
+}
+const prog = (m, t, dur, delay = 0) => clamp((t - m.t0 - delay) / dur);
+
+// ---------- цвет ----------
+const rgb = (h) => { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+const hex = (a) => "#" + a.map((v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, "0")).join("");
+const mix = (a, b, k) => { const x = rgb(a), y = rgb(b); return hex(x.map((v, i) => v + (y[i] - v) * k)); };
+/** Довести цвет до «одного канала 255» — такие не плывут на панели. */
+const vivid = (h) => { const x = rgb(h), m = Math.max(...x, 1); return hex(x.map((v) => (v * 255) / m)); };
+const vmix = (a, b, k) => vivid(mix(a, b, k));
+const rgba = (h, a) => `rgba(${rgb(h).join(",")},${a})`;
+
+// ---------- солнце и луна (как в web/scenes.js) ----------
+const LAT = 55.75, LON = 37.62;
+function sunTimes(ms, lat, lon) {
+  const mid = new Date(ms); mid.setHours(12, 0, 0, 0);
+  const n = Math.round(mid.getTime() / DAY + 2440587.5 - 2451545 + lon / 360), js = n - lon / 360;
+  const M = (357.5291 + 0.98560028 * js) % 360;
+  const C = 1.9148 * Math.sin(M * RAD) + 0.02 * Math.sin(2 * M * RAD) + 0.0003 * Math.sin(3 * M * RAD);
+  const L = (M + C + 180 + 102.9372) % 360;
+  const jt = js + 0.0053 * Math.sin(M * RAD) - 0.0069 * Math.sin(2 * L * RAD);
+  const dec = Math.asin(Math.sin(L * RAD) * Math.sin(23.4397 * RAD));
+  const cosW = (Math.sin(-0.833 * RAD) - Math.sin(lat * RAD) * Math.sin(dec)) / (Math.cos(lat * RAD) * Math.cos(dec));
+  const toMs = (j) => Math.round((j + 2451545 - 2440587.5) * DAY), noon = toMs(jt);
+  const noonElev = 90 - Math.abs(lat - dec / RAD);
+  if (cosW < -1) return { polar: "day", noon, noonElev };
+  if (cosW > 1) return { polar: "night", noon, noonElev };
+  const w = Math.acos(cosW) / RAD / 360;
+  return { rise: toMs(jt - w), noon, set: toMs(jt + w), noonElev };
+}
+function moonPhase(ms) { const p = ((ms / DAY + 2440587.5 - 2451550.26) / 29.530588853) % 1; return p < 0 ? p + 1 : p; }
+function drawMoon(c, x, y, r, p, color) {
+  c.strokeStyle = color; c.lineWidth = 1;
+  c.beginPath(); c.arc(x, y, r, 0, TAU); c.stroke();
+  const k = Math.cos(TAU * p), right = p < 0.5;
+  if ((1 - k) / 2 < 0.02) return;
+  c.fillStyle = color; c.beginPath();
+  c.arc(x, y, r, -Math.PI / 2, Math.PI / 2, !right);
+  c.ellipse(x, y, Math.max(0.01, r * Math.abs(k)), r, 0, Math.PI / 2, -Math.PI / 2, right ? k > 0 : k <= 0);
+  c.fill();
+}
+
+/** Положение солнца: e ≈ «высота» −1..1 (0 — горизонт, 1 — полдень, −1 — полночь), f — доля светового дня. */
+function solar(ms) {
+  const s = sunTimes(ms, LAT, LON);
+  if (s.polar) return { e: s.polar === "day" ? 0.6 : -0.6, s, f: null };
+  if (ms >= s.rise && ms <= s.set) { const f = (ms - s.rise) / (s.set - s.rise); return { e: Math.sin(Math.PI * f), s, f }; }
+  const a = ms > s.set ? s.set : sunTimes(ms - DAY, LAT, LON).set ?? s.set - DAY;
+  const b = ms > s.set ? sunTimes(ms + DAY, LAT, LON).rise ?? s.rise + DAY : s.rise;
+  return { e: -Math.sin(Math.PI * (ms - a) / (b - a)), s, f: null };
+}
+
+/** «Хронопалитра»: акцент следует за небом. Ключи по высоте солнца; все цвета — с одним каналом 255.
+ *  acc — главный акцент, acc2 — парный, ink — «белый», ночью уходит в лунный, night 0..1. */
+const SKY_KEYS = [
+  [-1, "#5a4bff", "#00d8ff"],   // ночь — индиго
+  [-0.3, "#8c4bff", "#00d8ff"], // поздние сумерки — фиолет
+  [-0.1, "#ff3d8e", "#8c5cff"], // синий час — роза
+  [0, "#ff5a1e", "#ff3d8e"],    // восход/закат — киноварь
+  [0.22, "#ffa200", "#ff4a4a"], // золотой час
+  [0.5, "#00ccff", "#ffb000"],  // день — небо
+  [1, "#00ccff", "#ffb000"],
+];
+const chronoCache = { key: -1, v: null };
+function chrono(ms) {
+  const key = Math.floor(ms / 20000);
+  if (chronoCache.key === key) return chronoCache.v;
+  const { e } = solar(ms);
+  let i = 0;
+  while (i < SKY_KEYS.length - 2 && e > SKY_KEYS[i + 1][0]) i++;
+  const [e0, a0, b0] = SKY_KEYS[i], [e1, a1, b1] = SKY_KEYS[i + 1], k = clamp((e - e0) / (e1 - e0));
+  const night = clamp(-e / 0.3), acc = vmix(a0, a1, k);
+  chronoCache.key = key;
+  return (chronoCache.v = { e, acc, acc2: vmix(b0, b1, k), night, ink: vmix("#ffffff", acc, night * 0.3) });
+}
+
+// ---------- даты по-русски ----------
+const WD = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
+const WD2 = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+const MON = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const MON3 = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+const dateLong = (d) => `${WD[d.getDay()]}, ${d.getDate()} ${MON[d.getMonth()]}`;
+const hm = (ms) => { const d = new Date(ms); return `${P2(d.getHours())}:${P2(d.getMinutes())}`; };
+
+/** Текст по центру/краю; кегль уменьшается, чтобы влезть в maxW. */
+function text(c, s, x, y, px, color, { w = 600, fam = SANS, align = "center", maxW = 228, italic = false } = {}) {
+  const f = (p) => `${italic ? "italic " : ""}${w} ${p}px ${fam}`;
+  c.font = f(px);
+  const tw = c.measureText(s).width;
+  if (tw > maxW) c.font = f(Math.floor((px * maxW) / tw));
+  c.fillStyle = color; c.textAlign = align; c.textBaseline = "alphabetic";
+  c.fillText(s, x, y);
+}
+
+// ---------- «Нить»: однолинейные векторные цифры ----------
+// Каждая цифра — одна линия из N точек, равномерно по длине: их можно морфить точка в точку,
+// рассыпать на частицы, рисовать проволокой (nixie) или точками (радар). Ширина знака — GW высоты.
+const GW = 0.6, GN = 72;
+const GLYPH = (() => {
+  const D = RAD, arc = (cx, cy, rx, ry, a0, a1, n = 24) =>
+    Array.from({ length: n + 1 }, (_, i) => { const a = (a0 + ((a1 - a0) * i) / n) * D; return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)]; });
+  const raw = {
+    0: arc(0.3, 0.5, 0.28, 0.48, -90, 270, 48),
+    1: [[0.1, 0.22], [0.36, 0.02], [0.36, 0.98]],
+    2: [...arc(0.3, 0.27, 0.26, 0.25, 198, 385), [0.03, 0.98], [0.58, 0.98]],
+    3: [...arc(0.29, 0.255, 0.235, 0.235, 205, 450), ...arc(0.29, 0.735, 0.275, 0.255, -90, 160)],
+    4: [[0.46, 0.98], [0.46, 0.02], [0.02, 0.68], [0.6, 0.68]],
+    5: [[0.55, 0.02], [0.12, 0.02], [0.08, 0.47], ...arc(0.3, 0.68, 0.27, 0.3, -140, 155, 28)],
+    6: [...arc(0.33, 0.52, 0.29, 0.5, -55, -180, 18), ...arc(0.3, 0.73, 0.27, 0.25, 180, -180, 30)],
+    7: [[0.02, 0.02], [0.58, 0.02], [0.2, 0.98]],
+    8: [...arc(0.3, 0.255, 0.22, 0.23, 90, 450, 30), ...arc(0.3, 0.735, 0.27, 0.255, -90, 270, 30)],
+  };
+  raw[9] = raw[6].map(([x, y]) => [GW - x, 1 - y]).reverse();
+  const resample = (pts) => {
+    const L = [0];
+    for (let i = 1; i < pts.length; i++) L.push(L[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    const tot = L[L.length - 1], out = [];
+    for (let i = 0, j = 0; i < GN; i++) {
+      const s = (tot * i) / (GN - 1);
+      while (j < pts.length - 2 && L[j + 1] < s) j++;
+      const k = (s - L[j]) / (L[j + 1] - L[j] || 1);
+      out.push([lerp(pts[j][0], pts[j + 1][0], k), lerp(pts[j][1], pts[j + 1][1], k)]);
+    }
+    return out;
+  };
+  const g = {};
+  for (const d in raw) g[d] = resample(raw[d]);
+  return g;
+})();
+const morph = (a, b, k) => a.map((p, i) => [lerp(p[0], b[i][0], k), lerp(p[1], b[i][1], k)]);
+function glyphPath(c, pts, x, y, h, sx = 1) {
+  c.beginPath();
+  for (let i = 0; i < pts.length; i++) { const X = x + pts[i][0] * h * sx, Y = y + pts[i][1] * h; i ? c.lineTo(X, Y) : c.moveTo(X, Y); }
+}
+function strokeGlyph(c, pts, x, y, h, lw, color, sx = 1) {
+  glyphPath(c, pts, x, y, h, sx);
+  c.lineWidth = lw; c.strokeStyle = color; c.lineCap = "round"; c.lineJoin = "round"; c.stroke();
+}
+
+// ---------- 7 сегментов и матрица 5×7 ----------
+const SEGS = ["abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg"];
+/** Путь сегмента s цифры в (x, y, w, h), толщина t: шестигранники, концы сходятся в углах. */
+function segPath(c, s, x, y, w, h, t) {
+  const L = x + t / 2, R = x + w - t / 2, T = y + t / 2, M = y + h / 2, B = y + h - t / 2, g = Math.max(0.8, t * 0.14), q = t / 2;
+  const hz = (x1, x2, yy) => { c.moveTo(x1, yy); c.lineTo(x1 + q, yy - q); c.lineTo(x2 - q, yy - q); c.lineTo(x2, yy); c.lineTo(x2 - q, yy + q); c.lineTo(x1 + q, yy + q); c.closePath(); };
+  const vt = (xx, y1, y2) => { c.moveTo(xx, y1); c.lineTo(xx + q, y1 + q); c.lineTo(xx + q, y2 - q); c.lineTo(xx, y2); c.lineTo(xx - q, y2 - q); c.lineTo(xx - q, y1 + q); c.closePath(); };
+  c.beginPath();
+  ({ a: () => hz(L + g, R - g, T), g: () => hz(L + g, R - g, M), d: () => hz(L + g, R - g, B), f: () => vt(L, T + g, M - g),
+     b: () => vt(R, T + g, M - g), e: () => vt(L, M + g, B - g), c: () => vt(R, M + g, B - g) })[s]();
+}
+const DOTS = {
+  0: "01110 10001 10011 10101 11001 10001 01110", 1: "00100 01100 00100 00100 00100 00100 01110",
+  2: "01110 10001 00001 00010 00100 01000 11111", 3: "11111 00010 00100 00010 00001 10001 01110",
+  4: "00010 00110 01010 10010 11111 00010 00010", 5: "11111 10000 11110 00001 00001 10001 01110",
+  6: "00110 01000 10000 11110 10001 10001 01110", 7: "11111 00001 00010 00100 01000 01000 01000",
+  8: "01110 10001 10001 01110 10001 10001 01110", 9: "01110 10001 10001 01111 00001 00010 01100",
+};
+/** Горящие клетки [col, row] строки цифр от (col0, row0); шаг знака — 6 колонок. */
+function dotCells(str, col0 = 0, row0 = 0) {
+  const out = [];
+  [...str].forEach((ch, n) => DOTS[ch].split(" ").forEach((row, j) => [...row].forEach((v, i) => { if (v === "1") out.push([col0 + n * 6 + i, row0 + j]); })));
+  return out;
+}
+
+// ================= переработка =================
+
+// ---- Барабан (бывш. «Крупные цифры») ----
+SCENES.push({
+  id: "roll", group: G1, name: "Барабан", fps: 30,
+  desc: "Крупные цифры на барабане: новая цифра выкатывается снизу с перелётом, перенос разряда бежит справа налево; двоеточие вспыхивает на каждой секунде, секунды — шкала из 60 рисок. Покой ~1–3% экрана раз в секунду, смена минуты — столбик цифры на 0,6 с.",
+  draw(c, t, S, mem) {
+    const d = S.now, P = chrono(+d), ms = d.getMilliseconds(), sec = d.getSeconds();
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    c.font = `800 100px ${SANS}`;
+    let cw = 0;
+    for (const ch of "0123456789") cw = Math.max(cw, c.measureText(ch).width);
+    const px = Math.floor((100 * 226) / (cw * 0.94 * 4 + 22)), cell = (cw * 0.94 * px) / 100, colon = 0.22 * px;
+    c.font = `800 ${px}px ${SANS}`;
+    const cap = c.measureText("0").actualBoundingBoxAscent, base = Math.round(122 + cap / 2), x0 = (W - cell * 4 - colon) / 2;
+    const xs = [x0, x0 + cell, x0 + 2 * cell + colon, x0 + 3 * cell + colon], s = P2(d.getHours()) + P2(d.getMinutes()), roll = px * 0.9;
+    c.textAlign = "center"; c.textBaseline = "alphabetic"; c.fillStyle = P.ink;
+    for (let i = 0; i < 4; i++) {
+      const m = track(mem, "d" + i, s[i], t), k = prog(m, t, 640, (3 - i) * 90), cx = xs[i] + cell / 2;
+      if (k >= 1 || m.p === m.v) { c.fillText(m.v, cx, base); continue; }
+      c.save(); c.beginPath(); c.rect(xs[i] - 3, base - cap - 3, cell + 6, cap + 6); c.clip();  // окно барабана — ровно по цифре
+      c.fillText(m.p, cx, base - roll * E.inOut(clamp(k * 1.25)));
+      c.fillText(m.v, cx, base + roll * (1 - E.back(k)));
+      c.restore();
+    }
+    const f = Math.exp(-ms / 240), ccx = x0 + 2 * cell + colon / 2, r = px * 0.06 * (1 + 0.15 * f);
+    c.fillStyle = vmix(P.acc, "#ffffff", f * 0.75);
+    for (const fy of [0.28, 0.72]) { c.beginPath(); c.arc(ccx, base - cap * fy, r, 0, TAU); c.fill(); }
+    text(c, dateLong(d), 120, 42, 17, P.acc, { maxW: 216 });
+    // секунды: прошедшие — риски, будущие — точки, текущая растёт; на :00 шкала сворачивается
+    const tx0 = 30, ty = 210, fold = sec === 0 ? 59 * (1 - E.out(clamp(ms / 450))) : 0;
+    for (let i = 0; i < 60; i++) {
+      const x = tx0 + i * 3;
+      if (i === sec) { const hh = 7 + 9 * E.back(clamp(ms / 220)); c.fillStyle = P.ink; c.fillRect(x, ty - hh, 2, hh); continue; }
+      c.fillStyle = P.acc;
+      if (i < sec || (i > 0 && i < fold)) c.fillRect(x, ty - 7, 2, 7);
+      else c.fillRect(x, ty - (i % 5 ? 2 : 4), 2, i % 5 ? 2 : 4);
+    }
+  },
+});
+
+// ---- ВЛИ (бывш. «7-сегмент»): вакуумно-люминесцентный индикатор ----
+SCENES.push({
+  id: "vfd", group: G1, name: "ВЛИ", fps: 30,
+  desc: "Вакуумно-люминесцентный индикатор: каждый сегмент живёт сам — загорается со вспышкой, гаснет с послесвечением люминофора; сетка-катод и нити накала, погашенное — пунктиром. Покой — только секунды (~4% экрана), смена минуты ~10% на 0,5 с.",
+  draw(c, t, S, mem) {
+    const ON = "#00ffd0", FLASH = "#e0fff8", GLOW = "rgba(0,255,208,0.75)", GHOST = "#00ffd0";
+    const d = S.now, ms = d.getMilliseconds();
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    c.save();
+    c.transform(1, 0, -0.07, 1, 0.07 * 120, 0);
+    const digit = (key, ch, x, y, w, h, th, glow) => {
+      const lit = ch == null ? "" : SEGS[ch], st = (mem[key] ??= {});
+      for (const s of "abcdefg") {
+        const want = lit.includes(s), o = (st[s] ??= { on: want, t0: -1e9 });
+        if (o.on !== want) { o.on = want; o.t0 = t; }
+        const age = t - o.t0;
+        let col = null;
+        if (o.on) col = age < 60 ? FLASH : age < 260 ? mix(FLASH, ON, (age - 60) / 200) : ON;
+        else { const v = Math.exp(-age / 140); if (v > 0.07) col = mix(BG, ON, v * 0.85); }
+        segPath(c, s, x, y, w, h, th);
+        if (col) { c.shadowColor = GLOW; c.shadowBlur = glow; c.fillStyle = col; c.fill(); c.shadowBlur = 0; }
+        else { c.setLineDash([1, 3]); c.lineWidth = 1; c.strokeStyle = GHOST; c.stroke(); c.setLineDash([]); }
+      }
+    };
+    const hh = P2(d.getHours()), mm = P2(d.getMinutes()), ss = P2(d.getSeconds());
+    const X = [3, 57, 128, 182];
+    [...hh + mm].forEach((ch, i) => digit("m" + i, ch, X[i], 30, 45, 96, 11, 10));
+    // двоеточие: горит полсекунды, гаснет с послесвечением
+    const cv = ms < 500 ? 1 : Math.exp(-(ms - 500) / 140);
+    for (const cy of [60, 96]) {
+      c.beginPath(); c.moveTo(115, cy - 6); c.lineTo(121, cy); c.lineTo(115, cy + 6); c.lineTo(109, cy); c.closePath();
+      if (cv > 0.07) { c.shadowColor = GLOW; c.shadowBlur = 8; c.fillStyle = ms < 60 ? FLASH : mix(BG, ON, cv); c.fill(); c.shadowBlur = 0; }
+      else { c.setLineDash([1, 3]); c.strokeStyle = GHOST; c.lineWidth = 1; c.stroke(); c.setLineDash([]); }
+    }
+    // нижний ряд: число.месяц слева, секунды справа
+    const dd = P2(d.getDate()), mo = P2(d.getMonth() + 1);
+    [dd[0], dd[1], mo[0], mo[1]].forEach((ch, i) => digit("d" + i, ch, 14 + i * 27 + (i > 1 ? 10 : 0), 148, 22, 42, 5.5, 6));
+    c.beginPath(); c.arc(73, 187, 2.6, 0, TAU); c.fillStyle = ON; c.fill();
+    [...ss].forEach((ch, i) => digit("s" + i, ch, 170 + i * 30, 148, 24, 42, 5.5, 6));
+    c.restore();
+    // аннунциаторы дня недели: сегодняшний горит, остальные — точки
+    const today = (d.getDay() + 6) % 7, names = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+    names.forEach((n, i) => {
+      const x = 22 + i * 32.6;
+      if (i === today) { c.shadowColor = GLOW; c.shadowBlur = 8; text(c, n, x, 222, 15, ON, { w: 700 }); c.shadowBlur = 0; }
+      else { c.fillStyle = ON; c.fillRect(Math.round(x) - 1, 216, 2, 2); }
+    });
+    // сетка и нити накала поверх свечения
+    c.fillStyle = "rgba(0,0,0,0.34)";
+    for (let y = 26; y < 232; y += 3) c.fillRect(0, y, W, 1);
+    for (let x = 0; x < W; x += 3) c.fillRect(x, 26, 1, 206);
+    c.fillStyle = "rgba(0,0,0,0.75)";
+    for (const y of [55, 101, 171]) c.fillRect(4, y, 232, 1);
+  },
+});
+
+// ---- Хронограф (бывш. «Аналог») ----
+SCENES.push({
+  id: "chrono", group: G1, name: "Хронограф", fps: 30,
+  desc: "Плавная секундная стрелка с хвостом-шлейфом, риски вспыхивают, когда она проходит; стрелки-скелеты со светомассой, окно даты и 24-часовой подциферблат с дугой светового дня. Цвет — по высоте солнца. Шлейф и стрелка — ~18% экрана каждый кадр при 30 fps (можно 15).",
+  draw(c, t, S) {
+    const d = S.now, P = chrono(+d), cx = 120, cy = 120;
+    const sec = d.getSeconds() + d.getMilliseconds() / 1000, min = d.getMinutes() + sec / 60, hr = (d.getHours() % 12) + min / 60;
+    const ang = (turn) => turn * TAU - Math.PI / 2, at = (a, r) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    // 24-часовой подциферблат: день — дуга, ночь — точки, сейчас — точка
+    const sub = { x: 120, y: 172, r: 19 }, sol = solar(+d), a24 = (ms) => { const q = new Date(ms); return ((q.getHours() + q.getMinutes() / 60) / 24) * TAU + Math.PI / 2; };
+    if (sol.s.rise) {
+      c.strokeStyle = P.acc2; c.lineWidth = 2.5; c.lineCap = "round";
+      c.beginPath(); c.arc(sub.x, sub.y, sub.r, a24(sol.s.rise), a24(sol.s.set)); c.stroke();
+    }
+    c.fillStyle = P.acc2;
+    for (let i = 0; i < 24; i++) { const a = (i / 24) * TAU; c.fillRect(Math.round(sub.x + Math.cos(a) * sub.r) - 0.5, Math.round(sub.y + Math.sin(a) * sub.r) - 0.5, 1, 1); }
+    { const a = a24(+d); c.fillStyle = P.ink; c.beginPath(); c.arc(sub.x + Math.cos(a) * (sub.r - 6), sub.y + Math.sin(a) * (sub.r - 6), 2.5, 0, TAU); c.fill(); }
+    // окно даты на 3 часах, день недели на 12
+    c.strokeStyle = P.acc2; c.lineWidth = 1.5; c.beginPath(); c.roundRect(160.5, 109.5, 28, 22, 3); c.stroke();
+    text(c, String(d.getDate()), 174.5, 126, 15, P.ink, { w: 700 });
+    text(c, WD2[d.getDay()], 120, 70, 14, P.acc, { w: 600 });
+    // шлейф секундной
+    const sa = ang(sec / 60), span = 70 * RAD;
+    const g = c.createConicGradient(sa - span, cx, cy);
+    g.addColorStop(0, rgba(P.acc, 0)); g.addColorStop(span / TAU, rgba(P.acc, 0.32)); g.addColorStop(span / TAU + 0.001, rgba(P.acc, 0)); g.addColorStop(1, rgba(P.acc, 0));
+    c.fillStyle = g; c.beginPath(); c.moveTo(cx, cy); c.arc(cx, cy, 104, sa - span, sa); c.closePath(); c.fill();
+    // риски: вспыхивают за стрелкой и остывают
+    for (let i = 0; i < 60; i++) {
+      const a = ang(i / 60), behind = (sec - i + 60) % 60, gl = behind < 8 ? Math.exp(-behind / 1.8) : 0;
+      if (i % 5 === 0) {
+        c.strokeStyle = gl > 0.05 ? vmix(P.ink, P.acc, gl) : P.ink; c.lineWidth = i ? 3 : 4; c.lineCap = "butt";
+        c.beginPath(); c.moveTo(...at(a, 95)); c.lineTo(...at(a, 111)); c.stroke();
+      } else {
+        c.fillStyle = gl > 0.05 ? vmix(P.acc, "#ffffff", gl * 0.6) : P.acc;
+        const [x, y] = at(a, 106); c.beginPath(); c.arc(x, y, 1.1 + 1.6 * gl, 0, TAU); c.fill();
+      }
+    }
+    // стрелки-скелеты со светомассой
+    const hand = (a, len, wd) => {
+      const ux = Math.cos(a), uy = Math.sin(a), nx = -uy, ny = ux, b = len * 0.22;
+      c.beginPath(); c.moveTo(cx - ux * 9, cy - uy * 9);
+      c.lineTo(cx + ux * b + nx * wd, cy + uy * b + ny * wd); c.lineTo(cx + ux * len, cy + uy * len);
+      c.lineTo(cx + ux * b - nx * wd, cy + uy * b - ny * wd); c.closePath();
+      c.fillStyle = BG; c.fill(); c.strokeStyle = P.ink; c.lineWidth = 2; c.lineJoin = "round"; c.stroke();
+      c.strokeStyle = P.acc2; c.lineWidth = 2.5; c.lineCap = "round";
+      c.beginPath(); c.moveTo(cx + ux * len * 0.36, cy + uy * len * 0.36); c.lineTo(cx + ux * len * 0.82, cy + uy * len * 0.82); c.stroke();
+    };
+    hand(ang(hr / 12), 60, 8.5);
+    hand(ang(min / 60), 92, 6.5);
+    c.strokeStyle = P.acc; c.lineWidth = 1.6; c.lineCap = "round";
+    c.beginPath(); c.moveTo(...at(sa, -24)); c.lineTo(...at(sa, 102)); c.stroke();
+    c.beginPath(); c.arc(...at(sa, -17), 4, 0, TAU); c.stroke();
+    c.fillStyle = P.acc; c.beginPath(); c.arc(cx, cy, 4.5, 0, TAU); c.fill();
+    c.fillStyle = BG; c.beginPath(); c.arc(cx, cy, 1.6, 0, TAU); c.fill();
+  },
+});
+
+// ---- Табло (бывш. Flip) ----
+SCENES.push({
+  id: "flap", group: G1, name: "Перекидное табло", fps: 30,
+  desc: "Настоящий перекид: верхний лепесток падает с затенением, нижний ложится и пружинит; разряды срываются с задержкой справа налево, секунды — маленькие карточки. Карточки цвета неба, цифры чёрные. Покой ~2% (секунды), смена минуты — карточка на 0,6 с.",
+  draw(c, t, S, mem) {
+    const INKC = "#000000";
+    const d = S.now, P = chrono(+d), CARD = P.acc;
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    const half = (x, y, w, h, ch, bottom, s, shade, px, blank) => {
+      const hy = y + h / 2;
+      c.save();
+      c.beginPath(); c.rect(x - 1, bottom ? hy + 1 : y - 1, w + 2, h / 2); c.clip();
+      c.translate(0, hy); c.scale(1, Math.max(0.001, s)); c.translate(0, -hy);
+      c.fillStyle = shade ? mix(CARD, "#000000", shade) : CARD;
+      c.beginPath(); c.roundRect(x, y, w, h, Math.max(3, w * 0.1)); c.fill();
+      if (!blank) {
+        c.font = `800 ${px}px ${SANS}`; c.textAlign = "center"; c.textBaseline = "alphabetic";
+        const cap = c.measureText("0").actualBoundingBoxAscent;
+        c.fillStyle = INKC; c.fillText(ch, x + w / 2, hy + cap / 2);
+      }
+      c.restore();
+    };
+    const card = (key, ch, x, y, w, h, px, F, B, delay) => {
+      const m = track(mem, key, ch, t), tau = t - m.t0 - delay;
+      if (m.p === m.v || tau >= F + B) { half(x, y, w, h, m.v, 0, 1, 0, px); half(x, y, w, h, m.v, 1, 1, 0, px); return; }
+      if (tau < 0) { half(x, y, w, h, m.p, 0, 1, 0, px); half(x, y, w, h, m.p, 1, 1, 0, px); return; }
+      half(x, y, w, h, m.v, 0, 1, 0, px);                   // за падающим лепестком — уже новая верхушка
+      if (tau < F) {
+        const phi = Math.PI * (tau / F) ** 1.5;              // падает с ускорением
+        half(x, y, w, h, m.p, 1, 1, 0.35 * Math.sin(phi), px);
+        if (phi < Math.PI / 2) half(x, y, w, h, m.p, 0, Math.cos(phi), 0.65 * Math.sin(phi), px);
+        else half(x, y, w, h, m.v, 1, -Math.cos(phi), 0.6 * Math.sin(phi), px);
+      } else {
+        const k = (tau - F) / B, s = 1 - 0.16 * Math.abs(Math.sin(k * TAU * 0.75)) * (1 - k);
+        half(x, y, w, h, "", 1, 1, 0.7, px, true);
+        half(x, y, w, h, m.v, 1, s, 0, px);
+      }
+    };
+    const s = P2(d.getHours()) + P2(d.getMinutes()), X = [7, 62, 128, 183];
+    for (let i = 0; i < 4; i++) card("c" + i, s[i], X[i], 38, 50, 84, 66, 380, 260, (3 - i) * 110);
+    c.fillStyle = P.ink;
+    for (const y of [68, 92]) { c.beginPath(); c.arc(120, y, 3.5, 0, TAU); c.fill(); }
+    text(c, dateLong(d), 120, 154, 16, P.ink, { maxW: 220 });
+    const ss = P2(d.getSeconds());
+    card("s0", ss[0], 94, 174, 25, 40, 28, 240, 160, 70);
+    card("s1", ss[1], 122, 174, 25, 40, 28, 240, 160, 0);
+  },
+});
+
+// ---- Газоразрядные (бывш. Nixie) ----
+SCENES.push({
+  id: "nixie2", group: G1, name: "Газоразрядные лампы", fps: 30,
+  desc: "Лампы ИН-14: проволочные цифры «Нить» со свечением, за ними — стопка погашенных катодов и сетка анода. При смене лампа прокручивает катоды (как настоящие часы от отравления катодов) и мерцает; между парами пульсируют неоновые точки. Покой — точки (~2%), смена — лампа на 0,5 с.",
+  draw(c, t, S, mem) {
+    const NEON = "#ff6a00", CORE = "#ffd9b0", WIRE = "#ff9a3d";
+    const GLASS = mix(BG, NEON, 0.3), MESH = mix(BG, NEON, 0.13), DEAD = mix(BG, NEON, 0.22);
+    const d = S.now, ms = d.getMilliseconds();
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    const s = P2(d.getHours()) + P2(d.getMinutes()), X = [7, 61, 129, 183], ty = 36, tw = 50, th = 138;
+    const gh = 84, sx = 0.78, gy = ty + 30;
+    for (let i = 0; i < 4; i++) {
+      const x = X[i], gx = x + (tw - gh * GW * sx) / 2;
+      // стекло, блик, сетка анода
+      c.save();
+      c.beginPath(); c.roundRect(x, ty, tw, th, [25, 25, 7, 7]);
+      c.strokeStyle = GLASS; c.lineWidth = 1.2; c.stroke();
+      c.clip();
+      c.strokeStyle = MESH; c.lineWidth = 1;
+      for (let k = -th; k < tw + th; k += 6) {
+        c.beginPath(); c.moveTo(x + k, ty + 14); c.lineTo(x + k + th * 0.58, ty + th - 10); c.stroke();
+        c.beginPath(); c.moveTo(x + k, ty + th - 10); c.lineTo(x + k + th * 0.58, ty + 14); c.stroke();
+      }
+      c.restore();
+      c.strokeStyle = mix(BG, WIRE, 0.4); c.lineWidth = 1.5; c.lineCap = "round";
+      c.beginPath(); c.arc(x + 25, ty + 25, 19, Math.PI * 1.08, Math.PI * 1.38); c.stroke();
+      // ножки
+      c.fillStyle = GLASS;
+      for (let p = 0; p < 4; p++) c.fillRect(x + 12 + p * 9, ty + th + 2, 2, 7);
+      // какой катод горит: при смене — прокрутка
+      const m = track(mem, "n" + i, s[i], t), tau = t - m.t0 - (3 - i) * 120;
+      let dig = m.v, b = 1;
+      if (m.p !== m.v && tau < 0) dig = m.p;
+      else if (m.p !== m.v && tau < 520) { const n = Math.floor(tau / 45); dig = String(Math.floor(hash(n * 31 + i * 7 + m.t0) * 10)); b = 0.55 + 0.45 * hash(n * 13 + i); }
+      for (let k = 0; k <= 9; k++) if (String(k) !== dig) strokeGlyph(c, GLYPH[k], gx, gy, gh, 1, DEAD, sx);
+      c.save();
+      c.shadowColor = NEON; c.shadowBlur = 16 * b;
+      strokeGlyph(c, GLYPH[dig], gx, gy, gh, 6, rgba(NEON, 0.5 * b), sx);
+      c.shadowBlur = 6 * b;
+      strokeGlyph(c, GLYPH[dig], gx, gy, gh, 2.8, b < 1 ? mix(BG, WIRE, b) : WIRE, sx);
+      c.shadowBlur = 0;
+      strokeGlyph(c, GLYPH[dig], gx, gy, gh, 1.2, CORE, sx);
+      c.restore();
+    }
+    // неоновые точки ИН-3: вспышка на каждой секунде
+    const pb = 0.3 + 0.7 * Math.exp(-ms / 380);
+    for (const y of [86, 126]) {
+      c.strokeStyle = GLASS; c.lineWidth = 1; c.beginPath(); c.arc(120, y, 5.5, 0, TAU); c.stroke();
+      c.save(); c.shadowColor = NEON; c.shadowBlur = 10 * pb;
+      c.fillStyle = mix(BG, WIRE, pb); c.beginPath(); c.arc(120, y, 2.6, 0, TAU); c.fill(); c.restore();
+    }
+    text(c, dateLong(d), 120, 214, 15, WIRE, { w: 500, maxW: 220 });
+  },
+});
+
+// ---- Пересыпание (бывш. «Точечная матрица») ----
+SCENES.push({
+  id: "pour", group: G1, name: "Пересыпание", fps: 30,
+  desc: "Матрица 5×7, часы над минутами: при смене горящие точки сами перелетают в новые места дугой, лишние осыпаются вниз, недостающие падают сверху с отскоком; секунды и число — мелкой матрицей. Покой 0, каждую секунду ~6%, смена минуты ~40% на 0,8 с.",
+  draw(c, t, S, mem) {
+    const d = S.now, P = chrono(+d);
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    const group = (key, str, cols, rows, ox, oy, p, rad, col, dur, cells) => {
+      const g = (mem[key] ??= { str, lit: new Set(cells.map(String)), parts: [], t0: -1e9 });
+      const px = (cr) => [ox + cr[0] * p + p / 2, oy + cr[1] * p + p / 2];
+      if (g.str !== str) {
+        const nu = new Set(cells.map(String)), oldOnly = [...g.lit].filter((k) => !nu.has(k)).map((k) => k.split(",").map(Number));
+        const newOnly = cells.filter((cr) => !g.lit.has(String(cr))).sort((a, b) => a[0] - b[0]);
+        g.stay = [...g.lit].filter((k) => nu.has(k)).map((k) => k.split(",").map(Number));
+        g.parts = [];
+        for (const n of newOnly) {
+          let bi = -1, bd = 1e9;
+          oldOnly.forEach((o, i) => { if (o) { const dd = Math.hypot(o[0] - n[0], (o[1] - n[1]) * 1.3); if (dd < bd) { bd = dd; bi = i; } } });
+          if (bi >= 0) { g.parts.push({ type: "move", a: px(oldOnly[bi]), b: px(n), delay: oldOnly[bi][0] * 22 }); oldOnly[bi] = null; }
+          else g.parts.push({ type: "drop", b: px(n), h: 40 + 50 * hash(n[0] * 17 + n[1]), delay: n[0] * 22 });
+        }
+        for (const o of oldOnly) if (o) g.parts.push({ type: "fall", a: px(o), delay: o[0] * 15, vx: (hash(o[0] * 7 + o[1]) - 0.5) * 0.05 });
+        g.lit = nu; g.str = str; g.t0 = t;
+      }
+      // погашенные — однопиксельные точки того же цвета
+      c.fillStyle = col;
+      for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) { const [x, y] = px([i, j]); c.fillRect(Math.round(x), Math.round(y), 1, 1); }
+      const dot = (x, y) => { c.beginPath(); c.arc(x, y, rad, 0, TAU); c.fill(); };
+      const tau = t - g.t0;
+      if (tau > dur + 900) { for (const k of g.lit) dot(...px(k.split(",").map(Number))); return; }
+      for (const cr of g.stay) dot(...px(cr));
+      for (const q of g.parts) {
+        const k = clamp((tau - q.delay) / dur);
+        if (q.type === "move") { const e = E.inOut(k), lift = Math.min(28, Math.hypot(q.b[0] - q.a[0], q.b[1] - q.a[1]) * 0.45); dot(lerp(q.a[0], q.b[0], e), lerp(q.a[1], q.b[1], e) - Math.sin(Math.PI * k) * lift); }
+        else if (q.type === "drop") { if (k > 0) dot(q.b[0], q.b[1] - q.h * (1 - E.bounce(k))); }
+        else { const tt = Math.max(0, tau - q.delay); const y = q.a[1] + 0.0009 * tt * tt; if (y < H + 10) dot(q.a[0] + q.vx * tt, y); }
+      }
+    };
+    const hh = P2(d.getHours()), mm = P2(d.getMinutes());
+    group("main", hh + mm, 11, 16, 14, 16, 13, 5.3, P.acc, 650, [...dotCells(hh, 0, 0), ...dotCells(mm, 0, 9)]);
+    const dd = P2(d.getDate()), ss = P2(d.getSeconds());
+    group("date", dd, 11, 7, 175, 16, 5, 2.1, P.acc2, 380, dotCells(dd));
+    group("sec", ss, 11, 7, 175, 189, 5, 2.1, P.ink, 380, dotCells(ss));
+    text(c, MON3[d.getMonth()], 202, 72, 15, P.acc2, { w: 600 });
+    text(c, WD2[d.getDay()], 202, 176, 15, P.ink, { w: 600 });
+  },
+});
+
+// ---- Небосвод (бывш. «Солнце») ----
+SCENES.push({
+  id: "sky", group: G1, name: "Небосвод", fps: 12,
+  desc: "Настоящее небо над силуэтом города: цвет по высоте солнца, солнце идёт по зимней или летней дуге, ночью — луна в фазе, мерцающие звёзды, падающие звёзды и окна, которые зажигаются и гаснут. Время, восход и закат — на земле. День ~1%, ночь ~6% экрана при 12 fps.",
+  draw(c, t, S, mem) {
+    const KEYS = [ // высота, зенит, горизонт
+      [-1, "#000000", "#04031a"], [-0.25, "#000000", "#0d0838"], [-0.08, "#05052a", "#6a1a6a"],
+      [0, "#0d1660", "#ff5a2a"], [0.12, "#1438a0", "#ff9a3a"], [0.35, "#0a46c8", "#3aa8ff"], [1, "#0646d4", "#5cc0ff"],
+    ];
+    const WIN = "#ffc23a", HZ = 146;
+    const d = S.now, now = +d, P = chrono(now), sol = solar(now), e = sol.e;
+    let i = 0;
+    while (i < KEYS.length - 2 && e > KEYS[i + 1][0]) i++;
+    const k = clamp((e - KEYS[i][0]) / (KEYS[i + 1][0] - KEYS[i][0])), top = mix(KEYS[i][1], KEYS[i + 1][1], k), hor = mix(KEYS[i][2], KEYS[i + 1][2], k);
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    const g = c.createLinearGradient(0, 0, 0, HZ);
+    g.addColorStop(0, top); g.addColorStop(0.6, mix(top, hor, 0.35)); g.addColorStop(1, hor);
+    c.fillStyle = g; c.fillRect(0, 0, W, HZ);
+    // звёзды
+    const star = clamp(-e / 0.15);
+    if (star > 0) {
+      for (let n = 0; n < 48; n++) {
+        const x = Math.floor(hash(n) * W), y = Math.floor(hash(n + 99) * (HZ - 30)), big = hash(n + 7) > 0.85;
+        const tw = n % 3 === 0 ? 0.55 + 0.45 * Math.sin(t * 0.0025 * (1 + hash(n + 3)) + n) : 1, a = star * tw;
+        if (a < 0.15) continue;
+        c.fillStyle = rgba(n % 5 === 0 ? "#ffe9b0" : "#d8e4ff", a);
+        if (big) { c.fillRect(x - 1, y, 3, 1); c.fillRect(x, y - 1, 1, 3); } else c.fillRect(x, y, 1, 1);
+      }
+      // падающая звезда раз в ~15 с
+      const sl = Math.floor(t / 15000), st = t - sl * 15000;
+      if (st < 700 && star > 0.6) {
+        const sx = 30 + hash(sl) * 140, sy = 10 + hash(sl + 5) * 50, q = st / 700;
+        const hx = sx + q * 70, hy = sy + q * 28, gr = c.createLinearGradient(hx - 26, hy - 10, hx, hy);
+        gr.addColorStop(0, "rgba(255,255,255,0)"); gr.addColorStop(1, `rgba(255,255,255,${1 - q})`);
+        c.strokeStyle = gr; c.lineWidth = 1.2; c.beginPath(); c.moveTo(hx - 26, hy - 10); c.lineTo(hx, hy); c.stroke();
+      }
+    }
+    // солнце по дуге: высота в полдень — по сезону
+    if (sol.f != null) {
+      const elev = sol.s.noonElev * Math.sin(Math.PI * sol.f), x = 16 + sol.f * 208, y = HZ - 15 * Math.sqrt(Math.max(0, elev)) - 2;
+      const low = clamp(elev / 12), core = mix("#ff7a2a", "#fff6d8", low);
+      const hg = c.createRadialGradient(x, y, 4, x, y, 40);
+      hg.addColorStop(0, rgba(core, 0.5)); hg.addColorStop(1, rgba(core, 0));
+      c.fillStyle = hg; c.fillRect(x - 40, y - 40, 80, 80);
+      c.fillStyle = core; c.beginPath(); c.arc(x, y, 9, 0, TAU); c.fill();
+    }
+    if (e < 0.08) drawMoon(c, 196, 34, 11, moonPhase(now), "#fff0c8");
+    // город: силуэты на горизонте, окна ночью
+    let x = -4, b = 0;
+    while (x < W) {
+      const bw = 7 + Math.floor(hash(b * 3 + 1) * 13), bh = 5 + Math.floor(hash(b * 3 + 2) ** 1.6 * 30);
+      c.fillStyle = BG; c.fillRect(x, HZ - bh, bw, bh + 1);
+      if (hash(b + 300) > 0.82) c.fillRect(x + Math.floor(bw / 2), HZ - bh - 7, 1, 7);
+      if (e < 0.05) {
+        c.fillStyle = WIN;
+        for (let wy = HZ - bh + 3; wy < HZ - 2; wy += 4) for (let wx = x + 2; wx < x + bw - 2; wx += 3) {
+          const id = b * 997 + wx * 13 + wy, per = 6000 + hash(id) * 20000, ph = Math.floor((t + hash(id + 1) * per) / per);
+          if (hash(id * 3 + ph) < 0.22 * clamp(-e / 0.05 + 0.3)) c.fillRect(wx, wy, 1, 1);
+        }
+      }
+      x += bw + (hash(b + 50) > 0.7 ? 2 : 0); b++;
+    }
+    c.fillStyle = P.acc; c.fillRect(0, HZ, W, 1);
+    // земля: время и солнце
+    c.font = `300 64px ${SANS}`; c.fillStyle = P.ink; c.textAlign = "center";
+    c.fillText(`${P2(d.getHours())}:${P2(d.getMinutes())}`, 120, 208);
+    if (sol.s.rise) {
+      text(c, `↑ ${hm(sol.s.rise)}`, 14, 232, 15, P.acc, { align: "left" });
+      text(c, `${hm(sol.s.set)} ↓`, 226, 232, 15, P.acc, { align: "right" });
+      const dl = Math.round((sol.s.set - sol.s.rise) / 60000);
+      text(c, `${Math.floor(dl / 60)} ч ${P2(dl % 60)}`, 120, 232, 13, P.acc2, { w: 500 });
+    }
+  },
+});
+
+// ================= новые =================
+
+// ---- Ртуть ----
+SCENES.push({
+  id: "mercury", group: G2, name: "Ртуть", fps: 30,
+  desc: "Цифры-трубки «Нить» с бликом: при смене одна цифра перетекает в другую точка в точку, с упругим перелётом и вздутием, как капля ртути. Часы над минутами во всю высоту, секунды перетекают в колонке справа. Покой ~4% экрана раз в секунду, смена минуты ~20% на 0,9 с.",
+  draw(c, t, S, mem) {
+    const d = S.now, P = chrono(+d);
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    const HI = vmix(P.acc, "#ffffff", 0.7);
+    const tube = (key, ch, x, y, h, lw, dur) => {
+      const m = track(mem, key, ch, t), k = prog(m, t, dur);
+      const pts = k >= 1 ? GLYPH[m.v] : morph(GLYPH[m.p], GLYPH[m.v], E.spring(k)), sw = 1 + 0.35 * Math.sin(Math.PI * Math.min(1, k * 1.4)) * (k < 1);
+      strokeGlyph(c, pts, x, y, h, lw * sw, P.acc);
+      strokeGlyph(c, pts, x - lw * 0.12, y - lw * 0.16, h, lw * 0.3 * sw, HI);
+    };
+    const s = P2(d.getHours()) + P2(d.getMinutes()), h = 94, X = [20, 96];
+    for (let i = 0; i < 4; i++) tube("m" + i, s[i], X[i % 2], i < 2 ? 21 : 126, h, 13, 950);
+    const ss = P2(d.getSeconds());
+    tube("s0", ss[0], 176, 102, 38, 5.5, 520);
+    tube("s1", ss[1], 205, 102, 38, 5.5, 520);
+    text(c, String(d.getDate()), 203, 48, 28, P.acc2, { w: 700 });
+    text(c, MON3[d.getMonth()], 203, 68, 15, P.ink, { w: 500 });
+    text(c, WD2[d.getDay()], 203, 214, 15, P.ink, { w: 500 });
+  },
+});
+
+// ---- Орбиты ----
+SCENES.push({
+  id: "orbits", group: G2, name: "Орбиты", fps: 30,
+  desc: "Часовая система: окольцованная планета-час, планета-минута со своим спутником и комета-секунда с хвостом из гаснущих точек; на смене минуты от планеты расходится волна. Орбиты — пунктиром, время цифрами в центре. Комета и спутник ~5% экрана каждый кадр, 30 fps.",
+  draw(c, t, S, mem) {
+    const d = S.now, P = chrono(+d), cx = 120, cy = 120;
+    const sec = d.getSeconds() + d.getMilliseconds() / 1000, min = d.getMinutes() + sec / 60, hr = (d.getHours() % 12) + min / 60;
+    const ang = (turn) => turn * TAU - Math.PI / 2, at = (a, r) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    // далёкие звёзды в углах
+    c.fillStyle = P.ink;
+    for (let n = 0; n < 40; n++) { const x = hash(n + 500) * W, y = hash(n + 600) * H; if (Math.hypot(x - cx, y - cy) > 116) c.fillRect(Math.floor(x), Math.floor(y), 1, 1); }
+    const orbit = (r, col, step) => { c.fillStyle = col; for (let a = 0; a < 360; a += step) { const [x, y] = at(a * RAD, r); c.fillRect(Math.round(x), Math.round(y), 1, 1); } c.fillRect(cx - 0.5, cy - r - 3, 1, 6); };
+    orbit(56, P.acc2, 6); orbit(82, P.ink, 4); orbit(108, P.acc, 3);
+    // часовая планета с кольцом
+    const [hx, hy] = at(ang(hr / 12), 56);
+    c.strokeStyle = P.acc2; c.lineWidth = 1.5;
+    c.beginPath(); c.ellipse(hx, hy, 13, 3.8, -0.35, Math.PI, TAU); c.stroke();
+    c.fillStyle = P.acc2; c.beginPath(); c.arc(hx, hy, 7, 0, TAU); c.fill();
+    c.beginPath(); c.ellipse(hx, hy, 13, 3.8, -0.35, 0, Math.PI); c.stroke();
+    // минутная планета и спутник
+    const [mx, my] = at(ang(min / 60), 82);
+    const mm = track(mem, "min", d.getMinutes(), t), rk = prog(mm, t, 900);
+    if (rk < 1) { c.strokeStyle = rgba(P.ink, 1 - rk); c.lineWidth = 2 * (1 - rk) + 0.5; c.beginPath(); c.arc(mx, my, 7 + 34 * E.out(rk), 0, TAU); c.stroke(); }
+    c.fillStyle = P.ink; c.beginPath(); c.arc(mx, my, 6, 0, TAU); c.fill();
+    const ma = t * 0.0021;
+    c.fillStyle = P.acc; c.beginPath(); c.arc(mx + Math.cos(ma) * 12, my + Math.sin(ma) * 12, 2, 0, TAU); c.fill();
+    // комета-секунда
+    for (let n = 22; n >= 0; n--) {
+      const [x, y] = at(ang(sec / 60) - n * 1.5 * RAD, 108);
+      c.fillStyle = P.acc; c.beginPath(); c.arc(x, y, n ? 2.6 * (1 - n / 24) + 0.4 : 4, 0, TAU); c.fill();
+    }
+    // волна на новом часе — из центра
+    const hh = track(mem, "hour", d.getHours(), t), hk = prog(hh, t, 1400);
+    if (hk < 1) { c.strokeStyle = rgba(P.acc2, 1 - hk); c.lineWidth = 2; c.beginPath(); c.arc(cx, cy, 30 + 90 * E.out(hk), 0, TAU); c.stroke(); }
+    c.font = `700 31px ${SANS}`; c.textAlign = "center"; c.fillStyle = P.ink;
+    c.fillText(`${P2(d.getHours())}:${P2(d.getMinutes())}`, cx, cy + 9);
+    text(c, `${d.getDate()} ${MON3[d.getMonth()]}`, cx, cy + 29, 13, P.acc, { w: 600 });
+    text(c, WD2[d.getDay()], cx, cy - 22, 13, P.acc2, { w: 600 });
+  },
+});
+
+// ---- Словами ----
+SCENES.push({
+  id: "words", group: G2, name: "Словами", fps: 30,
+  desc: "Время, как его говорят: «без четверти десять», «двадцать минут шестого», «полночь». Типографика Georgia, час — курсивом в цвет неба; при смене старые буквы улетают вверх по одной, новые поднимаются следом, неизменные строки стоят. Покой 0, смена минуты ~50% на 0,8 с.",
+  draw(c, t, S, mem) {
+    const NOM = ["", "час", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять", "десять", "одиннадцать", "двенадцать"];
+    const GEN = ["", "первого", "второго", "третьего", "четвёртого", "пятого", "шестого", "седьмого", "восьмого", "девятого", "десятого", "одиннадцатого", "двенадцатого"];
+    const N = ["", "одна", "две", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять", "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать", "пятнадцать", "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать"];
+    const BEZ = ["", "минуты", "двух", "трёх", "четырёх", "пяти", "шести", "семи", "восьми", "девяти", "десяти", "одиннадцати", "двенадцати", "тринадцати", "четырнадцати", "пятнадцати", "шестнадцати", "семнадцати", "восемнадцати", "девятнадцати", "двадцати"];
+    const d = S.now, P = chrono(+d), h = d.getHours(), m = d.getMinutes();
+    const phrase = () => {
+      if (m === 0 && h === 0) return [["полночь", "h"]];
+      if (m === 0 && h === 12) return [["полдень", "h"]];
+      const h12 = h % 12 || 12, nx = (h12 % 12) + 1;
+      if (m === 0) return [["ровно", "s"], [NOM[h12], "h"]];
+      if (m === 15) return [["четверть", "m"], [GEN[nx], "h"]];
+      if (m === 30) return [["половина", "m"], [GEN[nx], "h"]];
+      if (m === 45) return [["без четверти", "m"], [NOM[nx], "h"]];
+      if (m > 40) return [["без " + BEZ[60 - m], "m"], [NOM[nx], "h"]];
+      const num = m < 20 ? N[m] : (m < 30 ? "двадцать" : "тридцать") + (m % 10 ? " " + N[m % 10] : "");
+      const a = m % 10, noun = m > 10 && m < 15 ? "минут" : a === 1 ? "минута" : a >= 2 && a <= 4 ? "минуты" : "минут";
+      return [[num, "m"], [noun, "s"], [GEN[nx], "h"]];
+    };
+    const key = `${h}:${m}`;
+    if (mem.key !== key) {
+      const ROLE = { h: { max: 60, fam: SERIF, italic: true, col: "acc" }, m: { max: 38, fam: SERIF, italic: false, col: "ink" }, s: { max: 26, fam: SERIF, italic: true, col: "ink" } };
+      const lines = phrase().map(([s, r]) => {
+        const R = ROLE[r], f = (px) => `${R.italic ? "italic " : ""}400 ${px}px ${R.fam}`;
+        c.font = f(100);
+        const px = Math.min(R.max, Math.floor((100 * 212) / c.measureText(s).width));
+        c.font = f(px);
+        const xs = [];
+        for (let i = 0; i <= s.length; i++) xs.push(c.measureText(s.slice(0, i)).width);
+        return { s, r, px, font: f(px), col: R.col, xs };
+      });
+      let y = 0;
+      lines.forEach((L) => { const lh = ROLE[L.r].max; L.y = y + lh * 0.8; y += lh * 1.08; });
+      const off = 108 - y / 2;
+      lines.forEach((L) => { L.y = Math.round(L.y + off); });
+      mem.old = mem.lines || [];
+      mem.lines = lines; mem.key = key; mem.t0 = mem.lines && mem.old.length ? t : -1e9;
+    }
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    const tau = t - mem.t0, same = (a, b) => a && b && a.s === b.s && a.y === b.y && a.px === b.px;
+    c.textAlign = "left"; c.textBaseline = "alphabetic";
+    mem.old.forEach((L, i) => {
+      if (same(L, mem.lines[i])) return;
+      c.font = L.font; c.fillStyle = P[L.col];
+      [...L.s].forEach((ch, j) => {
+        const k = clamp((tau - j * 14) / 260);
+        if (k >= 1) return;
+        c.globalAlpha = 1 - k; c.fillText(ch, 14 + L.xs[j], L.y - 14 * E.out(k));
+      });
+    });
+    c.globalAlpha = 1;
+    mem.lines.forEach((L, i) => {
+      c.font = L.font; c.fillStyle = P[L.col];
+      if (same(L, mem.old[i]) || tau > 2000) { c.fillText(L.s, 14, L.y); return; }
+      [...L.s].forEach((ch, j) => {
+        const k = clamp((tau - 140 - j * 22) / 420);
+        if (k <= 0) return;
+        c.globalAlpha = Math.min(1, k * 1.6); c.fillText(ch, 14 + L.xs[j], L.y + 16 * (1 - E.out(k)));
+      });
+      c.globalAlpha = 1;
+    });
+    text(c, dateLong(d), 14, 30, 15, P.acc2, { align: "left", fam: SERIF, italic: true, w: 400 });
+    const part = h < 5 ? "ночи" : h < 12 ? "утра" : h < 17 ? "дня" : "вечера";
+    if (!(m === 0 && (h === 0 || h === 12))) text(c, part, 14, 226, 17, P.acc2, { align: "left", fam: SERIF, italic: true, w: 400 });
+    text(c, `${P2(h)}:${P2(m)}`, 226, 226, 15, P.ink, { align: "right", w: 600 });
+  },
+});
+
+// ---- Прилив ----
+SCENES.push({
+  id: "tide", group: G2, name: "Прилив", fps: 24,
+  desc: "Вода поднимается весь час и к :59 доходит до верха; на новом часе стекает. Час — цифрами «Нить»: над водой трубкой-контуром, под водой вырезан из неё; минуты плывут по волне и качаются, со дна поднимаются пузыри. Волна и пузыри ~15% экрана при 24 fps, слив — полный кадр 1,8 с.",
+  draw(c, t, S, mem) {
+    const d = S.now, P = chrono(+d), WATER = P.acc, CUT = "#000000";
+    const L0 = (d.getMinutes() + d.getSeconds() / 60 + d.getMilliseconds() / 60000) / 60;
+    const hm_ = track(mem, "h", d.getHours(), t), dk = prog(hm_, t, 1800), L = dk < 1 ? lerp(1, L0, E.inOut(dk)) : L0;
+    const base = 230 - L * 210;
+    const surf = (x, ph = 0, a = 1) => base + a * (3.2 * Math.sin(x * 0.045 + t * 0.0021 + ph) + 1.8 * Math.sin(x * 0.11 - t * 0.0034 + ph * 1.7));
+    const water = new Path2D(), above = new Path2D();
+    water.moveTo(0, surf(0)); above.moveTo(0, 0); above.lineTo(W, 0);
+    for (let x = 0; x <= W; x += 4) water.lineTo(x, surf(x));
+    for (let x = W; x >= 0; x -= 4) above.lineTo(x, surf(x));
+    water.lineTo(W, H); water.lineTo(0, H); water.closePath(); above.closePath();
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    c.strokeStyle = P.acc2; c.lineWidth = 1.5; c.beginPath();
+    for (let x = 0; x <= W; x += 4) { const y = surf(x, 2.1, 1.3) - 6; x ? c.lineTo(x, y) : c.moveTo(x, y); }
+    c.stroke();
+    c.fillStyle = WATER; c.fill(water);
+    // «двойная» отрисовка: над водой — светлым, под водой — вырезом
+    const dual = (fn) => { c.save(); c.clip(above); fn(P.ink, false); c.restore(); c.save(); c.clip(water); fn(CUT, true); c.restore(); };
+    // час — «Нитью»: над водой трубка-контур, под водой та же линия вырезана из воды
+    const hs = P2(d.getHours()), gh = 126, gx = [20, 20 + gh * GW + 14], gy = 58;
+    dual((col, under) => {
+      for (let i = 0; i < 2; i++) {
+        strokeGlyph(c, GLYPH[hs[i]], gx[i], gy, gh, 15, col);
+        if (!under) strokeGlyph(c, GLYPH[hs[i]], gx[i], gy, gh, 10, BG);
+      }
+    });
+    // пузыри
+    c.strokeStyle = CUT; c.lineWidth = 1.3;
+    for (let n = 0; n < 8; n++) {
+      const sp = 0.025 + hash(n) * 0.03, depth = H - base, y = H - ((t * sp + hash(n + 9) * 400) % Math.max(20, depth + 10)), x = 16 + hash(n + 20) * 208 + 3 * Math.sin(t * 0.004 + n);
+      if (y > surf(x) + 5) { c.beginPath(); c.arc(x, y, 1.6 + hash(n + 40) * 2.2, 0, TAU); c.stroke(); }
+    }
+    // минуты на волне
+    const fx = 211, fy = Math.max(30, surf(fx) - 7), slope = Math.atan2(surf(fx + 6) - surf(fx - 6), 12);
+    dual((col) => {
+      c.save(); c.translate(fx, fy); c.rotate(slope);
+      c.font = `700 26px ${SANS}`; c.textAlign = "center"; c.fillStyle = col; c.fillText(P2(d.getMinutes()), 0, 0);
+      c.restore();
+    });
+    dual((col) => text(c, `${WD2[d.getDay()]} ${d.getDate()} ${MON3[d.getMonth()]}`, 14, 26, 15, col, { align: "left" }));
+  },
+});
+
+// ---- Радар ----
+SCENES.push({
+  id: "radar", group: G2, name: "Радар", fps: 30,
+  desc: "Экран с люминофором P7: луч обходит круг за 5 с, цифры времени — отметки, которые вспыхивают голубым под лучом и остывают в жёлто-зелёный, уменьшаясь (но не пропадая). Секунды — цель на внешнем кольце, луч оставляет за ней след из засечек. Каждый кадр меняется ~30% экрана в разных местах — по сути видео: JPEG полным кадром 24–30 fps.",
+  draw(c, t, S, mem) {
+    const FLASH = "#8fdcff", GLOW = "#b8ff3a", cx = 120, cy = 120, PER = 5000;
+    const d = S.now, sec = d.getSeconds() + d.getMilliseconds() / 1000;
+    const th = ((t / PER) * TAU) % TAU, norm = (a) => ((a % TAU) + TAU) % TAU;
+    const age = (x, y) => (norm(th - Math.atan2(y - cy, x - cx)) / TAU) * PER;
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    // кольца и перекрестие — точками
+    c.fillStyle = GLOW;
+    for (const r of [38, 74, 110]) for (let a = 0; a < 360; a += r > 100 ? 2 : 4) c.fillRect(Math.round(cx + Math.cos(a * RAD) * r), Math.round(cy + Math.sin(a * RAD) * r), 1, 1);
+    for (let k = -110; k <= 110; k += 4) { c.fillRect(cx + k, cy, 1, 1); c.fillRect(cx, cy + k, 1, 1); }
+    // риски-секунды по ободу, текущая — длиннее и вспыхивает
+    for (let i = 0; i < 60; i++) {
+      const a = (i / 60) * TAU - Math.PI / 2, cur = i === Math.floor(sec), r0 = cur ? 99 : i % 5 ? 106 : 102;
+      c.strokeStyle = cur ? FLASH : GLOW; c.lineWidth = cur ? 2 : 1;
+      c.beginPath(); c.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); c.lineTo(cx + Math.cos(a) * 110, cy + Math.sin(a) * 110); c.stroke();
+    }
+    // луч
+    const span = 75 * RAD, g = c.createConicGradient(th - span, cx, cy);
+    g.addColorStop(0, rgba(GLOW, 0)); g.addColorStop(span / TAU, rgba(GLOW, 0.3)); g.addColorStop(span / TAU + 0.001, rgba(GLOW, 0)); g.addColorStop(1, rgba(GLOW, 0));
+    c.fillStyle = g; c.beginPath(); c.moveTo(cx, cy); c.arc(cx, cy, 110, th - span, th); c.closePath(); c.fill();
+    c.strokeStyle = FLASH; c.lineWidth = 1.5; c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + Math.cos(th) * 110, cy + Math.sin(th) * 110); c.stroke();
+    // отметки-цифры
+    const blip = (x, y, big = 1) => {
+      const a = age(x, y), b = Math.exp(-a / 1700);
+      c.fillStyle = a < 140 ? FLASH : b > 0.5 ? GLOW : GLOW;
+      c.beginPath(); c.arc(x, y, (1.05 + 1.75 * b) * big, 0, TAU); c.fill();
+    };
+    const s = P2(d.getHours()) + P2(d.getMinutes()), gh = 58, X = [34, 77, 128, 171], gy = 91;
+    for (let i = 0; i < 4; i++) { const pts = GLYPH[s[i]]; for (let j = 0; j < GN; j += 2) blip(X[i] + pts[j][0] * gh, gy + pts[j][1] * gh); }
+    blip(120, 106, 1.3); blip(120, 136, 1.3);
+    // цель-секунда и её засечки
+    const ca = (sec / 60) * TAU - Math.PI / 2, tx = cx + Math.cos(ca) * 90, ty = cy + Math.sin(ca) * 90;
+    mem.echo ??= [];
+    const prev = mem.th ?? th, swept = norm(th - prev), rel = norm(ca - prev);
+    if (rel <= swept && swept < Math.PI) { mem.echo.push({ x: tx, y: ty, t }); if (mem.echo.length > 7) mem.echo.shift(); }
+    mem.th = th;
+    for (const e of mem.echo) {
+      const b = Math.exp(-(t - e.t) / 2600), r = 1.5 + 2.5 * b;
+      c.fillStyle = t - e.t < 140 ? FLASH : GLOW;
+      c.beginPath(); c.moveTo(e.x, e.y - r); c.lineTo(e.x + r, e.y); c.lineTo(e.x, e.y + r); c.lineTo(e.x - r, e.y); c.closePath(); c.fill();
+    }
+    const last = mem.echo[mem.echo.length - 1];
+    if (last) { c.strokeStyle = GLOW; c.lineWidth = 1; c.beginPath(); c.arc(last.x, last.y, 7, 0, TAU); c.stroke(); }
+    text(c, `${WD2[d.getDay()]} ${P2(d.getDate())}.${P2(d.getMonth() + 1)}`, 120, 186, 15, GLOW, { w: 600 });
+  },
+});
+
+// ---- Рой ----
+SCENES.push({
+  id: "swarm", group: G2, name: "Рой", fps: 30,
+  desc: "Цифры собраны из 600 частиц на пружинах: на смене цифры её частицы взрываются вихрем и собираются в новую, остальные стоят. Раз в секунду по рою пробегает светлая волна. При запуске рой слетается из хаоса. Покой — волна ~5% экрана, смена минуты ~35% на 1,5 с.",
+  draw(c, t, S, mem) {
+    const d = S.now, P = chrono(+d);
+    const s = P2(d.getHours()) + P2(d.getMinutes()), gh = 76, X = [8, 64, 131, 187], gy = 82;
+    const tgt = [];
+    // по две частицы на точку «Нити» с постоянным разбросом — штрих толще и «искрится»
+    for (let i = 0; i < 4; i++) GLYPH[s[i]].forEach(([x, y], j) => { for (let n = 0; n < 2; n++) { const id = i * 1000 + j * 2 + n; tgt.push([X[i] + x * gh + (hash(id) - 0.5) * 5, gy + y * gh + (hash(id + 77) - 0.5) * 5, i]); } });
+    for (const yy of [104, 136]) for (let k = 0; k < 10; k++) tgt.push([120 + Math.cos((k / 10) * TAU) * (k % 2 ? 4 : 1.5), yy + Math.sin((k / 10) * TAU) * (k % 2 ? 4 : 1.5), -1]);
+    if (!mem.ps) mem.ps = tgt.map((q, i) => ({ x: hash(i) * W, y: hash(i + 1000) * H, vx: 0, vy: 0, tone: hash(i + 5) < 0.18, r: 1.1 + hash(i + 9) * 1.1 }));
+    for (let i = 0; i < 4; i++) {
+      const m = track(mem, "d" + i, s[i], t);
+      if (m.t0 === t) {  // смена цифры: вихрь из её частиц
+        const ccx = X[i] + gh * GW / 2, ccy = gy + gh / 2;
+        mem.ps.forEach((p, j) => {
+          if (tgt[j][2] !== i) return;
+          const dx = p.x - ccx, dy = p.y - ccy;
+          p.vx += -dy * 0.22 + dx * 0.12 + (hash(j + t) - 0.5) * 7; p.vy += dx * 0.22 + dy * 0.12 - 3 - hash(j * 3 + t) * 4;
+        });
+      }
+    }
+    const sm = track(mem, "sec", d.getSeconds(), t), wx = (t - sm.t0) * 0.36 - 20;
+    c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    mem.ps.forEach((p, j) => {
+      const [tx, ty] = tgt[j];
+      p.vx = (p.vx + (tx - p.x) * 0.05) * 0.86; p.vy = (p.vy + (ty - p.y) * 0.05) * 0.86;
+      p.x += p.vx; p.y += p.vy;
+      if (Math.abs(tx - p.x) < 0.2 && Math.abs(ty - p.y) < 0.2 && Math.abs(p.vx) + Math.abs(p.vy) < 0.05) { p.x = tx; p.y = ty; p.vx = p.vy = 0; }
+      const w = Math.exp(-(((p.x - wx) / 11) ** 2));
+      c.fillStyle = w > 0.35 ? P.ink : p.tone ? P.acc2 : P.acc;
+      c.beginPath(); c.arc(p.x, p.y, p.r + w * 0.8, 0, TAU); c.fill();
+    });
+    text(c, dateLong(d), 120, 210, 15, P.acc2, { maxW: 220 });
+  },
+});
+})();
+
+</script>
+<script>
+// «Сейчас играет», «Уведомления» и «Уведомления поверх» — живые версии для ST7789 240×240 с высоким fps.
+// Перенос в web/scenes.js: хелперы из начала IIFE — в общий раздел; draw(ctx, t, S, mem) →
+// draw(c, st, p, th, W, H, mem), где t — из mem/performance.now(), а PAL каждой сцены — из темы и params скина.
+(() => {
+  "use strict";
+  const W = 240, H = 240, TAU = Math.PI * 2;
+  const SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  const SERIF = 'Georgia, "Times New Roman", serif';
+
+  // ---------- общие хелперы ----------
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const ease = {
+    out3: (k) => 1 - Math.pow(1 - clamp(k), 3),
+    in3: (k) => Math.pow(clamp(k), 3),
+    inOut: (k) => { k = clamp(k); return k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; },
+    back: (k) => { k = clamp(k); const c = 1.4; return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2); },
+  };
+  /** Затухающая пружина 0→1 (нулевая начальная скорость); ровно 1, когда колебания < 0.4% — кадр замирает и не стоит трафика. */
+  const spring = (ms, f = 2.2, z = 0.38) => {
+    if (ms <= 0) return 0;
+    const s = ms / 1000, e = Math.exp(-z * f * TAU * s);
+    if (e < 0.004) return 1;
+    const wd = f * TAU * Math.sqrt(1 - z * z);
+    return 1 - e * (Math.cos(wd * s) + (z / Math.sqrt(1 - z * z)) * Math.sin(wd * s));
+  };
+  /** Отскок вокруг 0 — «глоток» значка при +1. */
+  const bounce = (ms, dur = 900) => (ms < 0 || ms > dur ? 0 : Math.exp(-ms / 200) * Math.sin((ms / 1000) * TAU * 3));
+
+  const rgb = (h) => { h = h.replace("#", ""); if (h.length === 3) h = [...h].map((x) => x + x).join(""); const n = parseInt(h, 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+  const hex = (a) => "#" + a.map((v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, "0")).join("");
+  const mix = (a, b, k) => { const A = rgb(a), B = rgb(b); return hex(A.map((v, i) => v + (B[i] - v) * k)); };
+  const rgba = (h, a) => { const [r, g, b] = rgb(h); return `rgba(${r},${g},${b},${clamp(a)})`; };
+  /** Цвет из обложки, поднятый до читаемого на чёрном (тёмный фиолетовый/синий высветляем сильнее). */
+  const readable = (h, min = 0.55) => { const [r, g, b] = rgb(h), L = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; return L >= min ? h : mix(h, "#ffffff", (min - L) / (1 - L)); };
+
+  const font = (c, px, w = 600, fam = SANS) => { c.font = `${w} ${Math.round(px)}px ${fam}`; };
+  const circle = (c, x, y, r) => { c.beginPath(); c.arc(x, y, Math.max(0, r), 0, TAU); };
+  const rr = (c, x, y, w, h, r) => { c.beginPath(); c.roundRect(x, y, w, h, Math.max(0, Math.min(r, w / 2, h / 2))); };
+  const ellipsize = (c, s, w) => {
+    s = String(s);
+    if (c.measureText(s).width <= w) return s;
+    let lo = 0, hi = s.length;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (c.measureText(s.slice(0, m) + "…").width <= w) lo = m; else hi = m - 1; }
+    return s.slice(0, lo).trimEnd() + "…";
+  };
+  /** Перенос по словам; не влезло в max строк — многоточие в последней. */
+  const wrap = (c, text, w, max = 9) => {
+    const words = String(text).split(/\s+/).filter(Boolean), lines = [];
+    let cur = "";
+    for (let i = 0; i < words.length; i++) {
+      const s = cur ? cur + " " + words[i] : words[i];
+      if (!cur || c.measureText(s).width <= w) { cur = s; continue; }
+      lines.push(cur); cur = words[i];
+      if (lines.length === max) { lines[max - 1] = ellipsize(c, lines[max - 1] + " " + words.slice(i).join(" "), w); return lines; }
+    }
+    if (cur) lines.push(ellipsize(c, cur, w));
+    return lines;
+  };
+  /** Бегущая строка: помещается — стоит (выравнивание center/left); нет — пауза 2.5 с, затем едет 26 px/с по кругу. */
+  const marquee = (c, s, x, y, w, t, o = {}) => {
+    const speed = o.speed ?? 26, gap = o.gap ?? 44, pause = o.pause ?? 2500, tw = c.measureText(s).width;
+    c.save(); c.textAlign = "left";
+    if (tw <= w) { c.fillText(s, Math.round(o.center ? x + (w - tw) / 2 : x), y); c.restore(); return; }
+    const cyc = ((tw + gap) / speed) * 1000 + pause, k = t % cyc, off = k < pause ? 0 : Math.round(((k - pause) / 1000) * speed);
+    c.beginPath(); c.rect(x, y - 40, w, 56); c.clip();
+    c.fillText(s, x - off, y); c.fillText(s, x - off + tw + gap, y);
+    if (o.bg) {  // края растворяются в сплошном фоне
+      const g = c.createLinearGradient(x + w - 16, 0, x + w, 0); g.addColorStop(0, rgba(o.bg, 0)); g.addColorStop(1, o.bg);
+      c.fillStyle = g; c.fillRect(x + w - 16, y - 40, 16, 56);
+      if (off > 0) { const g2 = c.createLinearGradient(x, 0, x + 12, 0); g2.addColorStop(0, o.bg); g2.addColorStop(1, rgba(o.bg, 0)); c.fillStyle = g2; c.fillRect(x, y - 40, 12, 56); }
+    }
+    c.restore();
+  };
+  const fmtTime = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+  const agoText = (ms) => (ms < 60000 ? "сейчас" : ms < 3600000 ? `${Math.floor(ms / 60000)} мин` : `${Math.floor(ms / 3600000)} ч`);
+  const hash = (s) => { let h = 7; for (const ch of String(s)) h = (h * 31 + ch.codePointAt(0)) | 0; return Math.abs(h); };
+  const initials = (s) => { s = String(s).trim(); if (/^[#@]/.test(s)) return s[0]; const p = s.split(/\s+/); return ((p[0]?.[0] || "?") + (p[1]?.[0] || "")).toUpperCase(); };
+  const isImportant = (n) => n.important || /срочно|важно|позвони|звонок|urgent/i.test(`${n.title} ${n.body}`);
+
+  // Цвет человека — по имени (стабильный), цвет приложения — appColor: аватар отличим от значка.
+  const PEOPLE = ["#d9604c", "#d99a2b", "#4fa866", "#3a91c9", "#8a74e0", "#c9579b", "#2fa596", "#b97f4f"];
+  const personColor = (name) => PEOPLE[hash(name) % PEOPLE.length];
+  /** Значок приложения: круг appColor с первой буквой (буква — только если круг ≥ 7 px). */
+  const appGlyph = (c, n, x, y, r, cut) => {
+    if (cut) { c.fillStyle = cut; circle(c, x, y, r + 2); c.fill(); }
+    c.fillStyle = n.appColor; circle(c, x, y, r); c.fill();
+    if (r >= 7) { font(c, r * 1.2, 800); c.fillStyle = "#fff"; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText(n.app[0].toUpperCase(), x, y + 0.5); c.textBaseline = "alphabetic"; }
+  };
+  /** Аватар с инициалами и значком приложения в углу; scale — для «выпрыгивания». */
+  const avatar = (c, n, x, y, r, o = {}) => {
+    if (r <= 0.5) return;
+    c.fillStyle = o.color || personColor(n.title); circle(c, x, y, r); c.fill();
+    font(c, r * 0.78, 700); c.fillStyle = "#fff"; c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillText(initials(n.title), x, y + r * 0.04); c.textBaseline = "alphabetic";
+    if (o.badge !== false) appGlyph(c, n, x + r * 0.72, y + r * 0.72, Math.max(5, r * 0.36), o.cut || "#000");
+  };
+  /** Расходящиеся кольца (важное): n колец за период. */
+  const ripples = (c, x, y, r0, r1, t, period, n, col, lw = 2, a0 = 0.6) => {
+    for (let i = 0; i < n; i++) {
+      const k = (t / period + i / n) % 1;
+      c.strokeStyle = rgba(col, (1 - k) * a0); c.lineWidth = lw;
+      circle(c, x, y, r0 + (r1 - r0) * ease.out3(k)); c.stroke();
+    }
+  };
+  /** Число «прокручивается» при смене: старое уезжает вверх, новое въезжает снизу. */
+  const rollText = (c, from, to, k, x, y, h) => {
+    k = ease.out3(k);
+    if (k >= 1 || from === to) { c.fillText(to, x, y); return; }
+    c.save(); c.beginPath(); c.rect(x - 200, y - h, 400, h * 1.35); c.clip();
+    c.globalAlpha = 1 - k; c.fillText(from, x, y - h * k);
+    c.globalAlpha = k; c.fillText(to, x, y + h * (1 - k));
+    c.restore();
+  };
+
+  // Мок: доп. уведомления и треки (для смены трека, групп, важных)
+  const EXTRA = [
+    { app: "Telegram", appColor: "#2aabee", title: "Мама", body: "Позвони, как освободишься, это важно", ago: 30000, important: true },
+    { app: "Календарь", appColor: "#34c759", title: "Созвон с командой", body: "Через 10 минут, в 18:00. Ссылка в описании", ago: 60000 },
+    { app: "Slack", appColor: "#e01e5a", title: "Дима Орлов", body: "Глянешь ревью до вечера? Там немного, два файла", ago: 300000 },
+  ];
+  const pool = (S) => [...S.notes, ...EXTRA];
+  const pick = (S, i) => { const p = pool(S); return p[((i % p.length) + p.length) % p.length]; };
+
+  const makeCover = (cols, kind) => {
+    const oc = new OffscreenCanvas(240, 240), x = oc.getContext("2d");
+    const g = x.createLinearGradient(0, 0, 0, 240); g.addColorStop(0, cols[0]); g.addColorStop(1, cols[2]);
+    x.fillStyle = g; x.fillRect(0, 0, 240, 240);
+    if (kind === "waves") {
+      x.strokeStyle = cols[1]; x.lineWidth = 6;
+      for (let j = 0; j < 7; j++) { x.beginPath(); for (let i = 0; i <= 240; i += 6) x.lineTo(i, 70 + j * 22 + 12 * Math.sin(i / 26 + j)); x.stroke(); }
+      x.fillStyle = "#fff"; x.font = "800 30px system-ui"; x.fillText("ПОЛЯРНАЯ", 18, 44);
+    } else {
+      x.fillStyle = cols[1];
+      for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) { x.beginPath(); x.arc(20 + i * 40, 20 + j * 40, 4 + ((i + j) % 3) * 4, 0, TAU); x.fill(); }
+      x.fillStyle = "#111"; x.fillRect(30, 150, 180, 56); x.fillStyle = cols[1]; x.font = "800 34px system-ui"; x.fillText("ТРАМВАЙ", 40, 192);
+    }
+    return oc;
+  };
+  const TRACKS = [
+    null,  // 0 — живой S.media
+    { title: "Полярная станция", artist: "Северный ветер", album: "Сигналы", durationMs: 198000, pos0: 42000,
+      coverColors: ["#0f8b8d", "#f2c14e", "#15324f"], cover: makeCover(["#0f8b8d", "#f2c14e", "#15324f"], "waves") },
+    { title: "Ночной трамвай до самого конца маршрута", artist: "Огни города", album: "Последний рейс", durationMs: 276000, pos0: 15000,
+      coverColors: ["#e4572e", "#ffc914", "#2e282a"], cover: makeCover(["#e4572e", "#ffc914", "#2e282a"], "dots") },
+  ];
+
+  // Фоны для «поверх»: условный кадр видео (меняется весь экран) и сцена «Часы» (почти статична)
+  const bgVideo = (c, t) => {
+    const s = t / 1000;
+    const g = c.createLinearGradient(0, 0, 0, 180); g.addColorStop(0, "#1d2b5e"); g.addColorStop(0.55, "#b9507a"); g.addColorStop(1, "#f3a15a");
+    c.fillStyle = g; c.fillRect(0, 0, W, H);
+    c.fillStyle = "#ffd892"; circle(c, 158, 132 + 3 * Math.sin(s * 0.4), 24); c.fill();
+    const layers = [["#8a4470", 22, 150, 7, 0.022], ["#542a5a", 18, 174, 16, 0.031], ["#24132f", 14, 204, 34, 0.05]];
+    for (const [col, amp, base, sp, f] of layers) {
+      const off = s * sp;
+      c.fillStyle = col; c.beginPath(); c.moveTo(0, H);
+      for (let x = 0; x <= W; x += 6) c.lineTo(x, base - amp * (0.6 * Math.sin((x + off) * f) + 0.4 * Math.sin((x + off) * f * 2.3 + 1)));
+      c.lineTo(W, H); c.fill();
+    }
+    c.strokeStyle = "#2a1630"; c.lineWidth = 1.5;  // птицы
+    for (let i = 0; i < 3; i++) { const bx = (s * 22 + i * 37) % 300 - 30, by = 60 + i * 9 + 3 * Math.sin(s * 3 + i); c.beginPath(); c.moveTo(bx - 5, by - 2); c.lineTo(bx, by); c.lineTo(bx + 5, by - 2); c.stroke(); }
+  };
+  const bgClock = (c, t, S) => {
+    c.fillStyle = "#000"; c.fillRect(0, 0, W, H);
+    const d = S.now;
+    font(c, 68, 250); c.fillStyle = "#f2f3f5"; c.textAlign = "center";
+    c.fillText(`${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`, 120, 96);
+    font(c, 15, 500); c.fillStyle = "#8d939d";
+    c.fillText(d.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" }), 120, 124);
+  };
+
+  // ===================================================================================================
+  // «СЕЙЧАС ИГРАЕТ»
+  // ===================================================================================================
+
+  // --- Аура обложки: живой фон из coverColors, обложка и текст неподвижны ---
+  let drawAura;
+  {
+    const PAL = { bg: "#000000", fg: "#ffffff", muted: "#8f96a1", track: "#2b2e35", glow: 0.5 };
+    drawAura = (c, t, S) => {
+      const m = S.media, cols = m.coverColors, s = t / 1000, b = m.bands, bass = (b[0] + b[1] + b[2]) / 3;
+      c.fillStyle = PAL.bg; c.fillRect(0, 0, W, H);
+      c.save(); c.globalCompositeOperation = "lighter";
+      const blobs = [[cols[0], 60, 60, 0.21, 0.17, 120], [cols[1], 182, 54, 0.15, 0.23, 108], [cols[2], 120, 128, 0.19, 0.13, 116], [cols[0], 200, 140, 0.12, 0.19, 96]];
+      blobs.forEach(([col, x0, y0, fx, fy, r], i) => {
+        const x = x0 + 40 * Math.sin(s * fx * 1.6 + i * 1.7), y = y0 + 26 * Math.cos(s * fy * 1.6 + i);
+        const rad = r * (1 + 0.1 * bass), g = c.createRadialGradient(x, y, 0, x, y, rad);
+        g.addColorStop(0, rgba(col, PAL.glow)); g.addColorStop(1, rgba(col, 0));
+        c.fillStyle = g; c.fillRect(0, 0, W, 170);
+      });
+      c.restore();
+      const f = c.createLinearGradient(0, 132, 0, 166); f.addColorStop(0, rgba(PAL.bg, 0)); f.addColorStop(1, PAL.bg);
+      c.fillStyle = f; c.fillRect(0, 132, W, 40); c.fillStyle = PAL.bg; c.fillRect(0, 166, W, 74);
+      // обложка с цветной тенью
+      const X = 64, Y = 18, Sz = 112;
+      c.save(); rr(c, X, Y, Sz, Sz, 10); c.shadowColor = rgba(cols[1], 0.75); c.shadowBlur = 26; c.fillStyle = "#000"; c.fill();
+      c.shadowBlur = 0; c.clip(); c.drawImage(m.cover, X, Y, Sz, Sz); c.restore();
+      // текст на сплошном чёрном
+      font(c, 19, 700); c.fillStyle = PAL.fg; marquee(c, m.title, 14, 168, 212, t, { center: true, bg: PAL.bg });
+      font(c, 15, 500); c.fillStyle = readable(cols[1], 0.6); marquee(c, m.artist, 14, 190, 212, t, { center: true, bg: PAL.bg });
+      const p = m.positionMs / m.durationMs, x0 = 52, x1 = 188, y = 218;
+      c.fillStyle = PAL.track; rr(c, x0, y - 1.5, x1 - x0, 3, 1.5); c.fill();
+      c.fillStyle = readable(cols[0], 0.6); rr(c, x0, y - 1.5, Math.max(3, Math.round((x1 - x0) * p)), 3, 1.5); c.fill();
+      font(c, 13, 500); c.fillStyle = PAL.muted;
+      c.textAlign = "right"; c.fillText(fmtTime(m.positionMs), x0 - 8, y + 4.5);
+      c.textAlign = "left"; c.fillText(fmtTime(m.durationMs), x1 + 8, y + 4.5);
+    };
+    SCENES.push({ id: "m-aura", group: "Сейчас играет", name: "Аура обложки", fps: 24, draw: drawAura,
+      desc: "Верх экрана — медленная «лава» из трёх цветов обложки (coverColors), чуть дышит с басом; обложка, название и прогресс стоят. Трафик ~55% плиток (фон), нижняя треть с текстом не меняется — можно слать фон JPEG, текст RAW." });
+  }
+
+  // --- Винил: инерция мотора, неподвижный блик, тонарм = прогресс ---
+  {
+    const PAL = { vinyl: "#0e0e11", rim: "rgba(255,255,255,0.16)", groove: "rgba(255,255,255,0.045)", arm: "#c8ccd3", armDark: "#7d828c", fg: "#ffffff", muted: "#8f96a1" };
+    const C = { x: 120, y: 96 }, R = 88, LBL = 33, P = { x: 206, y: 34 }, L = 100;
+    const needleAt = (rn) => {  // точка на окружности пластинки радиуса rn на расстоянии L от оси тонарма
+      const dx = C.x - P.x, dy = C.y - P.y, d = Math.hypot(dx, dy), a = (L * L - rn * rn + d * d) / (2 * d), h = Math.sqrt(Math.max(0, L * L - a * a));
+      const mx = P.x + (a * dx) / d, my = P.y + (a * dy) / d;
+      return { x: mx + (h * dy) / d, y: my - (h * dx) / d };
+    };
+    SCENES.push({ id: "m-vinyl", group: "Сейчас играет", name: "Винил", fps: 30,
+      desc: "Крутится только «яблоко» с обложкой (33⅓ об/мин); блик на дорожках неподвижен, как в жизни, поэтому сама пластинка трафика не стоит. Пауза — мотор тормозит по инерции (~1 с), тонарм приподнимается; игла ползёт к центру = прогресс. ~12–15% экрана.",
+      draw(c, t, S, mem) {
+        const m = S.media, cols = m.coverColors;
+        const dt = mem.lt === undefined ? 0 : Math.min(0.1, (t - mem.lt) / 1000); mem.lt = t;
+        const cyc = t % 20000, playing = cyc < 14000 || cyc >= 17000;  // демо: пауза 14–17 с
+        mem.w ??= 3.49; mem.a ??= 0; mem.lift ??= 0;
+        mem.w += ((playing ? 3.49 : 0) - mem.w) * (1 - Math.exp(-dt / (playing ? 0.3 : 0.9)));
+        if (Math.abs(mem.w - (playing ? 3.49 : 0)) < 0.01) mem.w = playing ? 3.49 : 0;
+        mem.a = (mem.a + mem.w * dt) % TAU;
+        mem.lift += ((playing ? 0 : 1) - mem.lift) * (1 - Math.exp(-dt / 0.15));
+        if (Math.abs(mem.lift - (playing ? 0 : 1)) < 0.01) mem.lift = playing ? 0 : 1;
+
+        c.fillStyle = mix(cols[0], "#000", 0.84); c.fillRect(0, 0, W, H);
+        c.fillStyle = "#000"; c.fillRect(0, 194, W, 46);
+        // пластинка: тень, винил, дорожки, неподвижный блик
+        c.save(); c.shadowColor = "rgba(0,0,0,0.7)"; c.shadowBlur = 14; c.shadowOffsetY = 4;
+        c.fillStyle = PAL.vinyl; circle(c, C.x, C.y, R); c.fill(); c.restore();
+        c.lineWidth = 1;
+        for (let r = LBL + 6; r < R - 3; r += 2.5) { c.strokeStyle = PAL.groove; circle(c, C.x, C.y, r); c.stroke(); }
+        c.strokeStyle = "#000"; c.lineWidth = 1.6;
+        for (const r of [50, 63, 76]) { circle(c, C.x, C.y, r); c.stroke(); }
+        c.strokeStyle = PAL.rim; c.lineWidth = 1; circle(c, C.x, C.y, R - 0.5); c.stroke();
+        const cg = c.createConicGradient(-Math.PI / 4, C.x, C.y);
+        for (const [k, a] of [[0, 0], [0.07, 0.13], [0.14, 0], [0.5, 0], [0.57, 0.1], [0.64, 0], [1, 0]]) cg.addColorStop(k, `rgba(255,255,255,${a})`);
+        c.fillStyle = cg; c.beginPath(); c.arc(C.x, C.y, R - 2, 0, TAU); c.arc(C.x, C.y, LBL + 3, 0, TAU, true); c.fill();
+        // «яблоко» — крутится
+        c.save(); c.translate(C.x, C.y); c.rotate(mem.a); circle(c, 0, 0, LBL); c.clip();
+        c.drawImage(m.cover, -LBL, -LBL, 2 * LBL, 2 * LBL); c.restore();
+        c.fillStyle = "#000"; circle(c, C.x, C.y, 2.5); c.fill();
+        // тонарм: прогресс ведёт иглу от 84 к 42 px
+        const prog = m.positionMs / m.durationMs, N = needleAt(lerp(84, 42, prog)), lift = mem.lift;
+        const ang = Math.atan2(N.y - P.y, N.x - P.x), ux = Math.cos(ang), uy = Math.sin(ang), sh = 2 + 6 * lift, up = 3 * lift;
+        c.lineCap = "round";
+        c.strokeStyle = "rgba(0,0,0,0.55)"; c.lineWidth = 5;
+        c.beginPath(); c.moveTo(P.x + sh, P.y + sh); c.lineTo(N.x + sh, N.y + sh); c.stroke();
+        c.fillStyle = "#26282e"; circle(c, P.x, P.y, 13); c.fill(); c.strokeStyle = "#3c3f46"; c.lineWidth = 1.5; c.stroke();
+        c.fillStyle = PAL.armDark; circle(c, P.x - ux * 17, P.y - uy * 17, 8); c.fill();  // противовес
+        c.strokeStyle = PAL.arm; c.lineWidth = 4;
+        c.beginPath(); c.moveTo(P.x - ux * 10, P.y - uy * 10); c.lineTo(N.x - up * ux, N.y - up); c.stroke();
+        c.save(); c.translate(N.x - up * ux, N.y - up); c.rotate(ang); c.fillStyle = PAL.arm; rr(c, -4, -5, 15, 10, 2); c.fill(); c.restore();
+        c.fillStyle = PAL.arm; circle(c, P.x, P.y, 5); c.fill();
+        // текст
+        font(c, 18, 700); c.fillStyle = PAL.fg; marquee(c, m.title, 16, 214, 208, t, { bg: "#000" });
+        font(c, 14, 500); c.fillStyle = readable(cols[1], 0.6);
+        const tm = playing ? `${fmtTime(m.positionMs)} / ${fmtTime(m.durationMs)}` : "пауза";
+        c.textAlign = "left"; c.fillText(ellipsize(c, m.artist, 120), 16, 233);
+        font(c, 13, 500); c.fillStyle = PAL.muted; c.textAlign = "right"; c.fillText(tm, 224, 233);
+      } });
+  }
+
+  // --- Кассета: катушки с разным радиусом, скорость ленты постоянна ---
+  {
+    const PAL = { body: "#18191d", bodyEdge: "#2a2c32", ink: "#1f1b2a", window: "#0a0a0c", tape: "#3b2619", hub: "#ece8df", fg: "#ffffff", muted: "#8f96a1" };
+    const HUB = 11, FULL = 36, V = 20;  // радиус втулки, полной катушки; линейная скорость ленты, px/с
+    const reel = (c, x, y, r, a) => {
+      c.fillStyle = PAL.tape; circle(c, x, y, r); c.fill();
+      c.strokeStyle = "rgba(255,200,160,0.12)"; c.lineWidth = 1; circle(c, x, y, r - 1); c.stroke();
+      c.fillStyle = PAL.hub; circle(c, x, y, HUB); c.fill();
+      c.fillStyle = PAL.window; circle(c, x, y, 5.5); c.fill();
+      c.save(); c.translate(x, y); c.rotate(a);
+      for (let i = 0; i < 6; i++) { c.rotate(TAU / 6); c.fillStyle = PAL.window; c.fillRect(-1.5, 5, 3, 4); }
+      c.restore();
+    };
+    SCENES.push({ id: "m-tape", group: "Сейчас играет", name: "Кассета", fps: 30,
+      desc: "Лента перематывается с левой катушки на правую по ходу трека; угловая скорость = скорость ленты / радиус, поэтому пустеющая катушка крутится всё быстрее. Двигаются только втулки в окошке и раз в секунду время — ~5–10% экрана.",
+      draw(c, t, S, mem) {
+        const m = S.media, cols = m.coverColors, p = m.positionMs / m.durationMs;
+        const dt = mem.lt === undefined ? 0 : Math.min(0.1, (t - mem.lt) / 1000); mem.lt = t;
+        const A = FULL * FULL - HUB * HUB, r1 = Math.sqrt(HUB * HUB + A * (1 - p)), r2 = Math.sqrt(HUB * HUB + A * p);
+        mem.a1 = ((mem.a1 || 0) + (V / r1) * dt) % TAU; mem.a2 = ((mem.a2 || 0) + (V / r2) * dt) % TAU;
+        c.fillStyle = "#000"; c.fillRect(0, 0, W, H);
+        // корпус
+        rr(c, 8, 12, 224, 146, 12); c.fillStyle = PAL.body; c.fill(); c.strokeStyle = PAL.bodyEdge; c.lineWidth = 1.5; c.stroke();
+        c.fillStyle = "#2c2e34"; for (const [x, y] of [[18, 22], [222, 22], [18, 148], [222, 148]]) { circle(c, x, y, 3); c.fill(); }
+        // наклейка из цветов обложки
+        const paper = mix(cols[1], "#f1ede6", 0.84);
+        rr(c, 22, 22, 196, 100, 6); c.fillStyle = paper; c.fill();
+        cols.forEach((col, i) => { c.fillStyle = col; c.fillRect(22, 104 + i * 5, 196, 5); });
+        c.fillStyle = PAL.ink; font(c, 17, "italic 600", SERIF); marquee(c, m.title, 34, 44, 172, t, { bg: paper });
+        c.strokeStyle = rgba(PAL.ink, 0.25); c.lineWidth = 1; c.beginPath(); c.moveTo(34, 50.5); c.lineTo(206, 50.5); c.stroke();
+        font(c, 13, "italic 500", SERIF); c.fillStyle = rgba(PAL.ink, 0.7); c.textAlign = "left"; c.fillText("A", 30, 98); c.textAlign = "right"; c.fillText(fmtTime(m.durationMs), 210, 98);
+        // окошко с катушками
+        c.save(); rr(c, 56, 58, 128, 40, 20); c.fillStyle = PAL.window; c.fill(); c.clip();
+        reel(c, 84, 78, r1, mem.a1); reel(c, 156, 78, r2, mem.a2);
+        c.fillStyle = "rgba(255,255,255,0.06)"; c.beginPath(); c.moveTo(70, 58); c.lineTo(96, 58); c.lineTo(76, 98); c.lineTo(50, 98); c.fill();
+        c.restore();
+        c.strokeStyle = PAL.bodyEdge; c.lineWidth = 1.5; rr(c, 56, 58, 128, 40, 20); c.stroke();
+        // низ корпуса
+        c.fillStyle = "#222328"; c.beginPath(); c.moveTo(58, 158); c.lineTo(68, 134); c.lineTo(172, 134); c.lineTo(182, 158); c.fill();
+        c.fillStyle = "#000"; for (const x of [92, 148]) { circle(c, x, 147, 4); c.fill(); }
+        c.fillRect(116, 142, 8, 8);
+        // подпись
+        font(c, 16, 700); c.fillStyle = PAL.fg; c.textAlign = "left"; c.fillText(ellipsize(c, m.artist, 140), 14, 188);
+        font(c, 14, 500); c.fillStyle = PAL.muted; c.textAlign = "right"; c.fillText(fmtTime(m.positionMs), 226, 188);
+        font(c, 14, 500); c.textAlign = "left"; c.fillStyle = PAL.muted; c.fillText(ellipsize(c, m.album, 212), 14, 210);
+        c.fillStyle = "#24262c"; c.fillRect(14, 226, 212, 2); c.fillStyle = readable(cols[0], 0.55); c.fillRect(14, 226, Math.round(212 * p), 2);
+      } });
+  }
+
+  // --- Спектр: LED-столбики цветов обложки, пики падают с гравитацией ---
+  {
+    const PAL = { fg: "#ffffff", muted: "#8f96a1", off: "#16181d", track: "#24262c" };
+    const SEG = 17, SH = 5, SG = 1, BW = 10, BG = 3, X0 = 16, BASE = 200;
+    SCENES.push({ id: "m-spectrum", group: "Сейчас играет", name: "Спектр", fps: 30,
+      desc: "16 светодиодных столбиков в цветах обложки, быстрый рост и мягкий спад, пики падают с ускорением. Уровни — пока фантазия (MOCK.bands): реальные можно снять на ПК через WASAPI loopback + FFT и слать 16 байт ~20 раз/с. ~45% экрана, шапка с текстом статична.",
+      draw(c, t, S, mem) {
+        const m = S.media, cols = m.coverColors, b = m.bands;
+        const dt = mem.lt === undefined ? 0 : Math.min(0.1, (t - mem.lt) / 1000); mem.lt = t;
+        if (mem.key !== cols.join()) {  // цвета сегментов снизу вверх: c2 → c0 → c1
+          mem.key = cols.join();
+          mem.seg = Array.from({ length: SEG }, (_, j) => { const f = j / (SEG - 1); return readable(f < 0.5 ? mix(cols[2], cols[0], f * 2) : mix(cols[0], cols[1], (f - 0.5) * 2), 0.42); });
+        }
+        mem.lv ??= new Array(16).fill(0); mem.pk ??= new Array(16).fill(0); mem.pv ??= new Array(16).fill(0); mem.ph ??= new Array(16).fill(0);
+        c.fillStyle = "#000"; c.fillRect(0, 0, W, H);
+        // шапка
+        c.save(); rr(c, 16, 14, 58, 58, 8); c.clip(); c.drawImage(m.cover, 16, 14, 58, 58); c.restore();
+        font(c, 17, 700); c.fillStyle = PAL.fg; marquee(c, m.title, 86, 34, 138, t, { bg: "#000" });
+        font(c, 14, 500); c.fillStyle = readable(cols[1], 0.6); c.textAlign = "left"; c.fillText(ellipsize(c, m.artist, 138), 86, 54);
+        font(c, 13, 500); c.fillStyle = PAL.muted; c.fillText(`${fmtTime(m.positionMs)} / ${fmtTime(m.durationMs)}`, 86, 71);
+        // столбики
+        for (let i = 0; i < 16; i++) {
+          const target = b[i];
+          mem.lv[i] = target > mem.lv[i] ? target : Math.max(target, mem.lv[i] - 1.6 * dt);
+          if (mem.lv[i] >= mem.pk[i]) { mem.pk[i] = mem.lv[i]; mem.pv[i] = 0; mem.ph[i] = 0.25; }
+          else if ((mem.ph[i] -= dt) <= 0) { mem.pv[i] += 2.4 * dt; mem.pk[i] = Math.max(mem.lv[i], mem.pk[i] - mem.pv[i] * dt); }
+          const lit = Math.round(mem.lv[i] * SEG), pk = Math.min(SEG - 1, Math.round(mem.pk[i] * SEG)), x = X0 + i * (BW + BG);
+          for (let j = 0; j < SEG; j++) {
+            const y = BASE - (j + 1) * (SH + SG);
+            c.fillStyle = j < lit ? mem.seg[j] : j === pk && pk > 0 ? "#ffffff" : PAL.off;
+            c.fillRect(x, y, BW, SH);
+          }
+          for (let j = 0; j < Math.min(3, lit); j++) {  // отражение
+            c.fillStyle = rgba(mem.seg[j], [0.28, 0.14, 0.06][j]);
+            c.fillRect(x, BASE + 2 + j * (SH + SG), BW, SH);
+          }
+        }
+        const p = m.positionMs / m.durationMs;
+        c.fillStyle = PAL.track; c.fillRect(16, 228, 208, 2); c.fillStyle = PAL.fg; c.fillRect(16, 228, Math.round(208 * p), 2);
+      } });
+  }
+
+  // --- Караоке и смена трека: обложка переворачивается, буквы названия падают, заливка идёт по прогрессу ---
+  {
+    const PAL = { fg: "#ffffff", muted: "#8f96a1", dimTitle: "#6c717b" };
+    const CYC = 9000;
+    const track = (S, i, t) => {
+      if (i === 0) return { ...S.media, title: S.media.title, artist: S.media.artist, album: S.media.album, cover: S.media.cover, coverColors: S.media.coverColors, pos: S.media.positionMs, dur: S.media.durationMs };
+      const tr = TRACKS[i];
+      return { ...tr, pos: tr.pos0 + (t % CYC), dur: tr.durationMs };
+    };
+    const titleLayout = (c, title) => {
+      let px = 40, lines;
+      for (; px >= 22; px -= 2) { font(c, px, 800); lines = wrap(c, title, 208, 3); if (lines.length <= (px > 28 ? 2 : 3) && lines.every((l) => !l.endsWith("…"))) break; }
+      font(c, px, 800);
+      return { px, lines, lh: Math.round(px * 1.06) };
+    };
+    const drawTitle = (c, tr, L, k, out, t) => {
+      // k — время с начала трека (мс, для входа букв), out — 0..1 уход; заливка караоке по прогрессу трека
+      const total = L.lines.reduce((s, l) => s + l.length, 0), fill = (tr.pos / tr.dur) * total, acc = readable(tr.coverColors[1], 0.62);
+      const y0 = 228 - (L.lines.length - 1) * L.lh;
+      font(c, L.px, 800); c.textAlign = "left";
+      let ci = 0;
+      L.lines.forEach((line, li) => {
+        const y = y0 + li * L.lh;
+        for (let i = 0; i < line.length; i++, ci++) {
+          const ch = line[i]; if (ch === " ") continue;
+          const x = 16 + c.measureText(line.slice(0, i)).width;
+          const kin = ease.back((k - 280 - ci * 24) / 420), kout = ease.in3((out * 520 - ci * 9) / 260);
+          const a = clamp(kin) * (1 - clamp(kout)); if (a <= 0.01) continue;
+          const dy = (1 - kin) * -18 - kout * 22;
+          c.globalAlpha = a;
+          const f = clamp(fill - ci);
+          if (f >= 1) { c.fillStyle = acc; c.fillText(ch, x, y + dy); }
+          else if (f <= 0) { c.fillStyle = PAL.dimTitle; c.fillText(ch, x, y + dy); }
+          else {
+            const cw = c.measureText(ch).width;
+            c.fillStyle = PAL.dimTitle; c.fillText(ch, x, y + dy);
+            c.save(); c.beginPath(); c.rect(x, y - L.px - 20, cw * f, L.px + 40); c.clip(); c.fillStyle = acc; c.fillText(ch, x, y + dy); c.restore();
+          }
+        }
+      });
+      c.globalAlpha = 1;
+    };
+    SCENES.push({ id: "m-karaoke", group: "Сейчас играет", name: "Караоке и смена трека", fps: 30,
+      desc: "Название крупно, заливка цветом обложки ползёт по буквам вместе с прогрессом трека. При смене трека обложка переворачивается, буквы старого названия улетают, нового — падают по одной (~1 с полного кадра). В покое — 1–2 плитки раз в несколько секунд.",
+      draw(c, t, S, mem) {
+        const idx = Math.floor(t / CYC) % 3, prevIdx = (idx + 2) % 3, k = t % CYC;
+        const tr = track(S, idx, t), prev = track(S, prevIdx, t - k - 1);
+        c.fillStyle = "#000"; c.fillRect(0, 0, W, H);
+        // обложка: переворот 0–600 мс
+        const X = 16, Y = 16, Sz = 96, flip = clamp(k / 600), showNew = flip >= 0.5;
+        const sx = Math.abs(Math.cos(ease.inOut(flip) * Math.PI)), src = showNew ? tr : prev;
+        c.save(); c.translate(X + Sz / 2, Y + Sz / 2); c.scale(Math.max(0.02, sx), 1);
+        rr(c, -Sz / 2, -Sz / 2, Sz, Sz, 10); c.clip(); c.drawImage(src.cover, -Sz / 2, -Sz / 2, Sz, Sz);
+        if (sx < 1) { c.fillStyle = `rgba(0,0,0,${(1 - sx) * 0.6})`; c.fillRect(-Sz / 2, -Sz / 2, Sz, Sz); }
+        c.restore();
+        // правая колонка: въезжает 200–600 мс
+        const kc = ease.out3((k - 200) / 400), cx = 126, cw = 98;
+        c.save(); c.globalAlpha = kc; c.translate(0, (1 - kc) * 10);
+        font(c, 16, 700); c.fillStyle = readable(tr.coverColors[1], 0.62); c.textAlign = "left";
+        wrap(c, tr.artist, cw, 2).forEach((l, i) => c.fillText(l, cx, 32 + i * 19));
+        font(c, 13, 500); c.fillStyle = PAL.muted;
+        wrap(c, tr.album, cw, 2).forEach((l, i) => c.fillText(l, cx, 74 + i * 16));
+        c.fillStyle = PAL.fg; font(c, 14, 600);
+        c.fillText(`${fmtTime(tr.pos)} / ${fmtTime(tr.dur)}`, cx, 110);
+        c.restore();
+        // название
+        mem.L ??= {};
+        const L = (mem.L[idx] ??= titleLayout(c, tr.title));
+        drawTitle(c, tr, L, k, k > CYC - 520 ? (k - (CYC - 520)) / 520 : 0, t);
+      } });
+  }
+
+  // ===================================================================================================
+  // «УВЕДОМЛЕНИЯ» (экран)
+  // ===================================================================================================
+
+  // --- Стопка: новая карточка падает сверху на пружине, старые уходят назад ---
+  {
+    const PAL = { fg: "#ffffff", body: "#d3d6dc", muted: "#8f96a1", imp: "#ff5a4f" };
+    const EVERY = 7000, X = 12, Y0 = 16, CW = 216, CH = 170;
+    const card = (c, n, d, t0, now) => {
+      const bg = mix(n.appColor, "#08090b", 0.84);
+      const y = d < 0 ? Y0 + d * 210 : Y0 + d * 9, sc = d < 0 ? 1 : 1 - d * 0.05, w = CW * sc, x = X + (CW - w) / 2;
+      rr(c, x, y, w, CH, 16); c.fillStyle = bg; c.fill();
+      if (d > 1.05) { c.fillStyle = `rgba(0,0,0,${Math.min(0.7, (d - 1) * 0.3 + 0.25)})`; c.fill(); return; }
+      c.save(); c.beginPath(); c.roundRect(x, y, w, CH, 16); c.clip();
+      c.fillStyle = rgba(n.appColor, 0.7); c.fillRect(x, y, w, 2);
+      appGlyph(c, n, x + 22, y + 20, 8);
+      font(c, 13, 700); c.fillStyle = readable(n.appColor, 0.6); c.textAlign = "left"; c.fillText(n.app, x + 36, y + 25);
+      const imp = isImportant(n);
+      font(c, 13, 500); c.textAlign = "right"; c.fillStyle = imp ? PAL.imp : PAL.muted; c.fillText(imp ? "важное" : agoText(n.ago), x + w - 16, y + 25);
+      avatar(c, n, x + 38, y + 62, 22, { cut: bg });
+      font(c, 18, 700); c.textAlign = "left"; c.fillStyle = PAL.fg; c.fillText(ellipsize(c, n.title, w - 92), x + 70, y + 68);
+      font(c, 15, 500); c.fillStyle = PAL.body;
+      wrap(c, n.body, w - 32, 3).forEach((l, i) => c.fillText(l, x + 16, y + 110 + i * 20));
+      if (d > 0) { c.fillStyle = `rgba(0,0,0,${d * 0.45})`; c.fillRect(x, y, w, CH); }
+      c.restore();
+      if (imp && d < 0.5) {  // важное: обводка пульсирует первые 3 с после прихода
+        const ms = now - t0, a = ms < 3000 ? 0.55 + 0.45 * Math.cos((ms / 1000) * TAU * 1.2) : 0.5;
+        rr(c, x + 1, y + 1, w - 2, CH - 2, 15); c.strokeStyle = rgba(PAL.imp, a); c.lineWidth = 2; c.stroke();
+      }
+    };
+    SCENES.push({ id: "n-stack", group: "Уведомления", name: "Стопка", fps: 30,
+      desc: "Свежее уведомление падает сверху на пружине и задвигает прежние назад (видны краями снизу). Важное — обводка пульсирует 3 с, потом горит ровно. Движение ~1 с на приход, дальше кадр замирает: 0% трафика при чтении.",
+      draw(c, t, S, mem) {
+        const q = Math.floor(t / EVERY), k = t % EVERY, a = spring(k, 1.7, 0.42);
+        c.fillStyle = "#000"; c.fillRect(0, 0, W, H);
+        for (let j = 3; j >= 0; j--) card(c, pick(S, q - j), j - 1 + a, t - k, t);
+        // подвал: что ещё в стопке
+        const rest = [pick(S, q - 1), pick(S, q - 2), pick(S, q - 3)], apps = [...new Set(rest.map((n) => n.app))];
+        font(c, 13, 500); c.fillStyle = PAL.muted; c.textAlign = "left";
+        c.fillText(`ещё ${rest.length}`, 16, 229);
+        let x = 16 + c.measureText(`ещё ${rest.length}`).width + 10;
+        apps.forEach((ap) => { const n = rest.find((r) => r.app === ap); appGlyph(c, n, x + 5, 224.5, 5); x += 14; });
+      } });
+  }
+
+  // --- Хроника: лента на линии времени, вставка раздвигает список, «прочитано» прокатывается волной ---
+  {
+    const PAL = { fg: "#ffffff", body: "#c3c7ce", readT: "#8f96a1", readB: "#5f646d", line: "#25282e", acc: "#ffffff" };
+    const CYC = 12000, ARR = [0, 2600], IH = 48, TOP = 46, LX = 30;
+    SCENES.push({ id: "n-timeline", group: "Уведомления", name: "Хроника", fps: 30,
+      desc: "Новое уведомление раздвигает ленту, аватар выпрыгивает с кольцом цвета приложения. «Прочитано» идёт волной сверху вниз: точки гаснут, текст тускнеет, счётчик прокручивается. Движется ~1 с на событие, остальное время кадр стоит.",
+      draw(c, t, S) {
+        const cyc = Math.floor(t / CYC), k = t % CYC, nArr = k >= ARR[1] ? 2 : 1, q = cyc * 2 + nArr - 1, kA = k - ARR[nArr - 1];
+        const open = ease.out3(kA / 420);
+        c.fillStyle = "#000"; c.fillRect(0, 0, W, H);
+        // шапка: счётчик непрочитанных
+        const readAt = (i) => clamp((k - 7000 - i * 320) / 380);
+        const unread = [0, 1].filter((i) => i < nArr && readAt(i) < 0.5).length;
+        const prevUnread = k < 7000 ? Math.max(0, nArr - 1) : unread + 1;
+        const changedAt = k >= 7000 ? 7000 + (nArr - unread - 1) * 320 + 190 : ARR[nArr - 1];
+        font(c, 22, 800); c.fillStyle = PAL.fg; c.textAlign = "left";
+        if (unread > 0 || k < 7000) {
+          rollText(c, String(prevUnread), String(unread), clamp((k - changedAt) / 300), 16, 30, 24);
+          font(c, 15, 500); c.fillStyle = PAL.readT; c.fillText(unread === 1 ? "новое" : "новых", 34, 30);
+        } else { font(c, 15, 500); c.fillStyle = PAL.readT; c.fillText("Всё прочитано", 16, 30); }
+        font(c, 15, 600); c.fillStyle = PAL.readT; c.textAlign = "right";
+        const d = S.now; c.fillText(`${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`, 224, 30);
+        // линия времени
+        c.fillStyle = PAL.line; c.fillRect(LX - 1, TOP, 2, H - TOP);
+        for (let i = 0; i < 5; i++) {
+          const n = pick(S, q - i), y = TOP + (i === 0 ? 0 : open * IH + (i - 1) * IH) + (i === 0 ? (open - 1) * 8 : 0);
+          if (y > H) break;
+          const isNew = i < nArr, rk = isNew ? readAt(i) : 1, fresh = i === 0;
+          c.save(); if (fresh) c.globalAlpha = clamp((kA - 120) / 260);
+          const ay = y + 19, ar = fresh ? 15 * spring(kA - 60, 2.6, 0.4) : 15;
+          if (fresh && kA < 900) ripples(c, LX, ay, 15, 30, kA, 900, 1, n.appColor, 2, 0.8 * (1 - kA / 900));
+          c.fillStyle = "#000"; circle(c, LX, ay, ar + 3); c.fill();
+          avatar(c, n, LX, ay, ar);
+          const ago = i === 0 ? "сейчас" : agoText(n.ago + i * 60000), agoX = 224 - 14 * (1 - ease.out3(rk));
+          font(c, 13, 500); c.textAlign = "right"; c.fillStyle = PAL.readT; c.fillText(ago, agoX, y + 17);
+          const agoW = c.measureText(ago).width;
+          font(c, 15, 700); c.textAlign = "left"; c.fillStyle = mix(PAL.fg, PAL.readT, rk);
+          c.fillText(ellipsize(c, n.title, agoX - agoW - 8 - 56), 56, y + 17);
+          if (rk < 1) { c.fillStyle = n.appColor; circle(c, 219, y + 12.5, 4 * (1 - ease.in3(rk))); c.fill(); }
+          font(c, 13, 500); c.textAlign = "left"; c.fillStyle = mix(PAL.body, PAL.readB, rk);
+          c.fillText(ellipsize(c, n.body, 168), 56, y + 36);
+          c.restore();
+        }
+      } });
+  }
+
+  // --- Значки: группы по приложениям, «глоток» при новом, важное пульсирует, «прочитано» сдувает ---
+  {
+    const PAL = { fg: "#ffffff", muted: "#8f96a1", imp: "#ff5a4f", read: "#30333a" };
+    const CYC = 16000;
+    const APPS = [
+      { app: "Telegram", appColor: "#2aabee", x: 74, y: 82, n0: 3 },
+      { app: "Slack", appColor: "#e01e5a", x: 172, y: 70, n0: 1 },
+      { app: "Почта", appColor: "#4cc2ff", x: 166, y: 156, n0: 2 },
+      { app: "Календарь", appColor: "#34c759", x: 70, y: 166, n0: 1 },
+    ];
+    const EV = [{ at: 2000, app: 1, note: EXTRA[2] }, { at: 5000, app: 0, note: EXTRA[0] }, { at: 8500, app: 2, note: null }];
+    const READ = 12500, FLY = 450;
+    const rad = (n) => (n <= 0 ? 7 : Math.min(42, 17 + 7 * Math.sqrt(n)));
+    SCENES.push({ id: "n-orbs", group: "Уведомления", name: "Значки", fps: 30,
+      desc: "Уведомления сгруппированы по приложениям: размер круга — число непрочитанных. Новое влетает аватаром снизу, круг «глотает» его с отскоком, цифра прокручивается; у важного расходятся кольца. «Прочитано» сдувает все круги. Локально 5–20% экрана, только в момент событий.",
+      draw(c, t, S) {
+        const k = t % CYC;
+        c.fillStyle = "#000"; c.fillRect(0, 0, W, H);
+        let last = null;
+        APPS.forEach((A, i) => {
+          const evs = EV.filter((e) => e.app === i), got = evs.filter((e) => k >= e.at + FLY);
+          const cnt = A.n0 + got.length, prevCnt = cnt - (got.length ? 1 : 0), lastEv = got[got.length - 1];
+          const msEv = lastEv ? k - lastEv.at - FLY : 1e9;
+          const appear = spring(k - i * 140, 2, 0.5), readK = ease.inOut((k - READ - i * 120) / 500);
+          const rNow = lerp(rad(prevCnt), rad(cnt), ease.out3(msEv / 350)) * appear;
+          const r = lerp(rNow, rad(0), readK) + bounce(msEv) * 6;
+          const col = mix(A.appColor, PAL.read, readK);
+          const imp = evs.some((e) => e.note?.important && k >= e.at + FLY) && readK < 0.5;
+          if (imp) ripples(c, A.x, A.y, r, r + 16, k, 1500, 2, PAL.imp, 2, 0.7);
+          c.fillStyle = col; circle(c, A.x, A.y, r); c.fill();
+          if (imp) { c.strokeStyle = PAL.imp; c.lineWidth = 2; circle(c, A.x, A.y, r + 2); c.stroke(); }
+          if (r > 12) {
+            font(c, r * 0.82, 800); c.fillStyle = "#fff"; c.textAlign = "center";
+            c.globalAlpha = 1 - readK;
+            rollText(c, String(prevCnt), String(cnt), msEv / 300, A.x, A.y + r * 0.29, r * 0.82);
+            c.globalAlpha = 1;
+          }
+          font(c, 13, 600); c.textAlign = "center"; c.fillStyle = readK > 0.5 ? PAL.read : PAL.muted;
+          c.globalAlpha = clamp(appear); c.fillText(A.app, A.x, A.y + rad(cnt) + 17); c.globalAlpha = 1;
+          // летящий аватар
+          for (const e of evs) {
+            const f = (k - e.at) / FLY;
+            if (f < 0 || f >= 1) continue;
+            const n = e.note || { title: "GitHub", app: A.app, appColor: A.appColor }, fx = lerp(120, A.x, ease.inOut(f)), fy = lerp(250, A.y, ease.inOut(f)) - Math.sin(f * Math.PI) * 30;
+            avatar(c, n, fx, fy, lerp(14, 8, f), { badge: false });
+          }
+          if (lastEv && k < READ) last = lastEv.note ? lastEv.note : { title: "GitHub", body: "[espdisp] PR #43 merged", app: A.app, appColor: A.appColor };
+        });
+        // подвал: последнее
+        const n = last || S.notes[0], fa = k < READ ? 1 : 1 - clamp((k - READ) / 400);
+        c.globalAlpha = fa;
+        avatar(c, n, 22, 226, 9, { badge: false });
+        font(c, 13, 700); c.textAlign = "left"; c.fillStyle = PAL.fg;
+        const who = n.title + ": ", ww = c.measureText(who).width; c.fillText(who, 36, 231);
+        font(c, 13, 500); c.fillStyle = PAL.muted; c.fillText(ellipsize(c, n.body, 190 - ww), 36 + ww, 231);
+        c.globalAlpha = 1;
+        if (k >= READ + 300) { font(c, 13, 500); c.fillStyle = PAL.muted; c.textAlign = "center"; c.globalAlpha = clamp((k - READ - 300) / 300); c.fillText("Всё прочитано", 120, 231); c.globalAlpha = 1; }
+      } });
+  }
+
+  // --- Важное: весь экран, кольца «звонка», галочка «прочитано», затем тишина ---
+  {
+    const PAL = { fg: "#ffffff", body: "#d3d6dc", muted: "#8f96a1", imp: "#ff5a4f", ok: "#4fd18b" };
+    const CYC = 12000;
+    SCENES.push({ id: "n-urgent", group: "Уведомления", name: "Важное", fps: 30,
+      desc: "Важное занимает экран: аватар выпрыгивает, от него расходятся кольца, как у входящего звонка (~30% плиток вокруг аватара, текст стоит). Прочитано — рисуется галочка, текст тускнеет и уходит, остаётся спокойный экран «новых нет».",
+      draw(c, t, S) {
+        const k = t % CYC, n = EXTRA[0], X = 120, Y = 82;
+        c.fillStyle = "#000"; c.fillRect(0, 0, W, H);
+        const gone = ease.in3((k - 9000) / 500), enter = spring(k, 2.2, 0.45), readK = clamp((k - 7800) / 700);
+        if (k < 9500) {
+          c.save(); c.globalAlpha = 1 - gone; c.translate(0, -gone * 20);
+          if (k > 300 && k < 7800) ripples(c, X, Y, 38, 78, k - 300, 1800, 3, n.appColor, 2, 0.55);
+          const r = 36 * enter;
+          avatar(c, n, X, Y, r, { color: mix(personColor(n.title), "#000", readK * 0.5) });
+          if (readK > 0) {  // галочка
+            c.fillStyle = rgba("#000", 0.35 * readK); circle(c, X, Y, r); c.fill();
+            c.strokeStyle = PAL.ok; c.lineWidth = 3; circle(c, X, Y, r + 4); c.beginPath(); c.arc(X, Y, r + 4, -Math.PI / 2, -Math.PI / 2 + TAU * ease.out3(readK)); c.stroke();
+            const ck = ease.out3((k - 8100) / 350);
+            if (ck > 0) {
+              c.lineWidth = 5; c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = "#fff"; c.beginPath();
+              const p1 = [X - 13, Y + 1], p2 = [X - 4, Y + 10], p3 = [X + 14, Y - 9];
+              c.moveTo(...p1);
+              if (ck < 0.4) c.lineTo(lerp(p1[0], p2[0], ck / 0.4), lerp(p1[1], p2[1], ck / 0.4));
+              else { c.lineTo(...p2); c.lineTo(lerp(p2[0], p3[0], (ck - 0.4) / 0.6), lerp(p2[1], p3[1], (ck - 0.4) / 0.6)); }
+              c.stroke();
+            }
+          }
+          const tk = (d) => ease.out3((k - d) / 350);
+          c.textAlign = "center";
+          c.globalAlpha = (1 - gone) * tk(150); appGlyph(c, n, 74, 19, 7); font(c, 13, 700); c.fillStyle = readK > 0 ? PAL.muted : PAL.imp;
+          c.textAlign = "left"; c.fillText(readK > 0.5 ? "прочитано" : `важное в ${n.app}`, 86, 24);
+          c.textAlign = "center";
+          c.globalAlpha = (1 - gone) * tk(250); font(c, 24, 800); c.fillStyle = mix(PAL.fg, PAL.muted, readK); c.fillText(n.title, X, 154 + (1 - tk(250)) * 8);
+          c.globalAlpha = (1 - gone) * tk(350); font(c, 16, 500); c.fillStyle = mix(PAL.body, "#5f646d", readK);
+          wrap(c, n.body, 204, 3).forEach((l, i) => c.fillText(l, X, 182 + i * 21 + (1 - tk(350)) * 8));
+          c.restore();
+        } else {
+          const a = ease.out3((k - 9500) / 500), d = S.now;
+          c.globalAlpha = a; c.textAlign = "center";
+          font(c, 52, 250); c.fillStyle = "#e6e8eb";
+          c.fillText(`${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`, 120, 128);
+          font(c, 15, 500); c.fillStyle = PAL.muted; c.fillText("Новых уведомлений нет", 120, 158);
+          c.globalAlpha = 1;
+        }
+      } });
+  }
+
+  // ===================================================================================================
+  // «УВЕДОМЛЕНИЯ ПОВЕРХ» — цикл: появление → чтение (почти без движения) → уход → пауза
+  // ===================================================================================================
+
+  // --- Остров: капсула-«Dynamic Island» раскрывается в карточку и сворачивается в сводку ---
+  {
+    const PAL = { pill: "#000000", edge: "rgba(255,255,255,0.14)", fg: "#ffffff", body: "#ccd0d7", muted: "#8f96a1" };
+    const CYC = 10000;
+    SCENES.push({ id: "p-island", group: "Уведомления поверх", name: "Остров", fps: 30,
+      desc: "Сверху выплывает маленькая капсула и на пружине раскрывается в карточку; при чтении двигается только полоска времени. Затем сжимается в сводку «значок + имя» на 1,5 с и уходит вверх. Под ней — условное видео (полный кадр, ~24 fps); сама капсула — ~25% экрана.",
+      draw(c, t, S) {
+        bgVideo(c, t);
+        const k = t % CYC, n = pick(S, Math.floor(t / CYC));
+        if (k > 8800) return;
+        let w, h, y, cA = 0, sA = 0;
+        if (k < 300) { const e = ease.out3(k / 300); w = 70; h = 24; y = lerp(-30, 8, e); }
+        else if (k < 6500) { const sp = spring(k - 300, 2.3, 0.62); w = lerp(70, 224, sp); h = lerp(24, 98, sp); y = 8; cA = clamp((k - 560) / 220); }
+        else if (k < 8400) { const sp = spring(k - 6500, 2.6, 0.55); w = lerp(224, 152, sp); h = lerp(98, 28, sp); y = 8; cA = 1 - clamp((k - 6500) / 70); sA = clamp((k - 6720) / 200); }
+        else { const e = ease.in3((k - 8400) / 400); w = lerp(152, 70, Math.min(1, e * 2)); h = 28; y = lerp(8, -34, e); sA = 1 - e * 2; }
+        const x = (W - w) / 2;
+        rr(c, x, y, w, h, Math.min(28, h / 2)); c.fillStyle = PAL.pill; c.fill(); c.strokeStyle = PAL.edge; c.lineWidth = 1; c.stroke();
+        if (k < 600) { c.fillStyle = n.appColor; circle(c, x + w - 14, y + h / 2, 4); c.fill(); }  // «живая» точка в свёрнутом виде
+        if (cA > 0) {
+          c.save(); c.globalAlpha = cA; rr(c, x, y, w, h, 28); c.clip();
+          avatar(c, n, x + 36, y + 40, 22);
+          font(c, 16, 700); c.fillStyle = PAL.fg; c.textAlign = "left"; c.fillText(ellipsize(c, n.title, w - 128), x + 68, y + 31);
+          font(c, 13, 600); c.fillStyle = readable(n.appColor, 0.6); c.textAlign = "right"; c.fillText(n.app, x + w - 18, y + 31);
+          font(c, 14, 500); c.fillStyle = PAL.body; c.textAlign = "left";
+          wrap(c, n.body, w - 86, 2).forEach((l, i) => c.fillText(l, x + 68, y + 52 + i * 18));
+          const left = 1 - clamp((k - 850) / 5650), bw = w - 56;  // время показа — шаг 2 px
+          c.fillStyle = "#26282d"; c.fillRect(x + 28, y + h - 8, bw, 2);
+          c.fillStyle = n.appColor; c.fillRect(x + 28, y + h - 8, Math.round((bw * left) / 2) * 2, 2);
+          c.restore();
+        }
+        if (sA > 0) {
+          c.save(); c.globalAlpha = clamp(sA); rr(c, x, y, w, h, h / 2); c.clip();
+          appGlyph(c, n, x + 16, y + h / 2, 7);
+          font(c, 13, 600); c.fillStyle = PAL.fg; c.textAlign = "left"; c.fillText(ellipsize(c, n.title, w - 40), x + 30, y + h / 2 + 4.5);
+          c.restore();
+        }
+      } });
+  }
+
+  // --- Тост: карточка выезжает сбоку с перелётом, кольцо вокруг аватара = оставшееся время ---
+  {
+    const PAL = { card: "#15171b", edge: "#2a2d33", fg: "#ffffff", body: "#ccd0d7", muted: "#8f96a1", imp: "#ff5a4f" };
+    const CYC = 9000, IN = 520, READ = 6000, OUT = 320;
+    SCENES.push({ id: "p-toast", group: "Уведомления поверх", name: "Тост с кольцом", fps: 30,
+      desc: "Поверх сцены «Часы»: карточка выезжает справа с лёгким перелётом (0,5 с), уходит вправо с ускорением (0,3 с). При чтении меняется только кольцо времени вокруг аватара (шаг 6°, ~2 плитки раз в 100 мс). Пиково ~45% экрана на 0,5 с, при чтении <1%.",
+      draw(c, t, S) {
+        bgClock(c, t, S);
+        const k = t % CYC, n = pick(S, Math.floor(t / CYC) + 1);
+        if (k > IN + READ + OUT) return;
+        const ci = k < IN ? ease.back(k / IN) : 1, co = k > IN + READ ? ease.in3((k - IN - READ) / OUT) : 0;
+        const x = lerp(W + 8, 12, ci) + co * 240, y = 132, w = 216, h = 96;
+        c.save(); c.globalAlpha = 1 - co * 0.6;
+        rr(c, x, y, w, h, 18); c.fillStyle = PAL.card; c.fill(); c.strokeStyle = PAL.edge; c.lineWidth = 1; c.stroke();
+        const left = k < IN ? 1 : 1 - clamp((k - IN) / READ), steps = Math.round(left * 60) / 60;
+        c.strokeStyle = "#2b2e34"; c.lineWidth = 3; circle(c, x + 34, y + 36, 25); c.stroke();
+        if (steps > 0) { c.strokeStyle = isImportant(n) ? PAL.imp : n.appColor; c.lineCap = "round"; c.beginPath(); c.arc(x + 34, y + 36, 25, -Math.PI / 2, -Math.PI / 2 + TAU * steps); c.stroke(); }
+        avatar(c, n, x + 34, y + 36, 19, { cut: PAL.card });
+        font(c, 16, 700); c.fillStyle = PAL.fg; c.textAlign = "left"; c.fillText(ellipsize(c, n.title, 140), x + 68, y + 31);
+        font(c, 13, 600); c.fillStyle = readable(n.appColor, 0.6); c.fillText(n.app, x + 68, y + 49);
+        const aw = c.measureText(n.app).width; font(c, 13, 500); c.fillStyle = PAL.muted; c.fillText(agoText(n.ago), x + 76 + aw, y + 49);
+        font(c, 14, 500); c.fillStyle = PAL.body;
+        wrap(c, n.body, w - 30, 2).forEach((l, i) => c.fillText(l, x + 15, y + 74 + i * 17));
+        c.restore();
+      } });
+  }
+
+  // --- Группа: подряд от одного приложения — карточки складываются в стопку, счётчик ×N «прыгает» ---
+  {
+    const PAL = { card: "#0d0e11", edge: "rgba(255,255,255,0.12)", fg: "#ffffff", body: "#ccd0d7", muted: "#8f96a1" };
+    const CYC = 11000, ARR = [0, 1300, 2600], READ_END = 8000;
+    const SL = { app: "Slack", appColor: "#e01e5a" };
+    const MSG = [{ ...SL, title: "#release", body: "Билд 2.14 ушёл в стор, всем спасибо!" }, { ...SL, title: "Дима Орлов", body: "Глянешь ревью до вечера?" }, { ...SL, title: "#release", body: "Хотфикс 2.14.1 тоже готов" }];
+    SCENES.push({ id: "p-group", group: "Уведомления поверх", name: "Группа ×N", fps: 30,
+      desc: "Поверх «Ауры обложки»: три сообщения Slack подряд не создают три всплывашки — каждое падает в одну стопку, прежние уходят назад, бейдж ×N подпрыгивает. Уход: стопка схлопывается и уезжает вверх. Капсула ~35% экрана, фон под ней живой.",
+      draw(c, t, S, mem) {
+        drawAura(c, t, S);
+        const k = t % CYC;
+        if (k > READ_END + 600) return;
+        const nA = ARR.filter((a) => k >= a).length, kA = k - ARR[nA - 1];
+        const a = spring(kA, 2, 0.45), collapse = ease.inOut((k - READ_END) / 260), off = ease.in3((k - READ_END - 260) / 320);
+        const X = 10, Wc = 220, Hc = 82, Y0 = 10 - off * 120;
+        for (let j = Math.min(2, nA - 1); j >= 0; j--) {
+          const d = (j - 1 + a) * (1 - collapse);  // j=0 — новая (падает сверху), остальные уходят на шаг назад
+          const y = d < 0 ? Y0 + d * 100 : Y0 + d * 8, sc = d < 0 ? 1 : 1 - d * 0.05, w = Wc * sc, x = X + (Wc - w) / 2;
+          rr(c, x, y, w, Hc, 16); c.fillStyle = PAL.card; c.fill(); c.strokeStyle = PAL.edge; c.lineWidth = 1; c.stroke();
+          if (d > 0.9) continue;
+          const n = MSG[nA - 1 - j];
+          c.save(); c.globalAlpha = 1 - clamp(d); rr(c, x, y, w, Hc, 16); c.clip();
+          appGlyph(c, n, x + 22, y + 22, 8);
+          font(c, 13, 700); c.fillStyle = readable(n.appColor, 0.6); c.textAlign = "left"; c.fillText(n.app, x + 36, y + 27);
+          font(c, 15, 700); c.fillStyle = PAL.fg; c.fillText(ellipsize(c, n.title, w - 32), x + 16, y + 49);
+          font(c, 14, 500); c.fillStyle = PAL.body; c.fillText(ellipsize(c, n.body, w - 32), x + 16, y + 66);
+          c.restore();
+        }
+        // бейдж ×N
+        if (nA > 1) {
+          const bs = 1 + bounce(kA, 700) * 0.35, bx = X + Wc - 30, by = Y0 + 21;
+          c.save(); c.translate(bx, by); c.scale(bs, bs);
+          rr(c, -18, -10, 36, 20, 10); c.fillStyle = SL.appColor; c.fill();
+          font(c, 13, 800); c.fillStyle = "#fff"; c.textAlign = "center"; rollText(c, `×${nA - 1}`, `×${nA}`, kA / 260, 0, 5, 14);
+          c.restore();
+        }
+        // время показа отсчитывается после последнего
+        if (k >= ARR[2] && k < READ_END) {
+          const left = 1 - clamp((k - ARR[2]) / (READ_END - ARR[2])), bw = Wc - 32;
+          c.fillStyle = SL.appColor; c.fillRect(X + 16, Y0 + Hc - 7, Math.round((bw * left) / 2) * 2, 2);
+        }
+      } });
+  }
+
+  // --- Важное поверх: перехват экрана с затемнением, затем сворачивается в напоминание-капсулу ---
+  {
+    const PAL = { card: "#101116", fg: "#ffffff", body: "#d3d6dc", muted: "#8f96a1", imp: "#ff5a4f" };
+    const CYC = 12000;
+    SCENES.push({ id: "p-urgent", group: "Уведомления поверх", name: "Важное поверх", fps: 30,
+      desc: "Важное приглушает видео и встаёт по центру: аватар с кольцами «звонка», рамка дышит цветом «важное», полоска времени вдвое длиннее обычной. Потом сжимается в капсулу-напоминание сверху на 2 с и уходит. Пока карточка на экране, видео под затемнением можно слать реже.",
+      draw(c, t, S) {
+        bgVideo(c, t);
+        const k = t % CYC, n = EXTRA[0];
+        if (k > 9900) return;
+        const dim = k < 400 ? ease.out3(k / 400) : k < 7000 ? 1 : 1 - ease.inOut((k - 7000) / 600);
+        c.fillStyle = `rgba(0,0,0,${0.72 * dim})`; c.fillRect(0, 0, W, H);
+        const full = { x: 18, y: 22, w: 204, h: 196 }, pill = { x: 40, y: 8, w: 160, h: 30 };
+        let R = full, cA = 1, pA = 0, sc = 1;
+        if (k < 7000) { sc = lerp(0.86, 1, spring(k, 2.2, 0.45)); cA = clamp(k / 220); }
+        else if (k < 9600) { const e = spring(k - 7000, 2.2, 0.6); R = { x: lerp(full.x, pill.x, e), y: lerp(full.y, pill.y, e), w: lerp(full.w, pill.w, e), h: lerp(full.h, pill.h, e) }; cA = 1 - clamp((k - 7000) / 140); pA = clamp((k - 7350) / 220); }
+        else { const e = ease.in3((k - 9600) / 300); R = { ...pill, y: lerp(pill.y, -36, e) }; cA = 0; pA = 1; }
+        c.save(); c.translate(R.x + R.w / 2, R.y + R.h / 2); c.scale(sc, sc); c.translate(-(R.x + R.w / 2), -(R.y + R.h / 2));
+        rr(c, R.x, R.y, R.w, R.h, Math.min(22, R.h / 2)); c.fillStyle = PAL.card; c.fill();
+        const br = k < 7000 ? 0.55 + 0.45 * Math.cos((k / 1000) * TAU * 0.8) : 0.8;
+        c.strokeStyle = rgba(PAL.imp, br); c.lineWidth = 2; c.stroke();
+        if (cA > 0) {
+          c.save(); c.globalAlpha = cA; rr(c, R.x, R.y, R.w, R.h, 22); c.clip();
+          const ax = 120, ay = R.y + 62;
+          ripples(c, ax, ay, 28, 46, k, 1600, 2, PAL.imp, 2, 0.5);
+          avatar(c, n, ax, ay, 28, { cut: PAL.card });
+          rr(c, 88, R.y + 10, 64, 19, 9.5); c.fillStyle = PAL.imp; c.fill();
+          font(c, 13, 800); c.fillStyle = "#fff"; c.textAlign = "center"; c.fillText("важное", 120, R.y + 24);
+          font(c, 21, 800); c.fillStyle = PAL.fg; c.fillText(n.title, 120, R.y + 118);
+          font(c, 15, 500); c.fillStyle = PAL.body; wrap(c, n.body, 184, 3).forEach((l, i) => c.fillText(l, 120, R.y + 140 + i * 19));
+          const left = 1 - clamp((k - 300) / 6700), bw = R.w - 48;
+          c.fillStyle = "#2b2d33"; c.fillRect(R.x + 24, R.y + R.h - 9, bw, 3);
+          c.fillStyle = PAL.imp; c.fillRect(R.x + 24, R.y + R.h - 9, Math.round((bw * left) / 2) * 2, 3);
+          c.restore();
+        }
+        if (pA > 0) {
+          c.save(); c.globalAlpha = pA; rr(c, R.x, R.y, R.w, R.h, R.h / 2); c.clip();
+          c.fillStyle = PAL.imp; circle(c, R.x + 15, R.y + R.h / 2, 4 + (k < 9600 ? Math.sin(k / 160) : 0)); c.fill();
+          font(c, 13, 700); c.fillStyle = PAL.fg; c.textAlign = "left"; c.fillText(ellipsize(c, `${n.title}: позвонить`, R.w - 36), R.x + 26, R.y + R.h / 2 + 4.5);
+          c.restore();
+        }
+        c.restore();
+      } });
+  }
+})();
+
+</script>
+<script>
+// Новые живые сцены для ST7789 240×240 (ESP32-C3).
+// Общая идея набора: «инженерные цифры + человеческие слова» — крупные гротескные числа (system-ui)
+// и короткие подписи курсивной антиквой (Georgia/serif). Фон — чистый чёрный (IPS), 3–4 цвета на сцену.
+// API стенда: draw(ctx, t, S, mem). При переносе в scenes.js: S → state, размеры 240 → w/h.
+(() => {
+  // ───────────── общие токены и хелперы ─────────────
+  const P = {
+    bg: "#000000", bone: "#EDE6D6", amber: "#FFA630", cyan: "#5FD3F3", red: "#FF3B4E",
+    green: "#8EE06B", violet: "#A58BFF", mute: "#7A8291", dim: "#2C323C", grid: "#161B22",
+  };
+  const SANS = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+  const SERIF = "Georgia, 'Times New Roman', serif";
+  const F = (w, px) => `${w} ${px}px ${SANS}`;
+  const FS = (px, it = true) => `${it ? "italic " : ""}400 ${px}px ${SERIF}`;
+  const G = { data: "Новые — данные", amb: "Новые — ambient", st: "Новые — статус", tr: "Переходы" };
+  const TAU = Math.PI * 2;
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const ease = (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
+  const easeOut = (k) => 1 - Math.pow(1 - k, 3);
+  const rnd = (s) => { const x = Math.sin(s * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const fmtT = (v) => { const r = Math.round(v); return (r < 0 ? "−" : "") + Math.abs(r) + "°"; };
+  const mmss = (sec) => { sec = Math.max(0, Math.ceil(sec)); return pad2(Math.floor(sec / 60)) + ":" + pad2(sec % 60); };
+  const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  const mix = (a, b, k) => { const A = hex(a), B = hex(b); return `rgb(${A.map((v, i) => Math.round(lerp(v, B[i], k))).join(",")})`; };
+  function clear(c, col = P.bg) { c.fillStyle = col; c.fillRect(0, 0, 240, 240); }
+  function text(c, s, x, y, font, col, align = "center", base = "alphabetic") {
+    c.font = font; c.fillStyle = col; c.textAlign = align; c.textBaseline = base; c.fillText(s, x, y);
+  }
+  function fitText(c, s, maxW) { // обрезка с многоточием
+    if (c.measureText(s).width <= maxW) return s;
+    while (s.length > 1 && c.measureText(s + "…").width > maxW) s = s.slice(0, -1);
+    return s.trimEnd() + "…";
+  }
+  function rrect(c, x, y, w, h, r) { c.beginPath(); c.roundRect(x, y, w, h, r); }
+  function dtOf(m, t) { const dt = m._t == null ? 1 / 30 : clamp((t - m._t) / 1000, 0, 0.1); m._t = t; return dt; }
+  function buf(w, h) { const cv = new OffscreenCanvas(w, h); return [cv, cv.getContext("2d", { willReadFrequently: true })]; }
+  const WD = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
+  const MON = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+
+  // Погода: строковый код мока или WMO-код Open-Meteo
+  function wxKind(code) {
+    if (typeof code === "string") return code;
+    const c = +code;
+    if (c === 0) return "clear"; if (c <= 3) return "cloudy"; if (c === 45 || c === 48) return "fog";
+    if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return "rain";
+    if ((c >= 71 && c <= 77) || c === 85 || c === 86) return "snow"; if (c >= 95) return "storm";
+    return "cloudy";
+  }
+  const WX_RU = { clear: "ясно", cloudy: "облачно", fog: "туман", rain: "дождь", snow: "снег", storm: "гроза" };
+
+  // Восход/закат (часы, локальное время) — приближённо; в проде брать daily=sunrise,sunset из Open-Meteo
+  function sunHours(d, lat = 55.75, lon = null) { // lon не задан — считаем, что город в часовом поясе браузера
+    const N = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 864e5);
+    const dec = (23.44 * Math.PI / 180) * Math.sin(TAU * (284 + N) / 365), phi = lat * Math.PI / 180;
+    const cw = (Math.sin(-0.833 * Math.PI / 180) - Math.sin(phi) * Math.sin(dec)) / (Math.cos(phi) * Math.cos(dec));
+    const w = Math.acos(clamp(cw, -1, 1)) * 180 / Math.PI / 15;
+    const noon = lon == null ? 12.5 : 12 + (-d.getTimezoneOffset() / 60) - lon / 15;
+    return { rise: noon - w, set: noon + w };
+  }
+  const hoursOf = (d) => d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+
+  // Календарь: события сегодня (+ завтрашние копии), длительность по умолчанию 60 мин
+  function events(S) {
+    const now = S.now, out = [];
+    for (const day of [0, 1]) for (const e of S.calendar || []) {
+      const [h, mi] = e.at.split(":").map(Number);
+      const s = new Date(now); s.setHours(h, mi, 0, 0); s.setDate(s.getDate() + day);
+      out.push({ title: e.title, at: e.at, start: s, end: new Date(+s + (e.durMin || 60) * 6e4) });
+    }
+    return out.sort((a, b) => a.start - b.start);
+  }
+
+  // ───────────── 1. Сенсоры — развёртка (ЭКГ-стиль) ─────────────
+  SCENES.push({
+    id: "pc-sweep", group: G.data, name: "Сенсоры — развёртка",
+    desc: "Луч, как у кардиомонитора, пишет ЦП/ГП/сеть слева направо и стирает старое перед собой. Меняется только узкая полоса у луча и цифры раз в 0,5 с: в среднем ~8 плиток/кадр (≈100 КБ/с RAW565), без потерь.",
+    fps: 25,
+    draw(c, t, S, m) {
+      const MSPX = 50, Y0 = 10, Y1 = 180, GAP = 10, CPU = P.amber, GPU = P.cyan, NET = P.green;
+      if (!m.cpu) { m.cpu = new Float32Array(240).fill(NaN); m.gpu = new Float32Array(240).fill(NaN); m.net = new Float32Array(240).fill(NaN); }
+      const s = S.sensors, pos = Math.floor(t / MSPX), bx = pos % 240;
+      if (m.last == null) m.last = pos - 1;
+      for (let p = Math.max(m.last + 1, pos - 239); p <= pos; p++) { const i = p % 240; m.cpu[i] = s.cpu; m.gpu[i] = s.gpu; m.net[i] = s.netDown; }
+      m.last = pos;
+      clear(c);
+      // сетка-«графика»: точки на пересечениях, ось посередине
+      c.fillStyle = P.dim;
+      for (let x = 0; x <= 240; x += 30) for (let y = Y0; y <= Y1; y += 17) c.fillRect(x, y, 2, 2);
+      for (let x = 0; x < 240; x += 6) c.fillRect(x, (Y0 + Y1) >> 1, 2, 1);
+      const yOf = (v, max) => Y1 - 3 - clamp(v / max, 0, 1) * (Y1 - Y0 - 6);
+      const trace = (arr, max, col, w) => {
+        c.strokeStyle = col; c.lineWidth = w; c.lineJoin = "round"; c.beginPath();
+        let pen = false;
+        for (let i = 0; i < 240; i++) {
+          const d = (i - bx + 240) % 240;
+          if ((d >= 1 && d <= GAP) || isNaN(arr[i])) { pen = false; continue; }
+          const y = yOf(arr[i], max);
+          if (!pen || i === 0) { c.moveTo(i, y); pen = true; } else c.lineTo(i, y);
+          if (i === 239) pen = false;
+        }
+        c.stroke();
+        const hy = yOf(arr[bx], max);
+        c.globalAlpha = 0.25; c.fillStyle = col; c.beginPath(); c.arc(bx, hy, 7, 0, TAU); c.fill();
+        c.globalAlpha = 1; c.fillStyle = "#fff"; c.beginPath(); c.arc(bx, hy, 2.5, 0, TAU); c.fill();
+      };
+      trace(m.net, 10, NET, 1.5); trace(m.gpu, 100, GPU, 2); trace(m.cpu, 100, CPU, 2.5);
+      // показания — обновляются 2 раза в секунду, чтобы не дёргать плитки
+      if (!m.ro || t - m.roT > 500) { m.ro = [s.cpu, s.gpu, s.netDown]; m.roT = t; }
+      c.fillStyle = P.grid; c.fillRect(0, 188, 240, 1);
+      const cells = [["ЦП", Math.round(m.ro[0]), "%", CPU], ["ГП", Math.round(m.ro[1]), "%", GPU], ["сеть", m.ro[2].toFixed(1), "МБ/с", NET]];
+      cells.forEach(([lab, v, u, col], i) => {
+        const x = 8 + i * 80;
+        c.fillStyle = col; c.fillRect(x, 198, 3, 34);
+        text(c, lab, x + 8, 211, F(600, 14), P.mute, "left");
+        text(c, String(v), x + 8, 233, F(700, 22), col, "left");
+        const w = c.measureText(String(v)).width;
+        text(c, u, x + 10 + w, 233, F(500, i === 2 ? 11 : 14), P.mute, "left");
+      });
+    },
+  });
+
+  // ───────────── 2. Сенсоры — прибор со стрелкой ─────────────
+  SCENES.push({
+    id: "pc-gauge", group: G.data, name: "Сенсоры — прибор",
+    desc: "Стрелочный прибор ЦП с инерцией и перелётом (пружина), внутренняя дуга — ГП, в углах — нагрев и память. Меняются плитки под стрелкой и цифры: ~20 плиток/кадр (≈300 КБ/с RAW565).",
+    fps: 30,
+    draw(c, t, S, m) {
+      const CX = 120, CY = 122, R = 102, A0 = Math.PI * 0.75, SW = Math.PI * 1.5;
+      const NEEDLE = P.amber, ZONE = P.red, GPU = P.cyan;
+      const s = S.sensors, dt = dtOf(m, t);
+      m.n ??= { x: 0, v: 0 }; m.g ??= 0;
+      // пружина: перелёт и затухание, как у настоящей стрелки
+      m.n.v += ((s.cpu - m.n.x) * 70 - m.n.v * 7) * dt; m.n.x += m.n.v * dt;
+      m.g += (s.gpu - m.g) * Math.min(1, dt * 4);
+      clear(c);
+      const ang = (v) => A0 + SW * clamp(v / 100, 0, 1.03);
+      // красная зона
+      c.lineWidth = 6; c.strokeStyle = ZONE; c.beginPath(); c.arc(CX, CY, R - 3, ang(80), ang(100)); c.stroke();
+      // шкала
+      for (let v = 0; v <= 100; v += 5) {
+        const a = ang(v), big = v % 10 === 0, r0 = R - (big ? 16 : 9);
+        c.strokeStyle = v >= 80 ? ZONE : big ? P.bone : P.mute; c.lineWidth = big ? 3 : 1.5;
+        c.beginPath(); c.moveTo(CX + Math.cos(a) * r0, CY + Math.sin(a) * r0); c.lineTo(CX + Math.cos(a) * R, CY + Math.sin(a) * R); c.stroke();
+      }
+      for (const v of [0, 50, 100]) { const a = ang(v); text(c, String(v), CX + Math.cos(a) * (R - 30), CY + Math.sin(a) * (R - 30), F(600, 14), P.mute, "center", "middle"); }
+      // дуга ГП
+      c.lineCap = "round"; c.lineWidth = 5;
+      c.strokeStyle = P.grid; c.beginPath(); c.arc(CX, CY, R - 46, A0, A0 + SW); c.stroke();
+      c.strokeStyle = GPU; c.beginPath(); c.arc(CX, CY, R - 46, A0, ang(m.g)); c.stroke(); c.lineCap = "butt";
+      text(c, "ГП " + Math.round(m.g) + "%", CX, CY + 36, F(600, 15), GPU, "center", "middle");
+      // стрелка
+      const a = ang(m.n.x), ca = Math.cos(a), sa = Math.sin(a);
+      c.fillStyle = NEEDLE; c.beginPath();
+      c.moveTo(CX + ca * (R - 6), CY + sa * (R - 6));
+      c.lineTo(CX - sa * 5 - ca * 18, CY + ca * 5 - sa * 18);
+      c.lineTo(CX + sa * 5 - ca * 18, CY - ca * 5 - sa * 18); c.closePath(); c.fill();
+      c.fillStyle = P.bone; c.beginPath(); c.arc(CX, CY, 9, 0, TAU); c.fill();
+      c.fillStyle = P.bg; c.beginPath(); c.arc(CX, CY, 3, 0, TAU); c.fill();
+      // цифры в проёме шкалы
+      if (!m.ro || t - m.roT > 500) { m.ro = { cpu: Math.round(s.cpu), temp: s.cpuTemp, ram: s.ram }; m.roT = t; }
+      text(c, m.ro.cpu + "%", CX, 222, F(800, 38), P.bone);
+      text(c, "процессор", CX, 238, FS(14), P.mute, "center", "bottom");
+      const tc = m.ro.temp >= 85 ? ZONE : m.ro.temp >= 70 ? P.amber : P.bone;
+      text(c, m.ro.temp + "°", 10, 214, F(700, 22), tc, "left"); text(c, "нагрев", 10, 233, FS(14), P.mute, "left");
+      text(c, m.ro.ram + "%", 230, 214, F(700, 22), P.bone, "right"); text(c, "память", 230, 233, FS(14), P.mute, "right");
+    },
+  });
+
+  // ───────────── 3. Погода — небо ─────────────
+  function skyDraw(demo) {
+    const KINDS = ["snow", "rain", "clear", "cloudy", "storm", "fog"];
+    return function (c, t, S, m) {
+      const w = S.weather, dt = dtOf(m, t), now = S.now, h = hoursOf(now), sun = sunHours(now);
+      const kind = demo ? KINDS[Math.floor(t / 6000) % KINDS.length] : wxKind(w.code);
+      const night = demo ? Math.floor(t / 36000) % 2 === 1 : h < sun.rise || h > sun.set;
+      const BG = {
+        clear: night ? "#050914" : "#0F3558", cloudy: night ? "#0A0E16" : "#1E2733", fog: night ? "#0C0F14" : "#262B31",
+        rain: night ? "#060B12" : "#151D27", snow: night ? "#07101C" : "#1A2636", storm: "#0A0A14",
+      }[kind];
+      clear(c, BG);
+      const wind = clamp(w.wind || 0, 0, 20);
+      // частицы: 3 слоя глубины
+      if (!m.p) m.p = Array.from({ length: 150 }, (_, i) => ({ x: rnd(i) * 240, y: rnd(i + 99) * 240, z: [0.35, 0.65, 1][i % 3], ph: rnd(i + 7) * TAU }));
+      const layer = (zs) => {
+        for (const p of m.p) {
+          if (p.z !== zs) continue;
+          if (kind === "snow") {
+            c.fillStyle = zs < 0.5 ? "#6E7F95" : zs < 0.8 ? "#B9C6D6" : "#F2F5FA";
+            const r = zs < 0.5 ? 1 : zs < 0.8 ? 1.6 : 2.6;
+            c.beginPath(); c.arc(p.x, p.y, r, 0, TAU); c.fill();
+          } else if (kind === "rain" || kind === "storm") {
+            c.strokeStyle = zs < 0.5 ? "#2E4A66" : zs < 0.8 ? "#4F7CA6" : "#8FC2EE"; c.lineWidth = zs < 0.8 ? 1 : 1.6;
+            const L = 6 + 12 * zs, sl = 0.15 + wind * 0.03;
+            c.beginPath(); c.moveTo(p.x, p.y); c.lineTo(p.x - sl * L, p.y - L); c.stroke();
+          }
+        }
+      };
+      const step = () => {
+        for (const p of m.p) {
+          if (kind === "snow") { p.y += (14 + 34 * p.z) * dt; p.x += (wind * 3 * p.z + Math.sin(t / 900 + p.ph) * 10 * p.z) * dt; }
+          else { p.y += (220 + 260 * p.z) * dt; p.x += (wind * 6 + 30) * p.z * dt * 0.6; }
+          if (p.y > 244) { p.y = -6; p.x = Math.random() * 260 - 20; }
+          if (p.x > 246) p.x -= 252; if (p.x < -6) p.x += 252;
+        }
+      };
+      if (kind === "snow" || kind === "rain" || kind === "storm") step();
+      // небесные тела / облака / туман (за текстом)
+      if (kind === "clear") {
+        if (night) {
+          for (let i = 0; i < 40; i++) {
+            const a = 0.35 + 0.65 * Math.max(0, Math.sin(t / (700 + rnd(i) * 900) + i));
+            c.globalAlpha = a; c.fillStyle = P.bone; c.fillRect((rnd(i * 3) * 240) | 0, (rnd(i * 5) * 130) | 0, 2, 2);
+          }
+          c.globalAlpha = 1; c.fillStyle = "#F4EBD0"; c.beginPath(); c.arc(184, 60, 24, 0, TAU); c.fill();
+          c.fillStyle = BG; c.beginPath(); c.arc(196, 52, 22, 0, TAU); c.fill();
+        } else {
+          c.save(); c.translate(184, 62); c.rotate(t / 9000);
+          c.strokeStyle = P.amber; c.lineWidth = 4; c.lineCap = "round";
+          for (let i = 0; i < 12; i++) { const a = i * TAU / 12, r0 = 34 + (i % 2) * 4; c.beginPath(); c.moveTo(Math.cos(a) * r0, Math.sin(a) * r0); c.lineTo(Math.cos(a) * (r0 + 12), Math.sin(a) * (r0 + 12)); c.stroke(); }
+          c.restore(); c.fillStyle = "#FFC24A"; c.beginPath(); c.arc(184, 62, 26, 0, TAU); c.fill();
+        }
+      }
+      if (kind === "cloudy" || kind === "storm" || kind === "rain") {
+        const cloud = (x, y, s, col) => { c.fillStyle = col; c.beginPath(); for (const [dx, dy, r] of [[0, 0, 22], [26, -10, 26], [54, 0, 20], [26, 8, 22]]) { c.moveTo(x + dx * s + r * s, y + dy * s); c.arc(x + dx * s, y + dy * s, r * s, 0, TAU); } c.fill(); };
+        const drift = (sp, off) => ((t / 1000 * sp + off) % 340) - 90;
+        cloud(drift(4, 0), 40, 1.1, night ? "#1A2230" : "#3A4656");
+        cloud(drift(7, 170), 78, 0.8, night ? "#222B3A" : "#526070");
+        if (kind === "cloudy") cloud(drift(5.5, 260), 22, 0.7, night ? "#151C28" : "#2E3846");
+      }
+      if (kind === "fog") {
+        for (let i = 0; i < 6; i++) {
+          const y = 20 + i * 36, x = Math.sin(t / 4000 + i * 1.7) * 50;
+          c.globalAlpha = 0.1; c.fillStyle = "#AEB6C0"; rrect(c, x - 60, y, 360, 26, 13); c.fill(); rrect(c, x - 20 - i * 9, y + 6, 220, 14, 7); c.fill();
+        }
+        c.globalAlpha = 1;
+      }
+      // молния
+      if (kind === "storm") {
+        const ph = (t % 4200) / 4200;
+        if (ph < 0.03 || (ph > 0.05 && ph < 0.07)) {
+          clear(c, "#C9D4FF");
+          c.strokeStyle = "#fff"; c.lineWidth = 3; c.beginPath();
+          let x = 150 + rnd(Math.floor(t / 4200)) * 50, y = 0; c.moveTo(x, y);
+          for (let i = 1; i < 8; i++) { x += (rnd(i + Math.floor(t / 4200)) - 0.5) * 30; y += 22; c.lineTo(x, y); }
+          c.stroke();
+        }
+      }
+      layer(0.35); layer(0.65);
+      // текст
+      const city = demo ? WX_RU[kind] + (night ? ", ночь" : ", день") : w.city;
+      text(c, city, 14, 30, F(600, 16), P.bone, "left");
+      text(c, fmtT(w.temp), 6, 170, F(300, 100), P.bone, "left");
+      text(c, `${WX_RU[kind]}, ощущается ${fmtT(w.feels)}`, 14, 200, FS(17), "#C9D2DE", "left");
+      text(c, `↑${fmtT(w.hi)}  ↓${fmtT(w.lo)}`, 14, 228, F(600, 16), P.bone, "left");
+      text(c, `${w.wind} м/с`, 226, 228, F(600, 16), P.bone, "right");
+      layer(1);
+    };
+  }
+  SCENES.push({
+    id: "wx-sky", group: G.data, name: "Погода — небо",
+    desc: "Небо по коду погоды: снег в три слоя глубины со сносом по ветру, дождь, солнце с вращающимися лучами, луна и мерцающие звёзды, облака, туман, молнии. Снег/дождь меняют почти весь кадр (~140 плиток) — JPEG 15–20 fps; ясно, облачно, туман — 10–40 плиток.",
+    fps: 24, draw: skyDraw(false),
+  });
+  SCENES.push({
+    id: "wx-sky-demo", group: G.data, name: "Погода — небо (все состояния)",
+    desc: "Та же сцена, перебирает снег → дождь → ясно → облачно → гроза → туман каждые 6 с, день и ночь по очереди.",
+    fps: 24, draw: skyDraw(true),
+  });
+
+  // ───────────── 4. Погода — 12 часов ─────────────
+  SCENES.push({
+    id: "wx-hours", group: G.data, name: "Погода — 12 часов",
+    desc: "Почасовой график: при входе линия прорисовывается, потом курсор шагает по часам и показывает температуру. В среднем ~3 плитки/кадр (шаг курсора — до 20), ≈25 КБ/с RAW565.",
+    fps: 20,
+    draw(c, t, S, m) {
+      const w = S.weather, hrs = w.hours, n = hrs.length, X0 = 20, X1 = 220, GY0 = 118, GY1 = 194;
+      const LINE = Math.max(...hrs) > 0 ? P.amber : P.cyan, AREA = Math.max(...hrs) > 0 ? "#3A2508" : "#0E2A3C";
+      m.t0 ??= t;
+      clear(c);
+      text(c, fmtT(w.temp), 8, 84, F(300, 76), P.bone, "left");
+      text(c, WX_RU[wxKind(w.code)], 230, 40, FS(22), LINE, "right");
+      text(c, `ветер ${w.wind} м/с`, 230, 64, F(500, 15), P.bone, "right");
+      text(c, `влажность ${w.humidity}%`, 230, 84, F(500, 15), P.bone, "right");
+      let lo = Math.min(...hrs), hi = Math.max(...hrs); if (hi - lo < 4) { const mid = (hi + lo) / 2; lo = mid - 2; hi = mid + 2; }
+      const px = (i) => X0 + (i * (X1 - X0)) / (n - 1), py = (v) => GY1 - ((v - lo) / (hi - lo)) * (GY1 - GY0);
+      const draw = clamp((t - m.t0) / 1400, 0, 1), upto = ease(draw) * (n - 1);
+      // заливка под кривой — вертикальные штрихи (ровный цвет, без градиента)
+      c.fillStyle = AREA;
+      for (let x = X0; x <= px(upto); x += 4) {
+        const f = (x - X0) / (X1 - X0) * (n - 1), i = Math.min(n - 2, Math.floor(f)), y = lerp(py(hrs[i]), py(hrs[i + 1]), f - i);
+        c.fillRect(x, y + 4, 2, GY1 + 4 - y);
+      }
+      c.strokeStyle = LINE; c.lineWidth = 3; c.lineJoin = "round"; c.beginPath();
+      for (let i = 0; i <= Math.floor(upto); i++) i ? c.lineTo(px(i), py(hrs[i])) : c.moveTo(px(i), py(hrs[i]));
+      const fi = Math.floor(upto); if (fi < n - 1) c.lineTo(lerp(px(fi), px(fi + 1), upto - fi), lerp(py(hrs[fi]), py(hrs[fi + 1]), upto - fi));
+      c.stroke();
+      // курсор: шаг раз в 1,6 с с плавным доездом
+      const H0 = S.now.getHours();
+      if (draw >= 1) {
+        const st = (t - m.t0 - 1400) / 1600, idx = Math.floor(st) % n, k = easeOut(clamp((st % 1) / 0.25, 0, 1));
+        const prev = (idx + n - 1) % n, cur = idx === 0 ? idx : lerp(prev, idx, k);
+        const cx = px(cur), ci = Math.min(n - 2, Math.floor(cur)), cy = lerp(py(hrs[ci]), py(hrs[ci + 1]), cur - ci);
+        c.fillStyle = P.bone; c.fillRect(Math.round(cx) - 1, cy, 2, GY1 + 6 - cy);
+        c.globalAlpha = 0.3; c.fillStyle = LINE; c.beginPath(); c.arc(cx, cy, 9, 0, TAU); c.fill();
+        c.globalAlpha = 1; c.fillStyle = P.bone; c.beginPath(); c.arc(cx, cy, 4.5, 0, TAU); c.fill();
+        const lab = fmtT(hrs[idx]); c.font = F(700, 18);
+        const lx = clamp(cx, 24, 216);
+        text(c, lab, lx, cy - 14, F(700, 18), P.bone);
+        m.cur = idx;
+      }
+      c.fillStyle = P.dim; c.fillRect(X0 - 4, GY1 + 6, X1 - X0 + 8, 1);
+      for (let i = 0; i < n; i++) {
+        const hh = (H0 + i) % 24, on = m.cur === i;
+        const near = m.cur != null && !on && Math.abs(px(i) - px(m.cur)) < (i === 0 ? 44 : 30);
+        if ((i % 3 === 0 && !near) || on) text(c, i === 0 ? "сейчас" : pad2(hh), clamp(px(i), 26, 214), 222, on ? F(700, 15) : F(500, 14), on ? P.bone : P.mute);
+      }
+    },
+  });
+
+  // ───────────── 5. Ближайшее событие — лента времени ─────────────
+  SCENES.push({
+    id: "cal-tape", group: G.data, name: "Ближайшее событие",
+    desc: "Обратный отсчёт до события и лента времени: события едут к линии «сейчас» (1,5 px в минуту). Каждую секунду меняются только цифры (~4 плитки), масштаб ленты сжимается по мере приближения; за 5 минут до начала плашка пульсирует.",
+    fps: 10,
+    draw(c, t, S, m) {
+      const now = S.now, evs = events(S), PX_H = 90, NX = 46, TY = 172;
+      const ev = evs.find((e) => e.end > now);
+      clear(c);
+      if (!ev) { text(c, "свободно", 120, 120, FS(28), P.mute); return; }
+      const toStart = (ev.start - now) / 1000, live = toStart <= 0;
+      const hot = !live && toStart < 300, pulse = hot ? 0.5 + 0.5 * Math.sin(t / 160) : 0;
+      const ACC = live ? P.red : hot ? P.amber : P.bone;
+      c.font = FS(22);
+      text(c, fitText(c, ev.title, 220), 14, 38, FS(22), P.bone, "left");
+      text(c, live ? `идёт с ${ev.at}` : `в ${ev.at}`, 14, 62, F(500, 16), P.mute, "left");
+      const PXH = clamp(130 / Math.max(0.5, (ev.start - now) / 3.6e6), 14, PX_H), EVERY = PXH < 20 ? 4 : PXH < 28 ? 3 : PXH < 40 ? 2 : 1;
+      let big, small;
+      if (live) { big = mmss((now - ev.start) / 1000); small = "уже идёт"; }
+      else if (toStart >= 3600) { const mins = Math.floor(toStart / 60); big = Math.floor(mins / 60) + ":" + pad2(mins % 60); small = "часов до начала"; }
+      else { big = mmss(toStart); small = "минут до начала"; }
+      text(c, small, 226, 62, FS(15), live ? P.red : P.mute, "right");
+      if (hot) { c.globalAlpha = 0.25 + 0.35 * pulse; c.fillStyle = P.amber; rrect(c, 8, 76, 224, 74, 10); c.fill(); c.globalAlpha = 1; }
+      text(c, big, 14, 136, F(800, 60), hot ? (pulse > 0.5 ? P.bg : P.bone) : ACC, "left");
+      // лента
+      const nowH = hoursOf(now), xOf = (d) => NX + ((d - now) / 3.6e6) * PXH;
+      c.fillStyle = P.grid; c.fillRect(0, TY, 240, 30);
+      for (let q = Math.ceil((nowH - 2) * 4); q <= (nowH + 240 / PXH) * 4; q++) {
+        const x = Math.round(NX + (q / 4 - nowH) * PXH); if (x < -2 || x > 242) continue;
+        const hr = q % 4 === 0; if (!hr && PXH < 40) continue;
+        c.fillStyle = hr ? P.mute : P.dim; c.fillRect(x, TY + 30, hr ? 2 : 1, hr ? 10 : 5);
+        if (hr && (((q / 4) % EVERY) + EVERY) % EVERY === 0) text(c, pad2(((q / 4) % 24 + 24) % 24), x, 234, F(500, 14), P.mute);
+      }
+      evs.forEach((e, i) => {
+        const x0 = Math.round(xOf(e.start)), x1 = Math.round(xOf(e.end)); if (x1 < 0 || x0 > 240) return;
+        const col = e === ev ? (live ? P.red : P.amber) : P.cyan;
+        c.fillStyle = col; rrect(c, x0, TY + 3, Math.max(4, x1 - x0 - 2), 24, 5); c.fill();
+        c.save(); c.beginPath(); c.rect(x0 + 4, TY, Math.max(0, x1 - x0 - 10), 30); c.clip();
+        text(c, e.title, x0 + 6, TY + 20, F(600, 14), P.bg, "left"); c.restore();
+      });
+      c.fillStyle = P.bone; c.fillRect(NX - 1, TY - 8, 2, 50);
+      const pr = 4 + 2 * Math.sin(t / 400);
+      c.globalAlpha = 0.3; c.beginPath(); c.arc(NX, TY - 8, pr + 4, 0, TAU); c.fill(); c.globalAlpha = 1;
+      c.beginPath(); c.arc(NX, TY - 8, 4, 0, TAU); c.fill();
+    },
+  });
+
+  // ───────────── 6. Сутки — световой день ─────────────
+  SCENES.push({
+    id: "day-ring", group: G.data, name: "Сутки",
+    desc: "Циферблат на 24 часа: полдень сверху, полночь снизу; светлая дуга — световой день, точки — события. Солнце/луна ползёт по кругу, внутри — сколько осталось до заката или рассвета. ~8 плиток/кадр (вращаются лучи солнца).",
+    fps: 10,
+    draw(c, t, S, m) {
+      const CX = 120, CY = 120, R = 98, now = S.now, h = hoursOf(now), sun = sunHours(now);
+      const DAY = "#5C3D0E", NIGHT = "#141A3A", SUN = "#FFC24A", MOON = "#E6E1F4";
+      const ang = (hh) => Math.PI / 2 + (hh / 24) * TAU;
+      clear(c);
+      c.lineWidth = 16;
+      c.strokeStyle = NIGHT; c.beginPath(); c.arc(CX, CY, R, 0, TAU); c.stroke();
+      c.strokeStyle = DAY; c.beginPath(); c.arc(CX, CY, R, ang(sun.rise), ang(sun.set)); c.stroke();
+      // прошедшее за сутки — тонкая линия по внутренней кромке
+      c.lineWidth = 2; c.strokeStyle = P.mute; c.beginPath(); c.arc(CX, CY, R - 13, ang(0), ang(h)); c.stroke();
+      for (let i = 0; i < 24; i++) {
+        const a = ang(i), r0 = i % 6 === 0 ? R - 24 : R - 19;
+        c.fillStyle = i % 6 === 0 ? P.bone : P.dim; c.beginPath(); c.arc(CX + Math.cos(a) * r0, CY + Math.sin(a) * r0, i % 6 === 0 ? 2 : 1.3, 0, TAU); c.fill();
+      }
+      for (const e of events(S).slice(0, (S.calendar || []).length)) {
+        const eh = hoursOf(e.start), a = ang(eh), past = e.end < now;
+        c.fillStyle = past ? P.dim : P.cyan; c.beginPath(); c.arc(CX + Math.cos(a) * R, CY + Math.sin(a) * R, 4.5, 0, TAU); c.fill();
+      }
+      // светило
+      const isDay = h > sun.rise && h < sun.set, a = ang(h), sx = CX + Math.cos(a) * R, sy = CY + Math.sin(a) * R;
+      if (isDay) {
+        c.save(); c.translate(sx, sy); c.rotate(t / 2500); c.strokeStyle = SUN; c.lineWidth = 2.5; c.lineCap = "round";
+        for (let i = 0; i < 8; i++) { const b = i * TAU / 8; c.beginPath(); c.moveTo(Math.cos(b) * 14, Math.sin(b) * 14); c.lineTo(Math.cos(b) * 19, Math.sin(b) * 19); c.stroke(); }
+        c.restore(); c.fillStyle = P.bg; c.beginPath(); c.arc(sx, sy, 11.5, 0, TAU); c.fill();
+        c.fillStyle = SUN; c.beginPath(); c.arc(sx, sy, 9.5, 0, TAU); c.fill();
+      } else {
+        const gl = 0.25 + 0.15 * Math.sin(t / 900);
+        c.globalAlpha = gl; c.fillStyle = MOON; c.beginPath(); c.arc(sx, sy, 16, 0, TAU); c.fill(); c.globalAlpha = 1;
+        c.fillStyle = P.bg; c.beginPath(); c.arc(sx, sy, 12, 0, TAU); c.fill();
+        c.fillStyle = MOON; c.beginPath(); c.arc(sx, sy, 10, 0, TAU); c.fill();
+        c.fillStyle = P.bg; c.beginPath(); c.arc(sx + 5, sy - 3, 8.5, 0, TAU); c.fill();
+      }
+      text(c, WD[now.getDay()], CX, CY - 16, FS(24), P.bone);
+      text(c, `${now.getDate()} ${MON[now.getMonth()]}`, CX, CY + 10, F(500, 16), P.mute);
+      let left, lab;
+      if (isDay) { left = sun.set - h; lab = "до заката"; } else { left = (h < sun.rise ? sun.rise - h : 24 - h + sun.rise); lab = "до рассвета"; }
+      const mins = Math.round(left * 60);
+      text(c, lab, CX, CY + 36, FS(15), P.mute);
+      text(c, mins >= 60 ? `${Math.floor(mins / 60)} ч ${pad2(mins % 60)} мин` : `${mins} мин`, CX, CY + 56, F(700, 17), isDay ? SUN : MOON);
+    },
+  });
+
+  // ───────────── 7. Помодоро — песочные часы ─────────────
+  SCENES.push({
+    id: "pomo-sand", group: G.st, name: "Помодоро — песочные часы",
+    desc: "Песок пересыпается струйкой зёрен, верх убывает, горка внизу растёт. В конце — часы переворачиваются, вспышка и разлёт песчинок, цвет меняется на «перерыв». Демо: 25 мин сжаты в 40 с. Струйка и уровни на целых пикселях: ~15–25 плиток/кадр, финал — весь кадр ~1,4 с.",
+    fps: 30,
+    draw(c, t, S, m) {
+      const FOCUS = 40000, BRK = 12000, FLIP = 1400, CYC = FOCUS + FLIP + BRK + FLIP;
+      const SAND_F = "#FFB347", SAND_F2 = "#C77A1E", SAND_B = "#6FD6C8", SAND_B2 = "#2D8F86", GLASS = "#9AA3B2", CAP = "#3A3F48";
+      const p = t % CYC;
+      let phase, r, rot = 0, burst = -1;
+      if (p < FOCUS) { phase = 0; r = 1 - p / FOCUS; }
+      else if (p < FOCUS + FLIP) { phase = 0; r = 0; rot = ease((p - FOCUS) / FLIP); burst = (p - FOCUS) / FLIP; }
+      else if (p < FOCUS + FLIP + BRK) { phase = 1; r = 1 - (p - FOCUS - FLIP) / BRK; }
+      else { phase = 1; r = 0; rot = ease((p - FOCUS - FLIP - BRK) / FLIP); burst = (p - FOCUS - FLIP - BRK) / FLIP; }
+      const sand = phase ? SAND_B : SAND_F, sand2 = phase ? SAND_B2 : SAND_F2;
+      const CX = 120, CY = 104;
+      clear(c);
+      if (burst >= 0) { // вспышка-кольцо
+        const k = easeOut(burst);
+        c.globalAlpha = 1 - burst; c.strokeStyle = phase ? SAND_F : SAND_B; c.lineWidth = 10 * (1 - k) + 2;
+        c.beginPath(); c.arc(CX, CY, 30 + k * 150, 0, TAU); c.stroke(); c.globalAlpha = 1;
+      }
+      c.save(); c.translate(CX, CY); c.rotate(rot * Math.PI); c.translate(-CX, -CY);
+      const top = new Path2D(); top.moveTo(58, 24); top.lineTo(182, 24); top.bezierCurveTo(184, 70, 126, 86, 123, 104); top.lineTo(117, 104); top.bezierCurveTo(114, 86, 56, 70, 58, 24); top.closePath();
+      const bot = new Path2D(); bot.moveTo(58, 184); bot.lineTo(182, 184); bot.bezierCurveTo(184, 138, 126, 122, 123, 104); bot.lineTo(117, 104); bot.bezierCurveTo(114, 122, 56, 138, 58, 184); bot.closePath();
+      // верх: уровень песка ~ sqrt(объёма)
+      const yT = Math.round(104 - 74 * Math.sqrt(r)); // целые — край не «дрожит» и не будит плитки
+      c.save(); c.clip(top); c.fillStyle = sand; c.fillRect(0, yT, 240, 104 - yT);
+      c.fillStyle = sand2; for (let i = 0; i < 70; i++) { const x = 60 + rnd(i) * 120, y = 26 + rnd(i + 50) * 78; if (y > yT + 2) c.fillRect(x | 0, y | 0, 2, 2); }
+      c.restore();
+      // низ: горка
+      const hp = Math.round(76 * Math.sqrt(1 - r));
+      c.save(); c.clip(bot); c.fillStyle = sand; c.beginPath(); c.moveTo(40, 190); c.lineTo(40, 184 - hp * 0.55);
+      c.quadraticCurveTo(120, 184 - hp * 1.35, 200, 184 - hp * 0.55); c.lineTo(200, 190); c.fill();
+      c.fillStyle = sand2; for (let i = 0; i < 70; i++) { const x = 60 + rnd(i + 200) * 120, y = 106 + rnd(i + 300) * 78; c.fillRect(x | 0, y | 0, 2, 2); }
+      c.restore();
+      // струйка
+      if (rot === 0 && r > 0) {
+        const pileTop = 184 - hp * 0.97; c.fillStyle = sand;
+        c.fillRect(119, 104, 2, pileTop - 104);
+        for (let i = 0; i < 8; i++) { const y = 104 + ((t * 0.09 + i * 11) % (pileTop - 104)); c.fillRect(117 + (i % 3), y | 0, 3, 3); }
+      }
+      c.lineWidth = 2.5; c.strokeStyle = GLASS; c.stroke(top); c.stroke(bot);
+      c.fillStyle = CAP; rrect(c, 46, 14, 148, 10, 4); c.fill(); rrect(c, 46, 184, 148, 10, 4); c.fill();
+      c.restore();
+      if (burst >= 0) { // разлёт песчинок
+        for (let i = 0; i < 46; i++) {
+          const a = rnd(i) * TAU, v = 40 + rnd(i + 9) * 140, k = easeOut(burst);
+          c.globalAlpha = 1 - burst; c.fillStyle = i % 2 ? SAND_F : SAND_B;
+          c.fillRect(CX + Math.cos(a) * v * k - 2, CY + Math.sin(a) * v * k - 2 + burst * burst * 40, 4, 4);
+        }
+        c.globalAlpha = 1;
+      }
+      const total = phase ? 5 * 60 : 25 * 60;
+      text(c, phase ? "перерыв" : "фокус", 14, 230, FS(20), sand, "left");
+      text(c, mmss(total * r), 228, 232, F(700, 36), P.bone, "right");
+    },
+  });
+
+  // ───────────── 8. Таймер — уровень воды ─────────────
+  SCENES.push({
+    id: "timer-fill", group: G.st, name: "Таймер — заливка",
+    desc: "Экран наполняется водой с двумя волнами и пузырьками; цифры под водой инвертируются. Полный — вспышка, круги и «готово», затем слив. Демо: 10 мин в 30 с. Меняется полоса волны, пузырьки и цифры у кромки: ~65 плиток/кадр — 20 fps (≈650 КБ/с RAW565, можно JPEG).",
+    fps: 20,
+    draw(c, t, S, m) {
+      const RUN = 30000, DONE = 3600, DRAIN = 700, CYC = RUN + DONE + DRAIN, TOTAL = 600;
+      const WATER = "#1A7A94", BACK = "#0F4A5C", DEEP = "#04161C", DONEC = P.amber;
+      const p = t % CYC;
+      let frac, done = 0;
+      if (p < RUN) frac = p / RUN; else if (p < RUN + DONE) { frac = 1.06; done = (p - RUN) / DONE; } else frac = 1.06 * (1 - easeOut((p - RUN - DONE) / DRAIN));
+      clear(c);
+      const top = 240 - 240 * frac, amp = done ? 7 * (1 - done) + 2 : 4;
+      const wave = (ph, a1, a2) => { const pth = new Path2D(); pth.moveTo(0, 240); for (let x = 0; x <= 240; x += 6) pth.lineTo(x, top + a1 * Math.sin(x / 24 + t / 420 + ph) + a2 * Math.sin(x / 13 - t / 270 + ph * 2)); pth.lineTo(240, 240); pth.closePath(); return pth; };
+      const wb = wave(2, amp, amp * 0.5), wf = wave(0, amp, amp * 0.6);
+      const col = done ? (Math.floor(done * 6) % 2 ? DONEC : "#FFC24A") : WATER;
+      c.fillStyle = done ? "#8A5410" : BACK; c.fill(wb);
+      c.fillStyle = col; c.fill(wf);
+      // пузырьки
+      if (!done && frac > 0.05) for (let i = 0; i < 7; i++) {
+        const x = 20 + rnd(i) * 200, sp = 30 + rnd(i + 3) * 30, y = 240 - ((t / 1000 * sp + rnd(i + 5) * 240) % (240 - top));
+        if (y > top + 6) { c.strokeStyle = "#7FD4E8"; c.lineWidth = 1.5; c.beginPath(); c.arc(x, y, 2 + (i % 3), 0, TAU); c.stroke(); }
+      }
+      if (done) { // круги
+        for (let i = 0; i < 3; i++) { const k = (done * 2 + i / 3) % 1; c.globalAlpha = 1 - k; c.strokeStyle = P.bg; c.lineWidth = 3; c.beginPath(); c.arc(120, 120, 20 + k * 150, 0, TAU); c.stroke(); }
+        c.globalAlpha = 1;
+      }
+      const remain = TOTAL * (1 - Math.min(1, p / RUN));
+      const T1 = done ? "готово" : mmss(remain), T2 = done ? "чай заварился" : "чай";
+      const draw = (ink) => { text(c, T1, 120, 128, done ? FS(52) : F(800, 64), ink); text(c, T2, 120, 166, FS(22), ink); };
+      draw(P.bone);
+      c.save(); c.clip(wf); draw(DEEP); c.restore();
+    },
+  });
+
+  // ───────────── 9–10. В эфире / микрофон выключен ─────────────
+  function airDraw(muted) {
+    return function (c, t, S, m) {
+      const LAMP = "#E0263A", LAMP_HI = "#FF4A5C", TXT = "#FFF3EA", OFF = "#3A0C14";
+      const dt = dtOf(m, t);
+      m.start ??= t - 12 * 60000 - 4000;
+      // уровень микрофона (мок): «речь» — всплески с паузами
+      const env = Math.max(0, Math.sin(t / 830) * Math.sin(t / 2100 + 1.3));
+      const raw = muted ? 0 : clamp(env * (0.55 + 0.45 * Math.abs(Math.sin(t / 47) * Math.sin(t / 73))), 0, 1);
+      m.lv ??= 0; m.lv = raw > m.lv ? lerp(m.lv, raw, 0.6) : m.lv - dt * 1.4; m.lv = Math.max(0, m.lv);
+      clear(c);
+      // значок микрофона
+      const mic = (x, y, col, cross) => {
+        c.strokeStyle = col; c.fillStyle = col; c.lineWidth = 2.5; c.lineCap = "round";
+        rrect(c, x - 5, y - 12, 10, 16, 5); c.fill();
+        c.beginPath(); c.arc(x, y - 2, 9, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+        c.beginPath(); c.moveTo(x, y + 7); c.lineTo(x, y + 11); c.stroke();
+        if (cross) { c.strokeStyle = P.bg; c.lineWidth = 6; c.beginPath(); c.moveTo(x - 11, y - 13); c.lineTo(x + 11, y + 11); c.stroke(); c.strokeStyle = col; c.lineWidth = 2.5; c.beginPath(); c.moveTo(x - 11, y - 13); c.lineTo(x + 11, y + 11); c.stroke(); }
+        c.lineCap = "butt";
+      };
+      mic(26, 34, muted ? P.mute : LAMP_HI, muted);
+      text(c, muted ? "микрофон выключен" : "микрофон включён", 44, 39, F(600, 16), muted ? P.mute : P.bone, "left");
+      // табло
+      if (!muted) {
+        const pul = 0.5 + 0.5 * Math.sin(t / 260);
+        c.lineWidth = 2; c.strokeStyle = LAMP_HI;
+        for (let i = 1; i <= 2; i++) { c.globalAlpha = (0.2 + 0.8 * pul) / i; rrect(c, 12 - i * 5, 62 - i * 5, 216 + i * 10, 92 + i * 10, 14 + i * 5); c.stroke(); }
+        c.globalAlpha = 1; c.fillStyle = LAMP; rrect(c, 12, 62, 216, 92, 14); c.fill();
+        c.letterSpacing = "3px"; text(c, "В ЭФИРЕ", 122, 124, F(900, 42), TXT); c.letterSpacing = "0px";
+      } else {
+        c.fillStyle = OFF; rrect(c, 12, 62, 216, 92, 14); c.fill();
+        c.strokeStyle = LAMP; c.lineWidth = 2; rrect(c, 13, 63, 214, 90, 13); c.stroke();
+        c.letterSpacing = "2px"; text(c, "БЕЗ ЗВУКА", 121, 122, F(900, 34), LAMP); c.letterSpacing = "0px";
+      }
+      // индикатор уровня: 20 сегментов
+      for (let i = 0; i < 20; i++) {
+        const on = !muted && i / 20 < m.lv, col = i >= 17 ? P.red : i >= 13 ? P.amber : P.green;
+        c.fillStyle = on ? col : P.grid; c.fillRect(16 + i * 10.4, 174, 8, 18);
+      }
+      const el = (t - m.start) / 1000;
+      text(c, "на созвоне", 16, 228, FS(18), P.mute, "left");
+      text(c, `${Math.floor(el / 60)}:${pad2(Math.floor(el % 60))}`, 224, 230, F(700, 26), P.bone, "right");
+    };
+  }
+  SCENES.push({ id: "on-air", group: G.st, name: "В эфире", fps: 15, draw: airDraw(false),
+    desc: "Табло «В ЭФИРЕ» с пульсирующим ореолом (читается через комнату) и индикатор уровня микрофона. Меняются ореол и сегменты: ~55 плиток/кадр, 15 fps ≈ 400 КБ/с RAW565." });
+  SCENES.push({ id: "on-air-muted", group: G.st, name: "На созвоне, без звука", fps: 10, draw: airDraw(true),
+    desc: "Тот же созвон, микрофон выключен: табло гаснет до контура, без пульсации. Меняется только счётчик длительности: <1 плитки/кадр." });
+
+  // ───────────── 11. Не беспокоить ─────────────
+  SCENES.push({
+    id: "dnd", group: G.st, name: "Не беспокоить",
+    desc: "Знак «не беспокоить» и медленные круги, расходящиеся от него, как по воде. Круги шагают 2 раза в секунду (12 шагов за цикл), между шагами кадр не меняется.",
+    fps: 8,
+    draw(c, t, S, m) {
+      const BG = "#0B0714", RING = "#E0436A", BAR = "#F6E9EE";
+      const CX = 120, CY = 96;
+      clear(c, BG);
+      for (let i = 0; i < 3; i++) {
+        const k = Math.floor((((t / 6000) + i / 3) % 1) * 12) / 12, r = 58 + Math.round(k * 48); // 12 шагов за цикл — плитки меняются 2 раза в секунду
+        c.globalAlpha = (1 - k) * 0.55; c.strokeStyle = RING; c.lineWidth = 2;
+        c.beginPath(); c.arc(CX, CY, r, 0, TAU); c.stroke();
+      }
+      c.globalAlpha = 1; c.fillStyle = RING; c.beginPath(); c.arc(CX, CY, 54, 0, TAU); c.fill();
+      c.fillStyle = BAR; rrect(c, CX - 34, CY - 8, 68, 16, 8); c.fill();
+      const ev = events(S).find((e) => e.start > S.now);
+      text(c, "не беспокоить", 120, 196, FS(28), P.bone);
+      text(c, ev ? `до ${ev.at}` : "до конца дня", 120, 224, F(600, 17), "#B9A3B0");
+    },
+  });
+
+  // ───────────── 12. Лава-лампа ─────────────
+  SCENES.push({
+    id: "lava", group: G.amb, name: "Лава-лампа",
+    desc: "Метаболы на сетке 80×80, увеличенной в 3 раза со сглаживанием: капли всплывают, сливаются и рвутся. Четыре плоских уровня цвета — без полос RGB565. ~130 плиток/кадр — JPEG 12–15 fps.",
+    fps: 15,
+    draw(c, t, S, m) {
+      const N = 80, PAL = [[18, 4, 28], [52, 10, 54], [190, 36, 78], [255, 84, 82], [255, 170, 70]];
+      if (!m.img) { [m.cv, m.cx] = buf(N, N); m.img = m.cx.createImageData(N, N); }
+      const s = t / 1000, B = [];
+      for (let i = 0; i < 7; i++) {
+        const ax = 0.07 + rnd(i) * 0.08, ay = 0.05 + rnd(i + 11) * 0.06;
+        B.push([40 + 26 * Math.sin(s * ax * TAU / 3 + i * 2.1), 40 + 36 * Math.sin(s * ay * TAU / 3 + i * 1.3), (5 + rnd(i + 4) * 4) * (1 + 0.15 * Math.sin(s * 0.9 + i))]);
+      }
+      const d = m.img.data;
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        let f = 0;
+        for (const [bx, by, r] of B) { const dx = x - bx, dy = y - by; f += (r * r) / (dx * dx + dy * dy + 1); }
+        const lv = f < 0.5 ? 0 : f < 0.85 ? 1 : f < 1 ? 2 : f < 2.6 ? 3 : 4, col = PAL[lv], o = (y * N + x) * 4;
+        d[o] = col[0]; d[o + 1] = col[1]; d[o + 2] = col[2]; d[o + 3] = 255;
+      }
+      m.cx.putImageData(m.img, 0, 0);
+      c.imageSmoothingEnabled = true; c.imageSmoothingQuality = "high"; c.drawImage(m.cv, 0, 0, 240, 240);
+    },
+  });
+
+  // ───────────── 13. Варп по сети ─────────────
+  SCENES.push({
+    id: "warp", group: G.amb, name: "Варп",
+    desc: "Полёт сквозь звёзды; скорость — входящий трафик сети (качаешь — летишь быстрее). ~170 плиток/кадр — только JPEG 20–25 fps; на чёрном фоне сжимается хорошо.",
+    fps: 25,
+    draw(c, t, S, m) {
+      const dt = dtOf(m, t), COLS = [P.bone, P.bone, P.bone, P.bone, P.cyan, "#B8A6FF", P.amber];
+      if (!m.st) m.st = Array.from({ length: 200 }, (_, i) => ({ x: rnd(i) * 2 - 1, y: rnd(i + 500) * 2 - 1, z: rnd(i + 900), c: COLS[i % COLS.length] }));
+      m.v ??= 0.2; m.v = lerp(m.v, 0.12 + clamp(S.sensors.netDown / 10, 0, 1) * 0.9, dt * 1.5);
+      const cx = 120 + 10 * Math.sin(t / 4000), cy = 120 + 8 * Math.cos(t / 5300);
+      clear(c);
+      c.lineCap = "round";
+      for (const p of m.st) {
+        const z0 = p.z; p.z -= m.v * dt;
+        if (p.z < 0.03) { p.x = Math.random() * 2 - 1; p.y = Math.random() * 2 - 1; p.z = 1; continue; }
+        const z1 = Math.min(1, p.z + m.v * 0.09);
+        const x0 = cx + (p.x / p.z) * 70, y0 = cy + (p.y / p.z) * 70, x1 = cx + (p.x / z1) * 70, y1 = cy + (p.y / z1) * 70;
+        if (x0 < -10 || x0 > 250 || y0 < -10 || y0 > 250) { p.z = 0; continue; }
+        c.globalAlpha = clamp(1.2 - p.z, 0.15, 1); c.strokeStyle = p.c; c.lineWidth = 0.6 + (1 - p.z) * 2.6;
+        c.beginPath(); c.moveTo(x1, y1); c.lineTo(x0 + 0.01, y0); c.stroke();
+        void z0;
+      }
+      c.globalAlpha = 1; c.lineCap = "butt";
+    },
+  });
+
+  // ───────────── 14. Дыхание «квадрат» ─────────────
+  SCENES.push({
+    id: "breathe", group: G.amb, name: "Дыхание квадратом",
+    desc: "Дыхание 4-4-4-4 для фокуса: точка обходит квадрат экрана (каждая сторона — 4 с), круг в центре растёт на вдохе и сдувается на выдохе. Меняются кромка круга и точка: ~50 плиток/кадр, 20 fps.",
+    fps: 20,
+    draw(c, t, S, m) {
+      const SIDE = 4000, CYC = SIDE * 4, IN = 14, L = 240 - IN * 2;
+      const TRACK = "#14262A", LIT = "#6FD6C8", SMALL = "#123E44", BIG = "#2A8C86";
+      const p = t % CYC, ph = Math.floor(p / SIDE), k = (p % SIDE) / SIDE;
+      const WORDS = ["вдох", "задержка", "выдох", "задержка"];
+      clear(c);
+      // путь: снизу-слева вверх → вправо → вниз → влево
+      const pt = (ph, k) => [[IN, IN + L * (1 - k)], [IN + L * k, IN], [IN + L, IN + L * k], [IN + L * (1 - k), IN + L]][ph];
+      c.lineWidth = 4; c.strokeStyle = TRACK; c.strokeRect(IN, IN, L, L);
+      c.strokeStyle = LIT; c.lineCap = "round"; c.beginPath();
+      const [sx, sy] = pt(ph, 0), [ex, ey] = pt(ph, k); c.moveTo(sx, sy); c.lineTo(ex, ey); c.stroke(); c.lineCap = "butt";
+      c.globalAlpha = 0.3; c.fillStyle = LIT; c.beginPath(); c.arc(ex, ey, 11, 0, TAU); c.fill();
+      c.globalAlpha = 1; c.fillStyle = "#E9FFFB"; c.beginPath(); c.arc(ex, ey, 6, 0, TAU); c.fill();
+      const e = ease(k), rr = [lerp(34, 80, e), 80, lerp(80, 34, e), 34][ph], q = (rr - 34) / 46;
+      c.fillStyle = mix(SMALL, BIG, q); c.beginPath(); c.arc(120, 120, rr, 0, TAU); c.fill();
+      if (ph === 1 || ph === 3) { c.strokeStyle = LIT; c.globalAlpha = 0.5 + 0.5 * Math.sin(t / 300); c.lineWidth = 2; c.beginPath(); c.arc(120, 120, rr + 6, 0, TAU); c.stroke(); c.globalAlpha = 1; }
+      text(c, WORDS[ph], 120, 126, FS(ph % 2 ? 24 : 30), "#E9FFFB", "center", "middle");
+      const sec = Math.floor(k * 4);
+      for (let i = 0; i < 4; i++) { c.fillStyle = i <= sec ? "#E9FFFB" : "#3B6E70"; c.beginPath(); c.arc(102 + i * 12, 150, 3, 0, TAU); c.fill(); }
+    },
+  });
+
+  // ───────────── 15. Камин ─────────────
+  SCENES.push({
+    id: "fire", group: G.amb, name: "Камин",
+    desc: "Классический «огонь» из Doom на сетке 80×80 (пиксель 3×3, без сглаживания) с поленьями и искрами; пламя дышит медленной волной. ~155 плиток/кадр — JPEG 20 fps, верх чёрный.",
+    fps: 24,
+    draw(c, t, S, m) {
+      const N = 80;
+      const PAL = [0, 0, 0, 31, 7, 7, 47, 15, 7, 71, 15, 7, 87, 23, 7, 103, 31, 7, 119, 31, 7, 143, 39, 7, 159, 47, 7, 175, 63, 7, 191, 71, 7, 199, 71, 7, 223, 79, 7, 223, 87, 7, 223, 87, 7, 215, 95, 7, 215, 95, 7, 215, 103, 15, 207, 111, 15, 207, 119, 15, 207, 127, 15, 207, 135, 23, 199, 135, 23, 199, 143, 23, 199, 151, 31, 191, 159, 31, 191, 159, 31, 191, 167, 39, 191, 167, 39, 191, 175, 47, 183, 175, 47, 183, 183, 47, 183, 183, 55, 207, 207, 111, 223, 223, 159, 239, 239, 199, 255, 255, 255];
+      if (!m.f) { m.f = new Uint8Array(N * N); [m.cv, m.cx] = buf(N, N); m.img = m.cx.createImageData(N, N); m.sp = []; }
+      const f = m.f, breath = 0.72 + 0.12 * Math.sin(t / 1300) + 0.05 * Math.sin(t / 370);
+      for (let x = 0; x < N; x++) { const edge = Math.min(x, N - 1 - x) / 14; f[(N - 1) * N + x] = Math.random() < 0.9 * Math.min(1, edge) ? 36 : 24 + ((Math.random() * 12) | 0); }
+      for (let x = 0; x < N; x++) for (let y = 1; y < N; y++) {
+        const src = y * N + x, v = f[src];
+        if (v === 0) { f[src - N] = 0; continue; }
+        const r = (Math.random() * 3.3) | 0, dst = src - N - r + 1;
+        if (dst >= 0) f[dst] = Math.max(0, v - (Math.random() < breath ? 1 : 0) - (y < 26 ? 1 : 0));
+      }
+      const d = m.img.data;
+      for (let i = 0; i < N * N; i++) { const p = f[i] * 3; d[i * 4] = PAL[p]; d[i * 4 + 1] = PAL[p + 1]; d[i * 4 + 2] = PAL[p + 2]; d[i * 4 + 3] = 255; }
+      m.cx.putImageData(m.img, 0, 0);
+      clear(c); c.imageSmoothingEnabled = false; c.drawImage(m.cv, 0, 6, 240, 240);
+      // поленья
+      c.fillStyle = "#1A0D07"; c.save(); c.translate(120, 228); c.rotate(-0.12); rrect(c, -100, -10, 140, 20, 9); c.fill(); c.restore();
+      c.save(); c.translate(120, 230); c.rotate(0.14); rrect(c, -40, -11, 140, 22, 10); c.fill(); c.restore();
+      c.fillStyle = "#3A1A0C"; c.beginPath(); c.arc(40, 238, 9, 0, TAU); c.arc(206, 238, 9, 0, TAU); c.fill();
+      // искры
+      if (Math.random() < 0.35) m.sp.push({ x: 70 + Math.random() * 100, y: 200, vx: (Math.random() - 0.5) * 30, vy: -60 - Math.random() * 70, l: 1 });
+      const dt = dtOf(m, t);
+      m.sp = m.sp.filter((s) => (s.l -= dt * 0.7) > 0);
+      for (const s of m.sp) { s.x += (s.vx + Math.sin(t / 200 + s.y / 20) * 20) * dt; s.y += s.vy * dt; c.globalAlpha = s.l; c.fillStyle = s.l > 0.5 ? "#FFE08A" : "#FF8A2A"; c.fillRect(s.x | 0, s.y | 0, 3, 3); }
+      c.globalAlpha = 1;
+    },
+  });
+
+  // ───────────── 16. Питомец ─────────────
+  SCENES.push({
+    id: "pet", group: G.amb, name: "Питомец",
+    desc: "Пиксельный зверёк у окна. Ночью спит (летят «з»), при нагрузке ЦП ≥ 50% пыхтит и потеет, иначе моргает, смотрит по сторонам и иногда подпрыгивает; за окном небо по времени суток. В среднем ~10 плиток/кадр, прыжок — до 65.",
+    fps: 15,
+    draw(c, t, S, m) {
+      const CELL = 6, WALL = "#17121F", FLOOR = "#231B2C", FRAME = "#3E3654", LINE = "#2A1A10";
+      const now = S.now, h = hoursOf(now), sun = sunHours(now), cpu = S.sensors.cpu;
+      const sleep = h >= 23 || h < 7, hot = !sleep && cpu >= 50;
+      const BODY = hot ? "#FF8A57" : sleep ? "#D8A64C" : "#F5BE4F", BELLY = hot ? "#FFC7A6" : "#FFE6AE", CHEEK = "#FF6F91";
+      clear(c, WALL);
+      c.fillStyle = FLOOR; c.fillRect(0, 192, 240, 48);
+      // окно
+      const dusk = Math.abs(h - sun.rise) < 0.7 || Math.abs(h - sun.set) < 0.7, day = h > sun.rise && h < sun.set;
+      const SKY = dusk ? "#5B3A6E" : day ? "#3D78B0" : "#0A1030";
+      c.fillStyle = FRAME; c.fillRect(134, 22, 92, 80);
+      c.fillStyle = SKY; c.fillRect(140, 28, 80, 68);
+      if (!day || dusk) { c.fillStyle = "#E8E0C8"; for (let i = 0; i < 6; i++) if (Math.sin(t / 600 + i * 2) > -0.3) c.fillRect(146 + ((rnd(i) * 68) | 0), 32 + ((rnd(i + 3) * 40) | 0), 2, 2); }
+      if (day && !dusk) { c.fillStyle = "#FFD36B"; c.beginPath(); c.arc(198, 48, 10, 0, TAU); c.fill(); c.fillStyle = "#DCE8F4"; const cx = 140 + ((t / 400) % 110) - 20; c.beginPath(); c.arc(cx, 76, 8, 0, TAU); c.arc(cx + 10, 72, 10, 0, TAU); c.arc(cx + 21, 77, 7, 0, TAU); c.fill(); }
+      else if (dusk) { c.save(); c.beginPath(); c.rect(140, 28, 80, 68); c.clip(); c.fillStyle = "#FF9E5A"; c.beginPath(); c.arc(166, 94, 14, 0, TAU); c.fill(); c.restore(); }
+      else { c.fillStyle = "#EDE6D6"; c.beginPath(); c.arc(196, 46, 9, 0, TAU); c.fill(); c.fillStyle = SKY; c.beginPath(); c.arc(201, 42, 8, 0, TAU); c.fill(); }
+      c.fillStyle = FRAME; c.fillRect(178, 28, 4, 68); c.fillRect(140, 60, 80, 4);
+      c.fillStyle = "#2E2540"; c.fillRect(128, 102, 104, 6);
+      // поза
+      const brP = sleep ? 1800 : hot ? 260 : 1000, br = Math.sin(t / brP) > 0.35 ? 1 : 0;
+      let hop = 0;
+      if (!sleep && !hot) { const hp = (t % 8000) / 8000; if (hp > 0.92) hop = -Math.round((Math.sin(((hp - 0.92) / 0.08) * Math.PI) * 30) / CELL) * CELL; }
+      const rx = 8 + (hop ? 0 : br ? 0 : 0), ry = 6 + (hop ? 1 : 0) - (sleep ? 1 : 0) + (br && !hop ? 0 : 0);
+      const rxe = rx + (br && !hop ? 1 : 0), rye = ry - (br && !hop ? 1 : 0) + 1;
+      const cx = 90, floorY = 194, cyc = floorY - rye * CELL + hop;
+      const inside = (gx, gy) => {
+        const x = gx + 0.5, y = gy + 0.5;
+        if ((x * x) / (rxe * rxe) + (y * y) / (rye * rye) <= 1) return true;
+        if (sleep) return false; // уши прижаты во сне
+        for (const e of [-rxe * 0.55, rxe * 0.55]) { const dx = Math.abs(x - e); if (y < -rye * 0.5 && y > -rye - 2.6 + dx * 1.7 && dx < 2) return true; }
+        return false;
+      };
+      // тень
+      c.fillStyle = "#130E18"; c.beginPath(); c.ellipse(cx, floorY + 2, (rxe + 1) * CELL - (hop ? 10 : 0), 6, 0, 0, TAU); c.fill();
+      const cell = (gx, gy, col) => { c.fillStyle = col; c.fillRect(cx + gx * CELL, cyc + gy * CELL, CELL, CELL); };
+      for (let gy = -rye - 4; gy <= rye; gy++) for (let gx = -rxe - 1; gx <= rxe; gx++) {
+        if (!inside(gx, gy)) continue;
+        const edge = !inside(gx - 1, gy) || !inside(gx + 1, gy) || !inside(gx, gy - 1) || !inside(gx, gy + 1);
+        const bx = (gx + 0.5) / (rxe * 0.6), by = (gy + 0.5 - rye * 0.45) / (rye * 0.5);
+        cell(gx, gy, edge ? LINE : bx * bx + by * by <= 1 ? BELLY : BODY);
+      }
+      // лицо
+      const look = sleep || hot ? 0 : [0, 0, 1, 1, 0, -1, 0, 0][Math.floor(t / 1400) % 8];
+      const blink = !sleep && (t % 3900) < 150;
+      for (const ex of [-4, 2]) {
+        const gx = ex + look;
+        if (sleep) { cell(gx, -1, LINE); cell(gx + 1, -1, LINE); }
+        else if (blink || hot) { cell(gx, -1, LINE); cell(gx + 1, -1, LINE); if (hot) cell(ex === -4 ? gx + 1 : gx, -2, LINE); }
+        else { cell(gx, -2, LINE); cell(gx, -1, LINE); c.fillStyle = "#fff"; c.fillRect(cx + gx * CELL + 1, cyc - 2 * CELL + 1, 2, 2); }
+      }
+      cell(-6 + look, 0, CHEEK); cell(5 + look, 0, CHEEK);
+      if (hot) { cell(-1 + look, 0, LINE); cell(0 + look, 0, LINE); cell(-1 + look, 1, LINE); cell(0 + look, 1, CHEEK); }
+      else if (!sleep) { cell(-1 + look, 1, LINE); cell(0 + look, 1, LINE); }
+      // эффекты
+      if (sleep) for (let i = 0; i < 3; i++) {
+        const k = ((t / 2400) + i / 3) % 1;
+        c.globalAlpha = 1 - k; text(c, "з", cx + 24 + k * 18 + Math.sin(k * 6) * 5, cyc - 34 - k * 64, FS(16 + k * 14), P.bone); c.globalAlpha = 1;
+      }
+      if (hot) {
+        const k = (t / 900) % 1, x = cx + rxe * CELL - 2, y = cyc - 16 + k * 28;
+        c.globalAlpha = 1 - k * 0.6; c.fillStyle = P.cyan; c.beginPath(); c.arc(x, y, 4, 0, TAU); c.fill(); c.beginPath(); c.moveTo(x - 4, y - 1); c.lineTo(x, y - 9); c.lineTo(x + 4, y - 1); c.fill();
+        for (let i = 0; i < 2; i++) { const q = ((t / 1100) + i / 2) % 1; c.globalAlpha = (1 - q) * 0.6; c.fillStyle = "#C9C2D6"; c.beginPath(); c.arc(cx - 30 - q * 20, cyc - 30 - q * 40, 5 + q * 8, 0, TAU); c.fill(); }
+        c.globalAlpha = 1;
+      }
+      const status = sleep ? "спит" : hot ? `пыхтит: процессор ${Math.round(cpu)}%` : day ? "смотрит в окно" : "скучает";
+      text(c, status, 14, 228, FS(18), "#BFB4CF", "left");
+    },
+  });
+
+  // ───────────── Переходы ─────────────
+  // Две «сцены»-источника и общий цикл: показ 2,6 с → переход 1 с → показ → обратный переход
+  function srcClock(x, S) {
+    clear(x); const n = S.now;
+    text(x, `${pad2(n.getHours())}:${pad2(n.getMinutes())}`, 120, 132, F(700, 84), P.bone);
+    text(x, `${WD[n.getDay()]}, ${n.getDate()} ${MON[n.getMonth()]}`, 120, 172, FS(19), P.amber);
+  }
+  function srcWeather(x, S) {
+    clear(x, "#0E2236"); const w = S.weather;
+    x.strokeStyle = "#BFE6F7"; x.lineWidth = 3; x.lineCap = "round";
+    for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3, cx = 120, cy = 62, r = 26; x.beginPath(); x.moveTo(cx, cy); x.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r); x.stroke(); const bx = cx + Math.cos(a) * r * 0.6, by = cy + Math.sin(a) * r * 0.6; for (const s of [-1, 1]) { x.beginPath(); x.moveTo(bx, by); x.lineTo(bx + Math.cos(a + s * 0.8) * 9, by + Math.sin(a + s * 0.8) * 9); x.stroke(); } }
+    x.lineCap = "butt";
+    text(x, fmtT(w.temp), 120, 172, F(300, 88), P.bone);
+    text(x, `${WX_RU[wxKind(w.code)]}, ${w.city}`, 120, 210, FS(20), P.cyan);
+  }
+  function trCycle(t, S, m, HOLD = 2600, TR = 1000) {
+    if (!m.A) { [m.A, m.a] = buf(240, 240); [m.B, m.b] = buf(240, 240); }
+    srcClock(m.a, S); srcWeather(m.b, S);
+    const per = 2 * (HOLD + TR), p = t % per, n = Math.floor(t / per) * 2;
+    if (p < HOLD) return { from: m.A, to: m.B, k: 0, id: n };
+    if (p < HOLD + TR) return { from: m.A, to: m.B, k: (p - HOLD) / TR, id: n };
+    if (p < 2 * HOLD + TR) return { from: m.B, to: m.A, k: 0, id: n + 1 };
+    return { from: m.B, to: m.A, k: (p - 2 * HOLD - TR) / TR, id: n + 1 };
+  }
+
+  SCENES.push({
+    id: "tr-blinds", group: G.tr, name: "Жалюзи",
+    desc: "10 горизонтальных ламелей переворачиваются волной сверху вниз, на ребре — затенение. Пик ~180 плиток ~1 с: переход слать JPEG, затем один RAW-кадр без потерь.",
+    fps: 30,
+    draw(c, t, S, m) {
+      const { from, to, k } = trCycle(t, S, m), N = 10, SH = 24;
+      if (k === 0) { c.drawImage(from, 0, 0); return; }
+      clear(c);
+      for (let i = 0; i < N; i++) {
+        const q = clamp((k - (i / N) * 0.5) / 0.5, 0, 1), th = ease(q) * Math.PI, cs = Math.cos(th);
+        const src = cs >= 0 ? from : to, hh = Math.max(1, Math.abs(cs) * SH), y = i * SH + (SH - hh) / 2;
+        c.drawImage(src, 0, i * SH, 240, SH, 0, y, 240, hh);
+        c.globalAlpha = Math.sin(th) * 0.65; c.fillStyle = P.bg; c.fillRect(0, y, 240, hh); c.globalAlpha = 1;
+        if (q > 0 && q < 1) { c.fillStyle = "#5A6270"; c.fillRect(0, Math.round(y), 240, 1); }
+      }
+    },
+  });
+
+  SCENES.push({
+    id: "tr-bayer", group: G.tr, name: "Растворение по Байеру",
+    desc: "Пиксели сменяются по матрице Байера 8×8 (зерно 2 px) — родное для дизера RGB565; только что сменившиеся вспыхивают янтарём. Весь кадр ~1 с, затем без потерь.",
+    fps: 30,
+    draw(c, t, S, m) {
+      const { from, to, k } = trCycle(t, S, m);
+      if (k === 0) { c.drawImage(from, 0, 0); return; }
+      if (!m.bm) { // матрица Байера 8×8
+        const b = [0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22, 3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21];
+        m.bm = b.map((v) => (v + 0.5) / 64); m.out = c.createImageData(240, 240);
+      }
+      const A = from.getContext("2d").getImageData(0, 0, 240, 240).data, B = to.getContext("2d").getImageData(0, 0, 240, 240).data, O = m.out.data;
+      const kk = k * 1.08;
+      for (let y = 0; y < 240; y++) for (let x = 0; x < 240; x++) {
+        const th = m.bm[((y >> 1) & 7) * 8 + ((x >> 1) & 7)], i = (y * 240 + x) * 4;
+        if (th < kk - 0.04) { O[i] = B[i]; O[i + 1] = B[i + 1]; O[i + 2] = B[i + 2]; }
+        else if (th < kk) { O[i] = (B[i] + 255) >> 1; O[i + 1] = (B[i + 1] + 166) >> 1; O[i + 2] = B[i + 2] >> 1; }
+        else { O[i] = A[i]; O[i + 1] = A[i + 1]; O[i + 2] = A[i + 2]; }
+        O[i + 3] = 255;
+      }
+      c.putImageData(m.out, 0, 0);
+    },
+  });
+
+  SCENES.push({
+    id: "tr-tiles", group: G.tr, name: "Плиточная волна",
+    desc: "Переход идёт ровно по сетке передачи 16×16: плитки раскрываются из центра диагональной волной. За кадр меняется только фронт волны (в среднем по циклу ~17 плиток) — переход можно слать в RAW565 без JPEG.",
+    fps: 30,
+    draw(c, t, S, m) {
+      const { from, to, k } = trCycle(t, S, m);
+      c.drawImage(from, 0, 0);
+      if (k === 0) return;
+      for (let ty = 0; ty < 15; ty++) for (let tx = 0; tx < 15; tx++) {
+        const dl = ((tx + ty) / 28) * 0.62 + rnd(tx * 31 + ty) * 0.1, q = clamp((k - dl) / 0.26, 0, 1);
+        if (q <= 0) continue;
+        const s = q >= 1 ? 16 : Math.max(2, Math.round((easeOut(q) * 16) / 2) * 2), o = (16 - s) / 2, x = tx * 16 + o, y = ty * 16 + o;
+        c.drawImage(to, x, y, s, s, x, y, s, s);
+        if (q < 1) { c.globalAlpha = 1 - q; c.strokeStyle = P.amber; c.lineWidth = 1; c.strokeRect(x + 0.5, y + 0.5, s - 1, s - 1); c.globalAlpha = 1; }
+      }
+    },
+  });
+
+  SCENES.push({
+    id: "tr-cube", group: G.tr, name: "Куб",
+    desc: "Сцены — грани куба: поворот на 90° с перспективой и затенением дальней грани. Весь кадр ~1 с — JPEG на время поворота.",
+    fps: 30,
+    draw(c, t, S, m) {
+      const { from, to, k } = trCycle(t, S, m, 2600, 900);
+      if (k === 0) { c.drawImage(from, 0, 0); return; }
+      clear(c);
+      const th = ease(k) * Math.PI / 2, s = 120, D = 380, N = 60, cs = Math.cos(th), sn = Math.sin(th);
+      const proj = (x, z) => { const X = x * cs + z * sn, Z = -x * sn + z * cs, sc = D / (Z + s + D); return [120 + X * sc, sc]; };
+      const face = (img, pt, light) => {
+        for (let j = 0; j < N; j++) {
+          const u0 = j / N, u1 = (j + 1) / N, [x0, s0] = pt(u0), [x1, s1] = pt(u1);
+          if (x1 <= x0) continue;
+          const hh = 240 * (s0 + s1) / 2;
+          c.drawImage(img, u0 * 240, 0, 240 / N, 240, x0, 120 - hh / 2, x1 - x0 + 0.6, hh);
+          if (light < 1) { c.globalAlpha = (1 - light) * 0.75; c.fillStyle = P.bg; c.fillRect(x0, 120 - hh / 2, x1 - x0 + 0.6, hh); c.globalAlpha = 1; }
+        }
+      };
+      face(from, (u) => proj(-s + 2 * s * u, -s), cs);
+      face(to, (u) => proj(s, -s + 2 * s * u), sn);
+    },
+  });
+
+  SCENES.push({
+    id: "tr-dust", group: G.tr, name: "Пиксельная пыль",
+    desc: "Старая сцена рассыпается на 3600 «пылинок» 4×4, ветер уносит их слева направо и вверх, открывая новую. Весь кадр ~1,2 с — JPEG.",
+    fps: 30,
+    draw(c, t, S, m) {
+      const { from, to, k, id } = trCycle(t, S, m, 2600, 1300), B = 4, N = 60;
+      if (k === 0) { c.drawImage(from, 0, 0); return; }
+      if (m.did !== id) { // снимок старой сцены в момент начала
+        m.did = id; const d = from.getContext("2d").getImageData(0, 0, 240, 240).data; m.pp = [];
+        for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+          const i = ((y * B + 2) * 240 + x * B + 2) * 4;
+          m.pp.push({ x: x * B, y: y * B, c: `rgb(${d[i]},${d[i + 1]},${d[i + 2]})`, dl: (x / N) * 0.5 + rnd(x * 7 + y * 131) * 0.18, r: rnd(x * 3 + y * 17) });
+        }
+      }
+      c.drawImage(to, 0, 0);
+      const keep = new Path2D(); // ещё не сорвавшиеся блоки — исходная картинка без пикселизации
+      for (const p of m.pp) if (k <= p.dl) keep.rect(p.x, p.y, B, B);
+      c.save(); c.clip(keep); c.drawImage(from, 0, 0); c.restore();
+      for (const p of m.pp) {
+        const q = (k - p.dl) / 0.45;
+        if (q <= 0 || q >= 1) continue;
+        const e = q * q, sz = B * (1 - q * 0.7);
+        c.globalAlpha = 1 - q; c.fillStyle = p.c;
+        c.fillRect(p.x + e * 220 + Math.sin(q * 6 + p.r * 9) * 10, p.y - e * (40 + p.r * 80) + Math.cos(q * 5 + p.r * 7) * 6, sz, sz);
+      }
+      c.globalAlpha = 1;
+    },
+  });
+})();
+
+</script>
+<script>
+(() => {
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+function to565(img) {
+  const d = img.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4, b = (BAYER[(y & 3) * 4 + (x & 3)] + 0.5) / 16 - 0.5;
+    const r = Math.min(31, Math.max(0, Math.round(d[i] / 255 * 31 + b))), g = Math.min(63, Math.max(0, Math.round(d[i + 1] / 255 * 63 + b))), bl = Math.min(31, Math.max(0, Math.round(d[i + 2] / 255 * 31 + b)));
+    d[i] = r * 255 / 31; d[i + 1] = g * 255 / 63; d[i + 2] = bl * 255 / 31;
+  }
+  return img;
+}
+function diffTiles(a, b) {
+  if (!b) return 225;
+  let n = 0;
+  for (let ty = 0; ty < 15; ty++) for (let tx = 0; tx < 15; tx++) {
+    let ch = false;
+    for (let y = ty * 16; y < ty * 16 + 16 && !ch; y++) { const o = (y * W + tx * 16) * 4; for (let k = 0; k < 64; k++) if (a[o + k] !== b[o + k]) { ch = true; break; } }
+    if (ch) n++;
+  }
+  return n;
+}
+const GROUPS = [
+  ["clock", "Часы", (g) => g.startsWith("Часы")],
+  ["media", "Музыка и уведомления", (g) => g.startsWith("Сейчас") || g.startsWith("Уведомления")],
+  ["new", "Новые сцены", (g) => g.startsWith("Новые")],
+  ["trans", "Переходы", (g) => g.startsWith("Переходы")],
+];
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let tab = "clock";
+try { tab = localStorage.getItem("espd240.tab") || "clock"; } catch {}
+const cards = [];
+const io = new IntersectionObserver((es) => { for (const e of es) { const c = cards.find((k) => k.el === e.target); if (c) c.vis = e.isIntersecting; } }, { rootMargin: "120px" });
+function build() {
+  const gal = document.getElementById("gallery"); gal.innerHTML = "";
+  for (const c of cards) io.unobserve(c.el);
+  cards.length = 0;
+  const pick = GROUPS.find((g) => g[0] === tab) || GROUPS[0];
+  const byGroup = {};
+  for (const s of SCENES) if (pick[2](s.group || "")) (byGroup[s.group] ??= []).push(s);
+  for (const [g, list] of Object.entries(byGroup)) {
+    const box = document.createElement("div"); box.className = "group";
+    const h = document.createElement("h2"); h.innerHTML = `<span></span><small></small>`;
+    h.firstChild.textContent = g; h.lastChild.textContent = `${list.length}`;
+    const grid = document.createElement("div"); grid.className = "grid";
+    box.append(h, grid); gal.append(box);
+    for (const s of list) {
+      const el = document.createElement("div"); el.className = "card"; el.tabIndex = 0; el.setAttribute("role", "button");
+      el.innerHTML = `<canvas width="240" height="240"></canvas><div class="nm"></div><div class="ds"></div><div class="bw"></div>`;
+      el.querySelector(".nm").textContent = s.name; el.querySelector(".ds").textContent = s.desc || "";
+      el.setAttribute("aria-label", `Открыть крупно: ${s.name}`);
+      grid.append(el);
+      const work = new OffscreenCanvas(W, H);
+      const c = { s, el, out: el.querySelector("canvas").getContext("2d"), bw: el.querySelector(".bw"), mem: {}, last: 0, prev: null, tiles: [], work, wctx: work.getContext("2d", { willReadFrequently: true }), vis: false };
+      el.onclick = () => openFocus(c);
+      el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openFocus(c); } };
+      cards.push(c); io.observe(el);
+    }
+  }
+  for (const b of document.querySelectorAll("#tabs button")) b.setAttribute("aria-pressed", String(b.dataset.id === tab));
+}
+const tabs = document.getElementById("tabs");
+for (const [id, name, f] of GROUPS) {
+  const b = document.createElement("button"); b.type = "button"; b.dataset.id = id;
+  b.textContent = `${name} · ${SCENES.filter((s) => f(s.group || "")).length}`;
+  b.onclick = () => { tab = id; try { localStorage.setItem("espd240.tab", id); } catch {} build(); };
+  tabs.append(b);
+}
+let focusCard = null;
+const fz = document.getElementById("focus"), fzCtx = fz.querySelector("canvas").getContext("2d");
+function openFocus(c) { focusCard = c; c.vis = true; fz.hidden = false; fz.querySelector(".nm").textContent = c.s.name; fz.querySelector(".ds").textContent = c.s.desc || ""; }
+fz.onclick = () => { focusCard = null; fz.hidden = true; };
+addEventListener("keydown", (e) => { if (e.key === "Escape" && focusCard) fz.onclick(); });
+function frame() {
+  const now = performance.now(), t = now - t0, q = document.getElementById("q565").checked;
+  for (const c of cards) {
+    if (!c.vis && focusCard !== c) continue;
+    const fps = reduce ? 2 : (c.s.fps || 30);
+    if (now - c.last < 1000 / fps - 2) continue;
+    c.last = now;
+    const x = c.wctx; x.save();
+    try { c.s.draw(x, t, MOCK, c.mem); } catch (e) { if (!c.err) { c.err = 1; console.error(c.s.id, e); } }
+    x.restore();
+    let img = x.getImageData(0, 0, W, H);
+    if (q) img = to565(img);
+    const n = diffTiles(img.data, c.prev); c.prev = img.data;
+    c.tiles.push(n); if (c.tiles.length > fps * 2) c.tiles.shift();
+    c.out.putImageData(img, 0, 0);
+    if (focusCard === c) fzCtx.putImageData(img, 0, 0);
+    const avg = c.tiles.reduce((a, b) => a + b, 0) / c.tiles.length;
+    c.bw.textContent = `${c.s.fps || 30} fps · ${avg.toFixed(0)}/225 плиток · RAW565 ≈ ${(avg * 512 * fps / 1024).toFixed(0)} КБ/с`;
+    c.bw.classList.toggle("hi", avg > 90);
+  }
+  requestAnimationFrame(frame);
+}
+document.getElementById("speed").onchange = (e) => { speed = +e.target.value; };
+build();
+requestAnimationFrame(frame);
+})();
+</script>
