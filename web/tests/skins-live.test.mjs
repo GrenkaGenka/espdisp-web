@@ -56,7 +56,7 @@ const NEW = {
   media: ["aura", "vinyl", "tape", "spectrum", "karaoke"],
   notify: ["pile", "chronicle", "orbs", "urgent"],
   sensors: ["sweep", "gauge"],
-  ambient: ["lava", "warp", "fire", "pet"],
+  ambient: ["warp", "fire", "pet"],
 };
 
 /** Параметры по схеме: умолчания, цвета из темы, поверх — v. */
@@ -177,6 +177,47 @@ test("новые скины не зовут то, чего нет в заглу�
     }
   }
   for (const skin of sc.POPUP_SKINS) skin.draw(bareCtx(), popView(), paramsOf(skin), TH, 240, 160);
+});
+
+/** Заглушка, запоминающая все заливки (цвет и прямоугольник) — по ним сравниваются кадры. */
+function recCtx() {
+  const c = ctx(), rec = [], fr = c.fillRect;
+  c.fillRect = function (...a) { rec.push(`${this.fillStyle}|${a.map((v) => +v.toFixed(2)).join(",")}`); fr.apply(this, a); };
+  return Object.assign(c, { rec });
+}
+
+test("Камин: «назад» — те же кадры наоборот, «туда и обратно» разворачивается на границе, кадр зависит только от времени", () => {
+  const src = sc.SOURCES.find((s) => s.id === "ambient"), skin = src.skins.find((k) => k.id === "fire");
+  const frame = (v, now, mem = {}) => { const c = recCtx(); c.save(); skin.draw(c, src.state(now, undefined), paramsOf(skin, { clock: "no", ...v }), TH, 240, 240, mem); c.restore(); return c.rec.join(";"); };
+  for (const T of [0, 1234, 40000, 123456]) {
+    assert.equal(frame({ dir: "back" }, -(nowT + T)), frame({ dir: "fwd" }, nowT + T), `назад в −${T} = вперёд в +${T}`);
+  }
+  assert.equal(frame({ dir: "fwd" }, nowT + 777, {}), frame({ dir: "fwd" }, nowT + 777, { lt: 5, f: [1] }), "память не влияет на кадр");
+  assert.notEqual(frame({ dir: "fwd" }, nowT), frame({ dir: "fwd" }, nowT + 400), "огонь идёт");
+  const P = 8000, base = 2 * P * 1000;  // начало периода «туда и обратно» (полпериода 8 с)
+  for (const x of [300, 2500, 7000]) {
+    assert.equal(frame({ dir: "ping", swing: 8 }, base + x), frame({ dir: "fwd" }, x), "до разворота — вперёд");
+    assert.equal(frame({ dir: "ping", swing: 8 }, base + P + x), frame({ dir: "fwd" }, P - x), "после разворота время идёт назад");
+  }
+});
+
+test("Камин: языки, пиксель, кадры и часы — любые сочетания в пределах экрана и по контракту", () => {
+  const src = sc.SOURCES.find((s) => s.id === "ambient"), skin = src.skins.find((k) => k.id === "fire");
+  const d = (k) => skin.params.find((x) => x.key === k);
+  assert.deepEqual(d("fps").options.map((o) => o[0]), [10, 15, 20, 30]);
+  assert.ok(d("tongues").min === 3 && d("tongues").max === 12 && d("csize").min === 16 && d("csize").max === 64);
+  assert.equal(skin.params.find((x) => x.key === "clock").compat.true, "top", "прежнее «Часы на полке» — вверху");
+  for (const [W, H] of [[240, 240], [480, 320]]) for (const clock of ["no", "top", "mid", "bottom"]) for (const csize of [16, 22, 64]) for (const tongues of [3, 7, 12]) {
+    const v = { clock, csize, tongues, csec: csize === 64, cdate: csize !== 22, h24: csize !== 16, cell: csize === 22 ? 2 : 3, fps: [10, 15, 20, 30][tongues % 4], dir: ["fwd", "back", "ping"][csize % 3], ccolor: "fg" };
+    const mem = {};
+    for (const dt of [0, 66, 1000, 9000]) {
+      const now = nowT + dt, c = ctx(), where = `fire ${W}x${H} ${JSON.stringify(v)} +${dt}`;
+      c.save(); const r = skin.draw(c, src.state(now), paramsOf(skin, v), TH, W, H, mem); c.restore();
+      checkRet(r, where, now, W, H); checkText(c, where, W, H);
+      assert.equal(r.motion.fps, v.fps, `${where}: fps`);
+      assert.equal(!!r.sharp, clock !== "no", `${where}: sharp только у часов`);
+    }
+  }
 });
 
 test("Караоке: смена трека — переход на ~1,5 с, потом покой; первый кадр без анимации", () => {

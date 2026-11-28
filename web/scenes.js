@@ -3848,8 +3848,8 @@ const SENSOR_SKINS = [
 const lvHours = (ms) => { const d = new Date(ms); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600; };
 
 // ---------- «Заставки» ----------
-// Без данных: идут по времени. Движение непрерывное, но в одной области и с умеренной частотой (лампа ~30 % экрана —
-// 12 кадров/с, иллюминатор «Варпа» ~70 % — 20); при p.$motion = "reduced" — вдвое реже.
+// Без данных: идут по времени. Движение непрерывное, но в одной области и с умеренной частотой (иллюминатор «Варпа» ~70 % экрана —
+// 20 кадров/с, камин ~85 % — 15); при p.$motion = "reduced" — вдвое реже.
 
 /** Залить строку клеток уровнями lv (индексы в cols) отрезками одного цвета: x0, y — левый верх, cell — размер клетки. */
 function lvRuns(c, lv, cols, x0, y, cell, from = 0, to = lv.length) {
@@ -3870,70 +3870,6 @@ const LV_EMBER = ["#7a1a08", "#d8480f", "#ff9a26"].map(lv565);
 const [LV_BARK, LV_BARK_D, LV_RING, LV_RING_D] = ["#2b170d", "#150a05", "#b9763a", "#7a4220"].map(lv565);
 
 const AMBIENT_SKINS = [
-  {
-    id: "lava", name: "Лава-лампа",
-    params: [{ key: "accent", type: "color", label: "Цвет воска", theme: "accent" },
-      { key: "accent2", type: "color", label: "Цвет жидкости", theme: "accent2" }],
-    period: () => 1000,
-    draw(c, st, p, th, W, H, mem) {
-      // классическая лампа-«ракета» во всю высоту: воск греется внизу (там горячее и ярче), всплывает, остывает и тонет.
-      // Лужа внизу держит капли «на шейке»; ход без состояния, у каждой капли свой период, поэтому картина не повторяется.
-      // Всё — плоские уровни цвета (в движении градиент дал бы шум дизера), кроме неподвижной оправы
-      const b = lvEnter(c, W, H), s = st.now / 1000, fps = lvFpsOf(p, 12), CX = 120, YT = 22, YB = 196, CELL = 2, NX = 56, NY = 87, X0 = CX - NX;
-      const hw = (y) => 20 + 34 * Math.max(0, (y - YT) / (YB - YT)) ** 0.85;
-      const key = `${p.accent}|${p.accent2}`;
-      if (mem.palKey !== key) {  // палитра по строкам: жидкость светлеет к лампочке, воск к ней же горячеет
-        mem.palKey = key;
-        mem.pal = Array.from({ length: NY }, (_, j) => {
-          const heat = (1 - j / (NY - 1)) ** 1.5, L = mix(mix("#000000", p.accent2, 0.08 + 0.16 * heat), p.accent, 0.12 * heat * heat);
-          const wb = mix(mix(p.accent, "#000000", 0.4), p.accent, 0.45 + 0.55 * heat);
-          const row = [L, mix(L, p.accent, 0.14), mix(L, p.accent, 0.32), mix(wb, "#000000", 0.32), wb, mix(wb, "#ffffff", 0.1), mix(wb, "#ffffff", 0.26), mix(L, "#000000", 0.55)];
-          return [...row, ...row.map((x) => mix(x, "#ffffff", 0.14))].map(lv565);  // вторая половина — полоса блика на стекле
-        });
-      }
-      lvFill(c, b, th.bg);
-      // крышка и цоколь
-      c.fillStyle = lv565("#383c4a");
-      c.beginPath(); c.moveTo(CX - hw(YT) - 2, YT + 2); c.lineTo(CX - 11, 9); c.lineTo(CX + 11, 9); c.lineTo(CX + hw(YT) + 2, YT + 2); c.closePath(); c.fill();
-      lvCircle(c, CX, 6, 6); c.fill();
-      c.fillStyle = lv565("#5a6073"); c.fillRect(CX - 7, 12, 3, 9);
-      c.fillStyle = lv565("#272a35");
-      c.beginPath(); c.moveTo(CX - hw(YB) - 3, YB - 2); c.lineTo(CX + hw(YB) + 3, YB - 2); c.lineTo(CX + hw(YB) - 6, YB + 18); c.lineTo(CX + 70, 238); c.lineTo(CX - 70, 238); c.lineTo(CX - hw(YB) + 6, YB + 18); c.closePath(); c.fill();
-      c.fillStyle = lv565(mix(p.accent, "#000000", 0.2)); c.fillRect(CX - hw(YB) - 1, YB + 1, 2 * hw(YB) + 2, 3);  // свет лампочки под стеклом
-      c.fillStyle = lv565("#3b3f4e"); c.fillRect(CX - hw(YB) + 8, YB + 10, 2 * hw(YB) - 16, 3);
-      // капли: фаза u → путь вверх и вниз, у краёв пути задерживаются (там слиты с лужей и со «шляпой» у крышки)
-      const sm = (k) => k * k * (3 - 2 * k), B = [];
-      for (let i = 0; i < 8; i++) {
-        const T = 18 + 20 * lvRnd(i + 1), u = (s / T + lvRnd(i + 30)) % 1, pu = u < 0.5 ? u * 2 : 2 - u * 2, e = lvLerp(pu, sm(sm(pu)), 0.7);
-        const y = lvLerp(YB - 12, YT + 17, e), r = (6.5 + 4 * lvRnd(i + 60)) * (1.1 - 0.3 * e);
-        const lat = (lvRnd(i + 90) * 2 - 1) * 0.7 * Math.cos(s * 0.21 * (0.6 + lvRnd(i + 120)) + lvRnd(i + 150) * LV_TAU);
-        B.push([CX + lat * Math.max(0, hw(y) - r - 4), y, r]);
-      }
-      for (let k = 0; k < 5; k++) B.push([CX + (k - 2) * 22, YB - 6 + 2.5 * Math.sin(s * 0.35 + k * 1.7), 15 + 3 * Math.sin(s * 0.23 + k * 2.3)]);  // лужа
-      B.push([CX, YT + 2, 8 + 2 * Math.sin(s * 0.17)]);  // воск под крышкой
-      const lv = new Uint8Array(NX);
-      for (let j = 0; j < NY; j++) {
-        const Y = YT + j * CELL + 1, h = hw(Y), t = j / (NY - 1);
-        const hl1 = t > 0.1 && t < 0.85, hl2 = t > 0.3 && t < 0.6;
-        for (let i = 0; i < NX; i++) {
-          const X = X0 + i * CELL + 1, dx0 = X - CX, da = Math.abs(dx0);
-          if (da > h - 1) { lv[i] = 255; continue; }
-          let f = 0;
-          for (const [bx, by, r] of B) { const dx = X - bx, dy = Y - by; f += (r * r) / (dx * dx + dy * dy + 4); }
-          let l = f < 0.35 ? 0 : f < 0.6 ? 1 : f < 1 ? 2 : f < 1.3 ? 3 : f < 2.6 ? 4 : f < 5 ? 5 : 6;
-          if (l === 0 && da > h - 7) l = 7;
-          if ((hl1 && dx0 < 0 && da > h - 11 && da < h - 7) || (hl2 && dx0 > 0 && da > h - 9 && da < h - 7)) l += 8;
-          lv[i] = l;
-        }
-        lvRuns(c, lv, mem.pal[j], X0, YT + j * CELL, CELL);
-      }
-      // оправа стекла поверх ступенек сетки
-      c.strokeStyle = lv565("#2b3042"); c.lineWidth = 3; c.lineJoin = "round";
-      c.beginPath(); c.moveTo(CX - hw(YT), YT); for (let y = YT; y <= YB; y += 6) c.lineTo(CX - hw(y), y); c.lineTo(CX - hw(YB), YB);
-      c.moveTo(CX + hw(YT), YT); for (let y = YT; y <= YB; y += 6) c.lineTo(CX + hw(y), y); c.lineTo(CX + hw(YB), YB); c.stroke(); c.lineJoin = "miter";
-      return lvRet(1000 / fps, { until: Infinity, fps, rect: b.r(CX - 58, YT - 2, 116, YB - YT + 6) });
-    },
-  },
   {
     id: "warp", name: "Варп",
     params: [{ key: "speed", type: "range", label: "Скорость", min: 1, max: 10, def: 4 },
@@ -3963,17 +3899,32 @@ const AMBIENT_SKINS = [
   },
   {
     id: "fire", name: "Камин",
-    params: [{ key: "clock", type: "bool", label: "Часы вверху", def: true }],
+    params: [
+      { key: "dir", type: "select", label: "Направление", options: [["fwd", "вперёд"], ["back", "назад (перемотка)"], ["ping", "туда и обратно"]], def: "fwd" },
+      { key: "swing", type: "range", label: "Туда и обратно: полпериода, с", min: 5, max: 120, def: 20 },
+      { key: "tongues", type: "range", label: "Языков пламени", min: 3, max: 12, def: 7 },
+      { key: "cell", type: "select", label: "Пиксель пламени", options: [[3, "крупный (3 px)"], [2, "мелкий (2 px)"]], def: 3 },
+      { key: "fps", type: "select", label: "Кадров в секунду (потолок)", options: [[10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: 15 },
+      { key: "clock", type: "select", label: "Часы", options: [["no", "нет"], ["top", "вверху"], ["mid", "по центру"], ["bottom", "внизу"]], def: "top", compat: { true: "top", false: "no" } },
+      { key: "csize", type: "range", label: "Размер часов, px", min: 16, max: 64, def: 22 },
+      H24,
+      { key: "csec", type: "bool", label: "Секунды", def: false },
+      { key: "cdate", type: "bool", label: "Дата", def: false },
+      { key: "ccolor", type: "select", label: "Цвет часов", options: [["warm", "тёплый"], ["fg", "цвет темы"], ["white", "белый"]], def: "warm" },
+    ],
     period: () => 1000,
-    draw(c, st, p, th, W, H, mem) {
+    draw(c, st, p, th, W, H) {
       // костёр крупным планом: красная кирпичная стенка, груда поленьев и высокие языки пламени с бело-жёлтым ядром.
-      // Языки — слои плоских цветов на сетке 3 px (сужаются к кончику, качаются, рваный край мерцает по пикселю);
-      // кирпичи подсвечены огнём в 8 ступеней и мерцают по одному; на поленьях пульсируют угли; летят искры
-      const b = lvEnter(c, W, H), fps = lvFpsOf(p, 15), dt = lvDt(mem, st.now), t = st.now, CELL = 3, TK = Math.floor(t / 110);
+      // Языки — слои плоских цветов на сетке 2–3 px (сужаются к кончику, качаются, рваный край мерцает по пикселю);
+      // кирпичи подсвечены огнём в 8 ступеней и мерцают по одному; на поленьях пульсируют угли; летят искры.
+      // Вся картина — функция одного времени tt (искры тоже), поэтому «назад» — настоящая перемотка, без памяти кадров
+      const b = lvEnter(c, W, H), fps = lvFpsOf(p, p.fps || 15), CELL = p.cell === 2 ? 2 : 3, N = lvClamp(Math.round(p.tongues ?? 7), 3, 12);
+      const fr = (x) => x - Math.floor(x), t = st.now, P = Math.max(5, p.swing || 20) * 1000, m2 = ((t % (2 * P)) + 2 * P) % (2 * P);
+      const tt = p.dir === "back" ? -t : p.dir === "ping" ? (m2 < P ? m2 : 2 * P - m2) : t, TK = Math.floor(tt / 110);
       const clamp8 = (v) => (v < 0 ? 0 : v > 7 ? 7 : v);
       lvFill(c, b, "#0a0302");
       // стенка: кладка вразбежку 44×16 (кирпич 42×14); ступень света — от расстояния до костра и мерцания
-      const Fb = (x, y) => 0.5 + 0.5 * (0.5 * Math.sin(t / 530 - x / 40) + 0.3 * Math.sin(t / 310 + y / 30) + 0.2 * Math.sin(t / 1170));
+      const Fb = (x, y) => 0.5 + 0.5 * (0.5 * Math.sin(tt / 530 - x / 40) + 0.3 * Math.sin(tt / 310 + y / 30) + 0.2 * Math.sin(tt / 1170));
       for (let r = 0; r < 15; r++) {
         const by = r * 16 + 8, off = r % 2 ? 22 : 0;
         for (let k = -1; k < 6; k++) {
@@ -3985,34 +3936,38 @@ const AMBIENT_SKINS = [
       }
       // языки: tg — {x, H, w, sw, sf, ph, lean}; поле заливается уровнями огня 1…6
       const flames = (tg, X0, Y0, NX, NY, yBase) => {
-        const lv = new Uint8Array(NX);
+        const lv = new Uint8Array(NX), hc = CELL / 2;
         for (let j = 0; j < NY; j++) {
-          const Y = Y0 + j * CELL + 1.5;
+          const Y = Y0 + j * CELL + hc;
           for (let i = 0; i < NX; i++) {
-            const X = X0 + i * CELL + 1.5;
+            const X = X0 + i * CELL + hc;
             let keep = 1;
             for (const q of tg) {
               const h = (yBase - Y) / q.H;
               if (h <= 0 || h >= 1) continue;
-              const w = q.w * (1 - h) ** 0.8, d = (X - (q.x + q.sw * Math.sin(t * q.sf + h * 3.4 + q.ph) * h ** 1.1 * 16 + q.lean * h * 16)) / w;
+              const w = q.w * (1 - h) ** 0.8, d = (X - (q.x + q.sw * Math.sin(tt * q.sf + h * 3.4 + q.ph) * h ** 1.1 * 16 + q.lean * h * 16)) / w;
               if (d * d < 1) keep *= 1 - (1 - d * d) * (1 - h * 0.55);
             }
             let I = 1 - keep;
-            if (I > 0.02) I += (lvRnd(i * 17 + j * 31 + TK * 101) - 0.5) * 0.1;
+            if (I > 0.02) I += (lvRnd(i * 17 + j * 31 + TK * 101 + CELL) - 0.5) * 0.1;
             lv[i] = I < 0.1 ? 0 : I < 0.25 ? 1 : I < 0.42 ? 2 : I < 0.6 ? 3 : I < 0.78 ? 4 : I < 0.9 ? 5 : 6;
           }
           lvRuns(c, lv, LV_FLAME, X0, Y0 + j * CELL, CELL);
         }
       };
-      const tongues = (n, x0, dx, hMax, hDrop, w0, seed, sc) => Array.from({ length: n }, (_, j) => {
-        const rn = (a) => lvRnd(seed + j * 13 + a), mid = Math.abs(j - (n - 1) / 2);
-        const live = 0.68 + 0.32 * (0.6 * (0.5 + 0.5 * Math.sin(t * (0.0011 + rn(1) * 0.0012) + rn(2) * 6.28)) + 0.4 * (0.5 + 0.5 * Math.sin(t * (0.0029 + rn(3) * 0.002) + rn(4) * 6.28)));
-        const slot = Math.floor(t / 1400), fl = lvRnd(slot * 7 + seed + j) > 0.82 ? 0.2 * Math.sin(Math.PI * ((t / 1400) % 1)) : 0;  // редкая вспышка языка
-        return { x: x0 + j * dx + (rn(5) - 0.5) * 10, H: (hMax - mid * hDrop + rn(6) * 20) * (live + fl) * sc, w: w0 + rn(7) * 8, sw: 0.6 + rn(8) * 0.6, sf: 0.0035 + rn(9) * 0.003, ph: rn(10) * 6.28, lean: (rn(11) - 0.5) * 1.2 };
+      // n языков поровну на ширине span от x0; у краёв ниже и шире у основания, когда языков мало
+      const tongues = (n, x0, span, hMax, drop, w0, seed) => Array.from({ length: n }, (_, j) => {
+        const rn = (a) => lvRnd(seed + j * 13 + a), mid = Math.abs(j - (n - 1) / 2), dx = n > 1 ? span / (n - 1) : 0;
+        const live = 0.68 + 0.32 * (0.6 * (0.5 + 0.5 * Math.sin(tt * (0.0011 + rn(1) * 0.0012) + rn(2) * 6.28)) + 0.4 * (0.5 + 0.5 * Math.sin(tt * (0.0029 + rn(3) * 0.002) + rn(4) * 6.28)));
+        const fl = lvRnd(Math.floor(tt / 1400) * 7 + seed + j) > 0.82 ? 0.2 * Math.sin(Math.PI * fr(tt / 1400)) : 0;  // редкая вспышка языка
+        return { x: n > 1 ? x0 + j * dx + (rn(5) - 0.5) * 10 : x0 + span / 2, H: (hMax - mid * drop + rn(6) * 20) * (live + fl), w: w0 + rn(7) * 8, sw: 0.6 + rn(8) * 0.6, sf: 0.0035 + rn(9) * 0.003, ph: rn(10) * 6.28, lean: (rn(11) - 0.5) * 1.2 };
       });
-      flames(tongues(7, 56, 21, 185, 22, 16, 100, 1), 21, 42, 66, 60, 222);
+      const nMain = N, nLow = Math.round(N * 9 / 7);
+      const mainTg = tongues(nMain, 56, 126, 185, nMain > 1 ? 132 / (nMain - 1) : 0, 16 * lvClamp(Math.sqrt(7 / nMain), 0.85, 1.5), 100);
+      const lowTg = tongues(nLow, 40, 160, 46, nLow > 1 ? 36 / (nLow - 1) : 0, 9 * lvClamp(Math.sqrt(9 / nLow), 0.85, 1.4), 300);
+      flames(mainTg, 21, 42, Math.round(198 / CELL), Math.round(180 / CELL), 222);
       // три полена: два сзади (под ними видны языки), спереди — большое и малое
-      const F = 0.5 + 0.5 * (0.5 * Math.sin(t / 530) + 0.3 * Math.sin(t / 310 + 1) + 0.2 * Math.sin(t / 1170 + 2)), LIT = LV_LOGLIT[F < 0.33 ? 0 : F < 0.66 ? 1 : 2];
+      const F = 0.5 + 0.5 * (0.5 * Math.sin(tt / 530) + 0.3 * Math.sin(tt / 310 + 1) + 0.2 * Math.sin(tt / 1170 + 2)), LIT = LV_LOGLIT[F < 0.33 ? 0 : F < 0.66 ? 1 : 2];
       const log = (q) => {
         c.save(); c.translate(q.x, q.y); lvRot(c, q.a);
         c.fillStyle = LV_BARK; lvRR(c, -q.L / 2, -q.T / 2, q.L, q.T, q.T * 0.42); c.fill();
@@ -4021,27 +3976,45 @@ const AMBIENT_SKINS = [
         c.fillStyle = LV_RING; c.beginPath(); c.ellipse(q.L / 2 - 5, 0, 5, q.T / 2 - 2, 0, 0, LV_TAU); c.fill();
         c.strokeStyle = LV_RING_D; c.lineWidth = 1; c.beginPath(); c.ellipse(q.L / 2 - 5, 0, 2.5, q.T / 2 - 6, 0, 0, LV_TAU); c.stroke();
         for (let k = 0; k < 5; k++) {  // трещины с углями: каждая пульсирует по-своему
-          const e = Math.sin(t / (520 + k * 140 + q.id * 90) + k * 2.3 + q.id), col = LV_EMBER[e < -0.25 ? 0 : e < 0.45 ? 1 : 2];
+          const e = Math.sin(tt / (520 + k * 140 + q.id * 90) + k * 2.3 + q.id), col = LV_EMBER[e < -0.25 ? 0 : e < 0.45 ? 1 : 2];
           c.fillStyle = col; c.fillRect(-q.L / 2 + 14 + k * (q.L - 30) / 4.4, -2 + (k % 2) * 3, 8 + (k % 3) * 3, 2);
         }
         c.restore();
       };
       log({ id: 0, x: 84, y: 204, L: 104, T: 24, a: -0.28 });
       log({ id: 1, x: 158, y: 202, L: 100, T: 22, a: 0.3 });
-      flames(tongues(9, 40, 20, 46, 6, 9, 300, 1), 30, 144, 60, 24, 216);  // низкие языки между поленьев
+      flames(lowTg, 30, 144, Math.round(180 / CELL), Math.round(72 / CELL), 216);  // низкие языки между поленьев
       log({ id: 2, x: 116, y: 227, L: 172, T: 30, a: -0.03 });
       log({ id: 3, x: 194, y: 231, L: 80, T: 24, a: -0.1 });
-      // искры: поднимаются, раскачиваются, остывают от белого к красному
-      mem.sp ??= [];
-      if (Math.random() < dt * 5) mem.sp.push({ x: 84 + Math.random() * 72, y: 130 + Math.random() * 40, vx: (Math.random() - 0.5) * 24, vy: -(40 + Math.random() * 50), l: 1, ph: Math.random() * 6 });
-      mem.sp = mem.sp.filter((q) => (q.l -= dt * 0.35) > 0 && q.y > 40).slice(-18);
-      for (const q of mem.sp) {
-        q.x += (q.vx + Math.sin(t / 260 + q.ph) * 16) * dt; q.y += q.vy * dt;
-        c.fillStyle = q.l > 0.66 ? LV_FLAME[6] : q.l > 0.33 ? LV_FLAME[4] : LV_FLAME[2];
-        const z = q.l > 0.5 ? 3 : 2; c.fillRect(Math.round(q.x), Math.round(q.y), z, z);
+      // искры: у каждой дорожки свой цикл — взлёт с раскачкой, остывание от белого к красному; позиция — из времени
+      for (let i = 0; i < 22; i++) {
+        const Ti = 2600 + 1800 * lvRnd(i + 700), a = tt / Ti + lvRnd(i + 720), cyc = Math.floor(a), u = a - cyc, hh = (k) => lvRnd(i * 131 + cyc * 17 + k);
+        if (hh(1) > 0.65) continue;
+        const tau = (u * Ti) / 1000, ph = hh(6) * 6, x = 84 + 72 * hh(2) + (hh(4) - 0.5) * 24 * tau + 6 * (Math.sin(tau * 3.8 + ph) - Math.sin(ph)), y = 130 + 40 * hh(3) - (40 + 50 * hh(5)) * tau;
+        if (y < 40) continue;
+        const l = 1 - u, z = l > 0.5 ? 3 : 2;
+        c.fillStyle = l > 0.66 ? LV_FLAME[6] : l > 0.33 ? LV_FLAME[4] : LV_FLAME[2];
+        c.fillRect(Math.round(x), Math.round(y), z, z);
       }
-      if (p.clock) { lvFont(c, 22, 600); lvText(c, `${P2(st.H)}:${P2(st.M)}`, 120, 28, lv565("#ffd9a8"), "center"); }
-      return lvRet(1000 / fps, { until: Infinity, fps, rect: b.r(0, 34, 240, 206) }, p.clock ? [b.r(70, 6, 100, 28)] : null);
+      // часы: настоящее время (не tt), тёмная обводка — читаются и поверх огня
+      const sharp = [];
+      if (p.clock && p.clock !== "no") {
+        const size = lvClamp(p.csize || 22, 16, 64), col = lv565(p.ccolor === "fg" ? th.fg : p.ccolor === "white" ? "#ffffff" : "#ffd9a8");
+        const txt = `${P2(hour(st.H, p.h24 ?? true))}:${P2(st.M)}${p.csec ? `:${P2(st.S)}` : ""}`;
+        lvFont(c, size, 600);
+        const px = Math.min(size, Math.floor((size * 226) / Math.max(1, c.measureText(txt).width)));
+        lvFont(c, px, 600);
+        const date = p.cdate ? dateLines(st.d) : null, dpx = Math.max(12, Math.round(px * 0.5)), blockH = px * 0.85 + (date ? dpx * 1.25 : 0);
+        const top = p.clock === "top" ? 6 : p.clock === "mid" ? 120 - blockH / 2 : 234 - blockH, y = top + px * 0.85;
+        const ink = (s, yy, color) => { c.lineJoin = "round"; c.lineWidth = 4; c.strokeStyle = "#0a0302"; c.textAlign = "center"; c.strokeText(s, 120, yy); lvText(c, s, 120, yy, color, "center"); c.lineJoin = "miter"; };
+        ink(txt, y, col);
+        if (date) {
+          const dl = date.find((x) => { lvFont(c, dpx, 600); return c.measureText(x).width <= 226; }) ?? date[date.length - 1];
+          lvFont(c, dpx, 600); ink(dl, y + dpx * 1.2, col);
+        }
+        sharp.push(b.r(6, top - 3, 228, blockH + 8));
+      }
+      return lvRet(1000 / fps, { until: Infinity, fps, rect: b.r(0, 34, 240, 206) }, sharp.length ? sharp : null);
     },
   },
   {
