@@ -164,7 +164,7 @@ for (const src of sc.SOURCES.filter((x) => !x.later)) for (const k of src.skins)
   assert.throws(() => c.importObj({ espdisp: "scene", source: "media", skin: "card" }));
   const ex = JSON.parse(JSON.stringify(c.exportObj()));
   assert.deepEqual({ ...ex, overlay: undefined }, { espdisp: "scene", version: 1, source: "notify", skin: "feed", theme: "amber", params: {}, overlay: undefined });
-  assert.deepEqual([ex.overlay.on, ex.overlay.secs, ex.overlay.style], [true, 8, "strip"]);
+  assert.deepEqual([ex.overlay.on, ex.overlay.secs, ex.overlay.style], [true, 8, "shade"]);
 }
 
 // ---------- «Сейчас играет»: позиция досчитывается ----------
@@ -395,8 +395,8 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   const mm = new Map(), st = { get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) };
   const s6 = new sc.Scene(st);
   const DEF = { on: true, scenes: true, stream: true, secs: 8, order: "replace", group: true, imp: "boost",
-    words: "срочно, важно, позвони, звонок, urgent", quiet: "", privacy: "all", anim: true, progress: true, style: "strip", theme: "", bg: "scene", demo: "real" };
-  assert.deepEqual(s6.overlay, DEF);  // по умолчанию включено, полосой снизу
+    words: "срочно, важно, позвони, звонок, urgent", quiet: "", privacy: "all", anim: true, progress: true, style: "shade", theme: "", bg: "scene", demo: "real" };
+  assert.deepEqual(s6.overlay, DEF);  // по умолчанию включено, шторкой сверху
   s6.setOverlay({ secs: 1000 }); assert.equal(s6.overlay.secs, 60);
   s6.setOverlay({ secs: 0 }); assert.equal(s6.overlay.secs, 3);
   s6.setOverlay({ secs: 10, on: "да", style: "сбоку", order: "x", theme: "nope", bg: 5 });
@@ -405,12 +405,15 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.deepEqual(new sc.Scene(st).overlay, { ...DEF, secs: 10, style: "full", theme: "amber" });  // общее для всех экземпляров
   assert.deepEqual(sc.readOverlay(st), s6.overlay);
   s6.setOverlay({ style: "strip", theme: "" });
-  // старый вид {style: "top"} -> «Полоса» сверху
+  // старый вид {style: "top"} -> «Половина» сверху
   const om = new Map([[sc.OVERLAY_KEY, JSON.stringify({ on: true, secs: 20, style: "top" })]]), os = { get: (k) => om.get(k) || "", set: (k, v) => om.set(k, v) };
-  assert.deepEqual(sc.readOverlay(os), { ...DEF, secs: 20 });
+  assert.deepEqual(sc.readOverlay(os), { ...DEF, secs: 20, style: "strip" });
   assert.equal(JSON.parse(om.get("espd.scene.popup.strip")).pos, "top");
   assert.equal(JSON.parse(om.get(sc.OVERLAY_KEY)).style, "strip");
-  assert.equal(sc.readOverlay({ get: () => "{" , set() {} }).style, "strip");
+  assert.equal(sc.readOverlay({ get: () => "{" , set() {} }).style, "shade");
+  // прежние мелкие скины -> ближайшие крупные
+  for (const [old, now] of [["toast", "strip"], ["pill", "strip"], ["ringtoast", "strip"], ["chat", "pager"], ["frame", "shade"], ["island", "shade"], ["group", "shade"], ["alert", "alert"]])
+    assert.equal(sc.readOverlay({ get: () => JSON.stringify({ style: old }), set() {} }).style, now, old);
 
   // часы; приходит уведомление — 10 с поверх него полоса, потом снова часы
   const n1 = mkNote(1, "Новое сообщение", "Привет", "Telegram", { recv: nowT });
@@ -440,28 +443,31 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.ok(s6.popup(n1, nowT, true) && s6.popping(nowT + 1), "пример с кнопки — при любых «где»");
   s6.pops.clear(); s6.setOverlay({ scenes: true });
 
-  // полоса: часы остаются, уведомление внизу или вверху, текст внутри полосы
+  // «Половина»: часы остаются, уведомление внизу или вверху, текст внутри своей половины
   for (const top of [false, true]) {
     s6.sourceId = sc.POPUP_ID; s6.setSkin("strip"); s6.setParam("pos", top ? "top" : "bottom"); s6.sourceId = "clock";
     s6.popup(n1, nowT);
     for (const [W, H] of [[480, 320], [320, 480]]) {
       c = ctx(); s6.draw(c, W, H, nowT + 500);
       const t = c.calls.text, mine = t.filter((x) => x.t.includes("Новое сообщение"));
-      assert.equal(mine.length, 1, `${top}: заголовок в полосе`);
+      assert.equal(mine.length, 1, `${top}: заголовок на своей половине`);
       assert.ok(t.some((x) => /^\d$/.test(x.t)), `${top}: часы под полосой остались`);  // цифры часов — по одной
-      const h = Math.max(36, Math.min(W, H) * 0.32);
+      const h = Math.min(W, H) * 128 / 240;
       assert.ok(top ? mine[0].y <= h : mine[0].y >= H - h, `${top} ${W}x${H}: заголовок в своей полосе (y ${mine[0].y})`);
       for (const x of t) assert.ok(x.x0 >= -1 && x.x1 <= W + 1, `${top}: за краем «${x.t}»`);
     }
   }
-  // карточка на весь экран: часы под ней не рисуются
+  // «Крупный текст» на весь экран: пока стоит на месте, часы под ним не рисуются; пока выезжает — видны
   s6.setOverlay({ style: "full" }); s6.popup(n1, nowT);
   c = ctx(); s6.draw(c, 480, 320, nowT + 500);
-  assert.ok(texts(c).includes("Новое сообщение") && !c.calls.text.some((x) => /^\d$/.test(x.t)), `на весь экран: ${texts(c)}`);
+  assert.ok(texts(c).includes("Привет") && !c.calls.text.some((x) => /^\d$/.test(x.t)), `на весь экран: ${texts(c)}`);
+  s6.pops.clear(); s6.popup(n1, nowT + 600);
+  c = ctx(); s6.draw(c, 480, 320, nowT + 700);
+  assert.ok(c.calls.text.some((x) => /^\d$/.test(x.t)), `выезжает — из-под него видны часы: ${texts(c)}`);
   assert.ok(!s6.popSettled(nowT + 500), "на весь экран — RAW565 был бы слишком долгим: JPEG и досылка");
   // трансляция экрана: отдельный экземпляр показывает поверх при любом выбранном источнике, рисует поверх кадра
   const s8 = new sc.Scene(st, { stream: true });
-  s8.setSource("notify"); s8.setOverlay({ style: "toast" });
+  s8.setSource("notify"); s8.setOverlay({ style: "shade" });
   assert.ok(s8.popup(n1, nowT)); assert.ok(s8.popping(nowT + 1));
   c = ctx(); assert.ok(s8.drawPopup(c, 320, 213, nowT + 100) > 0);
   assert.ok(c.calls.text.some((x) => x.t.includes("Новое сообщение")), "поверх кадра трансляции");
@@ -471,10 +477,10 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   s8.setOverlay({ stream: false }); assert.ok(!s8.popup(n1, nowT), "поверх трансляции выключено");
   s8.setOverlay({ stream: true });
   // экспорт и импорт переносят настройку; старый файл с style "top" — полоса сверху
-  s6.setOverlay({ on: false, secs: 20, style: "pill", order: "queue" });
+  s6.setOverlay({ on: false, secs: 20, style: "pager", order: "queue" });
   const e = s6.exportObj(), mm2 = new Map(), s7 = new sc.Scene({ get: (k) => mm2.get(k) || "", set: (k, v) => mm2.set(k, v) });
   s7.importObj(JSON.parse(JSON.stringify(e)));
-  assert.deepEqual(s7.overlay, { ...DEF, on: false, secs: 20, style: "pill", order: "queue" });
+  assert.deepEqual(s7.overlay, { ...DEF, on: false, secs: 20, style: "pager", order: "queue" });
   s7.importObj({ espdisp: "scene", version: 1, source: "clock", skin: "big", theme: "night", params: {}, overlay: { on: true, secs: 9, style: "top" } });
   assert.deepEqual([s7.overlay.style, s7.overlay.secs, JSON.parse(mm2.get("espd.scene.popup.strip")).pos], ["strip", 9, "top"]);
   s6.setOverlay({ on: true, secs: 10, style: "strip", order: "replace" });
@@ -486,22 +492,22 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   const a = new sc.Scene(st);
   a.setSource("media");
   a.setSource(sc.POPUP_ID);
-  assert.deepEqual([a.sourceId, a.sceneSource, a.skinId], [sc.POPUP_ID, "media", "strip"]);
-  a.setSkin("chat");
-  a.setParam("lines", 3);
+  assert.deepEqual([a.sourceId, a.sceneSource, a.skinId], [sc.POPUP_ID, "media", "shade"]);
+  a.setSkin("pager");
+  a.setParam("page", 5);
   a.setTheme("term");
   a.setTheme("");  // как у сцены
   a.setTheme("term");
-  assert.deepEqual([a.overlay.style, a.overlay.theme, a.params().lines, a.params().color], ["chat", "term", 3, sc.THEMES.term.fg]);
-  assert.ok(m.has("espd.scene.popup.chat"));
+  assert.deepEqual([a.overlay.style, a.overlay.theme, a.params().page, a.params().color], ["pager", "term", 5, sc.THEMES.term.fg]);
+  assert.ok(m.has("espd.scene.popup.pager"));
   const b = new sc.Scene(st);
-  assert.deepEqual([b.sourceId, b.themeId, b.popSkin.id, b.popTheme.name], ["media", "night", "chat", "Терминал"]);
+  assert.deepEqual([b.sourceId, b.themeId, b.popSkin.id, b.popTheme.name], ["media", "night", "pager", "Терминал"]);
   // экспорт и импорт источника
   const e = JSON.parse(JSON.stringify(a.exportObj()));
-  assert.deepEqual([e.source, e.skin, e.theme, e.params], [sc.POPUP_ID, "chat", "term", { lines: 3 }]);
+  assert.deepEqual([e.source, e.skin, e.theme, e.params], [sc.POPUP_ID, "pager", "term", { page: 5 }]);
   const m2 = new Map(), c2 = new sc.Scene({ get: (k) => m2.get(k) || "", set: (k, v) => m2.set(k, v) });
   c2.importObj(e);
-  assert.deepEqual([c2.sourceId, c2.sceneSource, c2.skinId, c2.overlay.theme, c2.params().lines], [sc.POPUP_ID, "clock", "chat", "term", 3]);
+  assert.deepEqual([c2.sourceId, c2.sceneSource, c2.skinId, c2.overlay.theme, c2.params().page], [sc.POPUP_ID, "clock", "pager", "term", 5]);
   assert.equal(new sc.Scene({ get: (k) => m2.get(k) || "", set() {} }).sourceId, "clock");
   assert.throws(() => c2.importObj({ espdisp: "scene", source: sc.POPUP_ID, skin: "nope" }));
   // превью: фон (сцена или рабочий стол) и уведомления по кругу; срок перерисовки разумный
@@ -655,26 +661,27 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.deepEqual(sc.popLines(viewOf(tgN, { privacy: "app" }), "who", "text"), ["Telegram", "Новое уведомление"]);
   assert.deepEqual(sc.popLines(viewOf(tgN), "app", "app"), ["Telegram", "Йота"], "повтор не дублируется");
   assert.deepEqual(sc.popLines(viewOf(tgN), "none", "none"), ["Telegram", "Йота"]);
-  // капсула рисует выбранные строки; значок есть — drawImage, нет — инициалы
+  // шторка: значок есть — drawImage, нет — инициалы; приложение, отправитель и текст; «×N» — в шапке
   const mm = new Map(), s = new sc.Scene({ get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) });
-  s.setSource(sc.POPUP_ID); s.setSkin("pill");
-  const pill = sc.POPUP_SKINS.find((k) => k.id === "pill"), v = { n: viewOf(tgN), count: 1, more: 0, hot: false, k: 1, left: 1, progress: false, now: nowT };
+  s.setSource(sc.POPUP_ID); s.setSkin("shade");
+  const shade = sc.POPUP_SKINS.find((k) => k.id === "shade"), v = { n: viewOf(tgN), count: 1, more: 0, hot: false, k: 1, left: 1, progress: false, now: nowT };
   let c = ctx();
-  pill.draw(c, v, s.params(), s.popTheme, 480, 320);
-  assert.deepEqual(c.calls.text.map((x) => x.t), ["Й", "Йота", "Пп"], "без значка — инициалы; времени и ×N по умолчанию нет");
+  shade.draw(c, v, s.params(), s.popTheme, 480, 320);
+  let tx = c.calls.text.map((x) => x.t);
+  assert.ok(["Й", "Telegram", "Йота", "Пп"].every((x) => tx.includes(x)), `без значка — инициалы: ${tx}`);
   c = ctx();
-  pill.draw(c, { ...v, count: 3 }, { ...s.params(), meta: true }, s.popTheme, 480, 320);
-  assert.deepEqual(c.calls.text.map((x) => x.t), ["Й", "Йота", " · ×3", "Пп"], "включено — после верхней строки");
+  shade.draw(c, { ...v, count: 3, more: 1 }, s.params(), s.popTheme, 480, 320);
+  assert.ok(c.calls.text.some((x) => /^×3( · ещё 1)?$/.test(x.t)), "×N (и очередь, если влезает) — в шапке");
   sc.appIcons.set("com.tdesktop.telegram", { width: 128, height: 128 });
   c = ctx();
-  pill.draw(c, v, s.params(), s.popTheme, 480, 320);
+  shade.draw(c, v, s.params(), s.popTheme, 480, 320);
   assert.equal(c.calls.images, 1);
   assert.ok(!c.calls.text.some((x) => x.t === "Й"), "со значком инициалов нет");
   sc.appIcons.clear();
   // прежний флажок «Аватар с инициалами»: true — значок, false — без аватара
-  mm.set("espd.scene.popup.pill", JSON.stringify({ avatar: false }));
+  mm.set("espd.scene.popup.shade", JSON.stringify({ avatar: false }));
   assert.equal(s.params().avatar, "none");
-  mm.set("espd.scene.popup.pill", JSON.stringify({ avatar: true }));
+  mm.set("espd.scene.popup.shade", JSON.stringify({ avatar: true }));
   assert.equal(s.params().avatar, "icon");
   // превью на настоящих уведомлениях: свежее от каждого приложения, не больше трёх; образцы — по выбору или когда их нет
   assert.equal(s.popReal(), null);

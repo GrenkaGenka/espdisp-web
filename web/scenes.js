@@ -3292,6 +3292,10 @@ export class Popups {
   }
 }
 
+/** Скин на весь экран (cover) стоит на месте: сцену под ним можно не рисовать. Пока выезжает и уходит — рисовать:
+ *  из-под него видна сцена. */
+const popCovers = (v, skin) => !!v && !!skin?.cover && (v.phase ?? "read") === "read" && v.k >= 1;
+
 // --- вид: скины всплывающих уведомлений ---
 // draw(c, v, p, th, W, H): v — Popups.view (n уже почищено), рисует поверх уже нарисованной картинки. Фон под текстом
 // сплошной: полупрозрачная плашка на видео в RGB565 и JPEG читалась бы плохо. cover — скин закрывает весь экран
@@ -3330,295 +3334,218 @@ export function popLines(n, l1, l2) {
 const POP_COLOR = { key: "color", type: "color", label: "Цвет текста", theme: "fg" };
 const POP_ACCENT = { key: "accent", type: "color", label: "Цвет приложения и рамки", theme: "accent" };
 
+// Экран 1,3" (~261 ppi): поверх картинки уведомление читается, только если оно крупное. Поэтому все скины, кроме
+// «Важного поверх», занимают от половины экрана до всего: отправитель — от 28 px, текст — от 22 px (подробности 18 px).
+// Мелкие полоски и капсулы прежних скинов на плате не читались. Под карточкой — сплошной фон: полупрозрачная плашка
+// на видео в RGB565 и JPEG читалась бы плохо. Пока уведомление читают, меняется только полоска (или кольцо) времени.
+
+/** Цвет приложения, читаемый на подложке темы; важное — danger темы. */
+const pvTint = (v, n, th) => (v.hot ? th.danger : lvReadable(lv565(lvAppColor(n)), th.bg === "#000000" ? 0.55 : 0));
+/** Отправитель (или приложение, если текста нет). */
+const pvWho = (n) => (n.body ? n.title : n.app) || n.app || "?";
+/** Текст уведомления; у «только заголовок» его нет — тогда заголовок. */
+const pvText = (n) => (n.body ? n.body : n.title) || "";
+/** Самый крупный кегль от big до small (шаг 2), при котором text влезает в maxW × maxH не больше чем в maxLines строк;
+ *  не влез и на small — на small с многоточием. {px, lines, lh}. */
+function pvFitText(c, text, maxW, maxH, big, small, weight = 600, maxLines = 6, lead = 1.2) {
+  for (let px = big; px >= small; px -= 2) {
+    lvFont(c, px, weight);
+    const lines = wrapText(c, text, maxW), lh = Math.round(px * lead);
+    if (lines.length <= maxLines && lines.length * lh <= maxH) return { px, lines, lh };
+  }
+  lvFont(c, small, weight);
+  const lh = Math.round(small * lead);
+  return { px: small, lines: wrapText(c, text, maxW, Math.max(1, Math.min(maxLines, Math.floor(maxH / lh)))), lh };
+}
+/** Строка заголовка (отправитель): от big до small, затем многоточие. */
+function pvTitle(c, s, x, y, maxW, big, small, col, align = "left") {
+  let px = big;
+  for (; px > small; px -= 2) { lvFont(c, px, 800); if (c.measureText(s).width <= maxW) break; }
+  lvFont(c, px, 800); lvFit(c, s, x, y, maxW, col, align);
+  return px;
+}
+/** Шапка карточки: значок (или инициалы) приложения, его имя цветом приложения и справа «×3 · ещё 2» / «только что». */
+function pvHead(c, v, p, th, x, y, w, col) {
+  const n = v.n, meta = popMeta(v);
+  let tx = x;
+  if (p.avatar !== "none") { drawBadge(c, th, x + 12, y - 6, 12, n, pvWho(n), lv565(lvAppColor(n)), p.avatar); tx = x + 32; }
+  // имя приложения важнее: справа «×3 · ещё 2» или время — если влезают целиком; не влезло — только «×3» (имя тогда
+  // с многоточием), а время не показывается
+  lvFont(c, 18, 700);
+  const aw = c.measureText(n.app).width, room = x + w - tx;
+  lvFont(c, 18, 600);
+  let m = meta, mw = c.measureText(m).width;
+  if (aw + 12 + mw > room) { m = v.count > 1 ? `×${v.count}` : ""; mw = m ? c.measureText(m).width : 0; }
+  if (m) lvText(c, m, x + w, y, th.muted, "right");
+  lvFont(c, 18, 700);
+  lvFit(c, n.app, tx, y, m ? room - mw - 12 : room, col);
+}
+/** Полоска оставшегося времени (шаг — целый пиксель). */
+function pvBar(c, v, x, y, w, h, col, track) {
+  if (!v.progress) return;
+  if (track) { c.fillStyle = track; c.fillRect(x, y, w, h); }
+  c.fillStyle = col; c.fillRect(x, y, Math.round(w * v.left), h);
+}
+/** Выезд и уход вдоль одной оси: 0 — на месте, 1 — за краем. Перелёт пружины даёт лёгкий «отскок». */
+const pvOff = (v) => (v.phase === "out" ? lvIn3(v.out) : 1 - (v.s ?? v.k ?? 1));
+
 export const POPUP_SKINS = [
   {
-    id: "strip", name: "Полоса",
-    params: [POP_POS, { key: "size", type: "range", label: "Высота, % экрана", min: 20, max: 45, def: 32 }, { ...POP_AVATAR, def: "none" },
-      POP_COLOR, POP_ACCENT],
-    draw(c, v, p, th, W, H) {
-      // во всю ширину у края; черта со стороны картинки — она же оставшееся время
-      const u = Math.min(W, H), h = Math.round(Math.max(36, u * p.size / 100)), top = p.pos === "top", n = v.n, a = popAccent(v, p, th);
-      const line = Math.max(2, Math.round(h * 0.035)), m = Math.round(Math.max(4, u * 0.035)), y = top ? 0 : H - h;
-      c.translate(0, top ? -slide(v, h) : slide(v, h));
-      c.fillStyle = th.bg;
-      c.fillRect(0, y, W, h);
-      c.fillStyle = a;
-      c.fillRect(0, top ? y + h - line : y, v.progress ? Math.round(W * v.left) : W, line);
-      let x = m;
-      if (p.avatar !== "none") {
-        const r = Math.round(h * 0.27);
-        drawBadge(c, th, m + r, y + (top ? 0 : line) + (h - line) / 2, r, n, whoOf(n), a, p.avatar);
-        x = m + 2 * r + m;
-      }
-      const tw = W - m - x, body = n.body, ap = h * 0.17, tp = h * (body ? 0.25 : 0.32), bp = h * 0.19;
-      let by = y + (top ? 0 : line) + m * 0.6 + ap;
-      font(c, ap, th, 500);
-      const meta = popMeta(v), metaW = c.measureText(meta).width;
-      c.fillStyle = p.color; c.textAlign = "right";
-      c.fillText(meta, W - m, Math.round(by));
-      font(c, ap, th, 700);
-      c.fillStyle = a; c.textAlign = "left";
-      c.fillText(ellipsize(c, n.app, Math.max(20, tw - metaW - m)), x, Math.round(by));
-      by += ap * 0.35 + tp;
-      font(c, tp, th, 700);
-      c.fillStyle = p.color;
-      c.fillText(ellipsize(c, n.title, tw), x, Math.round(by));
-      if (body) {
-        by += tp * 0.3 + bp;
-        font(c, bp, th, 500);
-        c.fillText(ellipsize(c, body, tw), x, Math.round(by));
-      }
-    },
-  },
-  {
-    id: "toast", name: "Тост",
-    params: [{ key: "corner", type: "select", label: "Угол", options: [["tr", "правый верхний"], ["br", "правый нижний"], ["tl", "левый верхний"], ["bl", "левый нижний"]], def: "tr" },
-      { key: "width", type: "range", label: "Ширина, % экрана", min: 50, max: 100, def: 72 },
-      { key: "lines", type: "select", label: "Строк текста", options: [[0, "без текста"], [1, "1"], [2, "2"], [3, "3"]], def: 2 },
-      POP_AVATAR, POP_COLOR, POP_ACCENT],
-    draw(c, v, p, th, W, H) {
-      // карточка в углу, выезжает сбоку; высота — по тексту
-      const u = Math.min(W, H), m = Math.round(u * 0.035), pad = Math.round(u * 0.035), gap = Math.round(u * 0.015), n = v.n, a = popAccent(v, p, th);
-      const w = Math.min(W - 2 * m, Math.round(W * p.width / 100)), r = p.avatar !== "none" ? Math.round(u * 0.065) : 0;
-      const tx = pad + (r ? 2 * r + pad : 0), tw = w - tx - pad, hp = Math.round(u * 0.05), head = Math.round(hp * 1.45);
-      const bar = v.progress ? Math.max(3, Math.round(u * 0.012)) : 0;
-      const bl = fitBlocks(c, th, tw, H - 2 * m - 2 * pad - head - (bar ? bar + gap : 0), [
-        { text: n.title, px: u * 0.072, weight: 700, color: p.color, max: 2 },
-        { text: p.lines ? n.body : "", px: u * 0.058, weight: 500, color: p.color, max: Math.max(1, p.lines) }], gap);
-      const h = Math.round(Math.max(2 * pad + head + blockH(bl, gap) + (bar ? bar + gap : 0), 2 * pad + 2 * r));
-      const right = p.corner[1] === "r", x = right ? W - m - w : m, y = p.corner[0] === "t" ? m : H - m - h;
-      c.translate(right ? slide(v, w + m) : -slide(v, w + m), 0);
-      roundRect(c, x, y, w, h, u * 0.03);
-      c.fillStyle = th.bg; c.fill();
-      c.strokeStyle = a; c.lineWidth = 2; c.stroke();
-      if (r) drawBadge(c, th, x + pad + r, y + pad + r, r, n, whoOf(n), a, p.avatar);
-      font(c, hp, th, 500);
-      const meta = popMeta(v), metaW = c.measureText(meta).width;
-      c.fillStyle = p.color; c.textAlign = "right";
-      c.fillText(meta, x + w - pad, y + pad + hp);
-      font(c, hp, th, 700);
-      c.fillStyle = a; c.textAlign = "left";
-      c.fillText(ellipsize(c, n.app, Math.max(20, tw - metaW - gap)), x + tx, y + pad + hp);
-      drawBlocks(c, th, bl, x + tx, y + pad + head, gap);
-      if (bar) { c.fillStyle = a; c.fillRect(x + pad, y + h - pad + Math.round(gap / 2) - bar, Math.round((w - 2 * pad) * v.left), bar); }
-    },
-  },
-  {
-    id: "pill", name: "Капсула",
-    params: [{ ...POP_POS, def: "top" }, { key: "size", type: "range", label: "Высота, % экрана", min: 12, max: 24, def: 17 }, POP_AVATAR,
-      { key: "l1", type: "select", label: "Верхняя строка (мелко, цветом)", options: POP_FIELDS, def: "who" },
-      { key: "l2", type: "select", label: "Нижняя строка (крупно)", options: POP_FIELDS, def: "text" },
-      { key: "meta", type: "bool", label: "Время и ×N в верхней строке", def: false },
-      POP_COLOR, POP_ACCENT],
-    draw(c, v, p, th, W, H) {
-      // компактная капсула по центру у края: две строки из выбранных полей (popLines); ширина — по тексту
-      const u = Math.min(W, H), m = Math.round(u * 0.035), h = Math.round(u * p.size / 100), n = v.n, a = popAccent(v, p, th);
-      const r = p.avatar !== "none" ? Math.round(h * 0.36) : 0, ap = h * 0.24, tp = h * 0.32, meta = popMeta(v), [hi, lo] = popLines(n, p.l1, p.l2);
-      const rest = p.meta ? ` · ${meta}` : "";
-      font(c, tp, th, 700);
-      const tW = c.measureText(lo).width;
-      font(c, ap, th, 500);
-      const restW = c.measureText(rest).width;
-      font(c, ap, th, 700);
-      const aW = c.measureText(hi).width + restW;
-      const lead = r ? h / 2 + r + h * 0.18 : h * 0.45, tail = h * 0.45;
-      const w = Math.min(W - 2 * m, Math.max(Math.round(W * 0.45), Math.round(lead + Math.max(tW, aW) + tail)));
-      const x = Math.round((W - w) / 2), top = p.pos === "top", y = top ? m : H - m - h, tw = w - lead - tail;
-      c.translate(0, top ? -slide(v, h + m) : slide(v, h + m));
-      roundRect(c, x, y, w, h, h / 2);
-      c.fillStyle = th.bg; c.fill();
-      c.strokeStyle = a; c.lineWidth = 2; c.stroke();
-      if (r) drawBadge(c, th, x + h / 2, y + h / 2, r, n, whoOf(n), a, p.avatar);
-      const ay = Math.round(y + h * 0.42);
-      font(c, ap, th, 700);
-      const head = ellipsize(c, hi, Math.max(20, tw - restW)), headW = c.measureText(head).width;
-      c.textAlign = "left"; c.fillStyle = a;
-      c.fillText(head, Math.round(x + lead), ay);
-      font(c, ap, th, 500);
-      c.fillStyle = p.color;
-      if (rest && headW + restW <= tw) c.fillText(rest, Math.round(x + lead + headW), ay);  // не влезло — без «×N» и времени
-      font(c, tp, th, 700);
-      c.fillText(ellipsize(c, lo, tw), Math.round(x + lead), Math.round(y + h * 0.8));
-      if (v.progress) {
-        const bh = Math.max(2, Math.round(h * 0.05));
-        c.fillStyle = a;
-        c.fillRect(Math.round(x + h / 2), y + h - 2 - bh - 1, Math.round((w - h) * v.left), bh);
-      }
-    },
-  },
-  {
-    id: "chat", name: "Сообщение",
-    params: [POP_POS, { key: "lines", type: "select", label: "Строк текста", options: [[1, "1"], [2, "2"], [3, "3"]], def: 2 },
-      { key: "avatar", type: "select", label: "Аватар", options: [["initials", "инициалы отправителя"], ["icon", "значок приложения"]], def: "initials" },
-      { key: "colors", type: "bool", label: "Разноцветные аватары", def: true }, POP_COLOR, { ...POP_ACCENT, label: "Цвет имени и рамки" }],
-    draw(c, v, p, th, W, H) {
-      // как в мессенджере: аватар отправителя и пузырь с именем и текстом
-      const u = Math.min(W, H), m = Math.round(u * 0.035), g = Math.round(u * 0.025), pad = Math.round(u * 0.03), n = v.n;
-      const who = whoOf(n), text = n.body || n.title, col = v.hot ? th.danger : p.colors ? vividOf(who) : p.accent;
-      const r = Math.round(u * 0.07), bx = m + 2 * r + g, bw = W - m - bx, np = Math.round(u * 0.05), head = Math.round(np * 1.4);
-      const bar = v.progress ? Math.max(3, Math.round(u * 0.012)) : 0;
-      const bl = layoutText(c, th, bw - 2 * pad, [{ text, px: u * 0.066, weight: 500, color: p.color, max: p.lines }]);
-      const h = Math.round(Math.max(2 * r, 2 * pad + head + blockH(bl, 0) + (bar ? bar + g : 0)));
-      const top = p.pos === "top", y = top ? m : H - m - h;
-      c.translate(0, top ? -slide(v, h + m) : slide(v, h + m));
-      drawBadge(c, th, m + r, top ? y + r : y + h - r, r, n, who, col, p.avatar);
-      roundRect(c, bx, y, bw, h, u * 0.035);
-      c.fillStyle = th.bg; c.fill();
-      c.strokeStyle = col; c.lineWidth = 2; c.stroke();
-      font(c, np, th, 500);
-      const meta = popMeta(v), metaW = c.measureText(meta).width;
-      c.textAlign = "right"; c.fillStyle = p.color;
-      c.fillText(meta, bx + bw - pad, y + pad + np);
-      font(c, np, th, 700);
-      c.textAlign = "left"; c.fillStyle = col;
-      c.fillText(ellipsize(c, who, Math.max(20, bw - 3 * pad - metaW)), bx + pad, y + pad + np);
-      drawBlocks(c, th, bl, bx + pad, y + pad + head, 0);
-      if (bar) { c.fillStyle = col; c.fillRect(bx + pad, y + h - pad + Math.round(g / 2) - bar, Math.round((bw - 2 * pad) * v.left), bar); }
-    },
-  },
-  {
-    id: "frame", name: "Рамка",
-    params: [{ key: "thick", type: "range", label: "Толщина рамки, px", min: 4, max: 24, def: 10 }, { ...POP_POS, label: "Подпись", def: "top" },
-      { key: "body", type: "bool", label: "Текст уведомления", def: false }, { ...POP_COLOR, label: "Цвет подписи", theme: "bg" },
-      { ...POP_ACCENT, label: "Цвет рамки" }],
-    draw(c, v, p, th, W, H) {
-      // картинку почти не закрывает: цветная рамка по краю экрана и плашка с подписью в углу
-      const u = Math.min(W, H), a = popAccent(v, p, th), n = v.n, lw = Math.max(2, Math.round(p.thick * v.k));
-      c.fillStyle = a;
-      for (const [x, y, w, h] of [[0, 0, W, lw], [0, H - lw, W, lw], [0, 0, lw, H], [W - lw, 0, lw, H]]) c.fillRect(x, y, w, h);
-      const hp = Math.round(u * 0.06), bp = Math.round(u * 0.05), pad = Math.round(u * 0.025), top = p.pos === "top";
-      const body = p.body && n.body, bar = v.progress ? Math.max(3, Math.round(u * 0.012)) : 0, maxW = W - 2 * lw;
-      const head = `${n.app} · ${n.title}`, meta = popMeta(v);
-      font(c, hp, th, 500);
-      const metaW = c.measureText(meta).width;
-      font(c, hp, th, 700);
-      let need = c.measureText(head).width + metaW + 3 * pad;
-      if (body) { font(c, bp, th, 500); need = Math.max(need, c.measureText(body).width + 2 * pad); }
-      const bw = Math.round(Math.min(maxW, need)), bh = Math.round(pad + hp * 1.25 + (body ? bp * 1.3 : 0) + pad * 0.6 + bar);
-      const x = lw, y = top ? lw : H - lw - bh;
-      c.fillStyle = a;
-      c.fillRect(x, y, bw, bh);
-      c.fillStyle = p.color;
-      font(c, hp, th, 500);
-      c.textAlign = "right";
-      c.fillText(meta, x + bw - pad, y + pad + hp);
-      font(c, hp, th, 700);
-      c.textAlign = "left";
-      c.fillText(ellipsize(c, head, Math.max(20, bw - 3 * pad - metaW)), x + pad, y + pad + hp);
-      if (body) { font(c, bp, th, 500); c.fillText(ellipsize(c, body, bw - 2 * pad), x + pad, Math.round(y + pad + hp * 1.25 + bp)); }
-      if (bar) c.fillRect(x + pad, y + bh - pad * 0.6 - bar + 1, Math.round((bw - 2 * pad) * v.left), bar);
-    },
-  },
-  {
-    id: "full", name: "На весь экран", cover: true,
-    params: [{ key: "look", type: "select", label: "Вид", options: [["card", "карточка"], ["big", "крупно"], ["pile", "стопка"]], def: "card" },
-      { key: "body", type: "bool", label: "Показывать текст", def: true }, { ...POP_COLOR, label: "Цвет заголовка" }, POP_ACCENT],
-    draw(c, v, p, th, W, H) {
-      // карточкой на весь экран — скином источника «Уведомления» на одном уведомлении
-      c.fillStyle = th.bg;
-      c.fillRect(0, 0, W, H);
-      const skin = NOTIFY_SKINS.find((k) => k.id === p.look), a = popAccent(v, p, th);
-      const app = v.count > 1 ? `${v.n.app} ×${v.count}` : v.n.app, n = { ...v.n, app, recv: p.look === "pile" ? 0 : v.now };
-      const older = Array.from({ length: Math.min(99, v.more) }, () => ({ app: "", title: "", body: "", time: v.now, recv: 0 }));
-      c.save();
-      skin.draw(c, { ...clockPart(v.now), mode: "ok", allowed: 1, today: 1, items: [n, ...older] }, { hold: 300, body: p.body, lines: 3, color: p.color, accent: a }, th, W, H);
-      c.restore();
-      if (v.progress) {
-        const bh = Math.max(4, Math.round(Math.min(W, H) * 0.015));
-        c.fillStyle = a;
-        c.fillRect(0, H - bh, Math.round(W * v.left), bh);
-      }
-    },
-  },
-  {
-    id: "island", name: "Остров",
+    id: "shade", name: "Шторка",
     params: [POP_AVATAR, POP_COLOR, POP_ACCENT],
     draw(c, v, p, th, W, H) {
-      // сверху выплывает капсула и на пружине раскрывается в карточку; пока читают, движется только полоска времени.
-      // Уход — сжимается обратно в капсулу и уезжает вверх
-      const b = lvEnter(c, W, H, "top"), n = v.n, a = popAccent(v, p, th), s = v.s ?? v.k ?? 1, t = v.t ?? Infinity;
-      const out = v.phase === "out" ? v.out : 0;
-      let w, h, y, cA;
-      if (out > 0) { const e = lvIn3(out), f = Math.min(1, e * 1.6); w = lvLerp(224, 70, f); h = lvLerp(98, 26, f); y = lvLerp(8, -40, e); cA = 1 - lvClamp(out * 3); }
-      else { w = lvLerp(70, 224, s); h = lvLerp(26, 98, s); y = 8; cA = lvClamp((t - 140) / 200); }
-      const x = (LV - w) / 2;
-      lvRR(c, x, y, w, h, Math.min(28, h / 2)); c.fillStyle = th.bg; c.fill();
-      c.strokeStyle = rgba(th.fg, 0.16); c.lineWidth = 1; c.stroke();
-      if (cA < 1) { c.fillStyle = a; lvCircle(c, x + w - 14, y + h / 2, 4); c.fill(); }  // «живая» точка свёрнутой капсулы
-      if (cA > 0) {
-        c.save(); c.globalAlpha = cA; lvRR(c, x, y, w, h, 28); c.clip();
-        const r = p.avatar !== "none" ? 22 : 0, tx = r ? x + 68 : x + 20, right = x + w - 18;
-        if (r) drawBadge(c, th, x + 36, y + 42, r, n, whoOf(n), a, p.avatar);
-        lvFont(c, 18, 600); lvFit(c, v.count > 1 ? `${n.app} ×${v.count}` : n.app, tx, y + 27, Math.max(20, right - tx), a);
-        lvFont(c, 20, 700); lvFit(c, n.title, tx, y + 51, Math.max(20, right - tx), p.color);
-        lvFont(c, 18, 500); lvFit(c, n.body, tx, y + 74, Math.max(20, right - tx), mix(p.color, th.bg, 0.2));
-        if (v.progress) {
-          const bw = w - 56;
-          c.fillStyle = th.dim; c.fillRect(x + 28, y + h - 7, bw, 2);
-          c.fillStyle = a; c.fillRect(x + 28, y + h - 7, Math.round(bw * v.left), 2);
-        }
-        c.restore();
-      }
-      return { motion: { rect: b.r(0, 0, LV, 112) }, sharp: [b.r(8, 8, 224, 98)] };
+      // сверху опускается карточка во всю ширину — до трёх четвертей экрана, по высоте текста; внизу остаётся
+      // видна сцена. Отправитель — до 30 px, текст — 22 px, до трёх строк
+      const b = lvEnter(c, W, H, "top"), n = v.n, tint = pvTint(v, n, th), a = v.hot ? th.danger : p.accent;
+      const title = pvWho(n), text = n.body;
+      lvFont(c, 22, 500);
+      const lines = text ? wrapText(c, text, 208, 3) : [];
+      const Hc = Math.min(184, 52 + 38 + lines.length * 27 + 14), y = -Math.round(pvOff(v) * (Hc + 12));
+      c.save(); c.translate(0, y);
+      lvRR(c, 0, -40, LV, Hc + 40, 22); c.fillStyle = lv565(th.card); c.fill();
+      c.fillStyle = lv565(a); c.fillRect(0, 0, LV, 4);  // кромка цвета: обычное — акцент, важное — danger
+      pvHead(c, v, p, th, 16, 34, 208, tint);
+      pvTitle(c, title, 16, 76, 208, 30, 24, p.color);
+      c.fillStyle = mix(p.color, th.card, 0.12); c.textAlign = "left"; lvFont(c, 22, 500);
+      lines.forEach((l, i) => c.fillText(l, 16, 104 + i * 27));
+      pvBar(c, v, 16, Hc - 9, 208, 4, a, th.dim);
+      c.restore();
+      return { motion: { rect: b.r(0, 0, LV, 196) }, sharp: [b.r(0, 0, LV, Hc)] };
     },
   },
   {
-    id: "ringtoast", name: "Тост с кольцом",
-    params: [{ ...POP_AVATAR, def: "initials" }, POP_COLOR, POP_ACCENT],
+    id: "strip", name: "Половина",
+    params: [POP_POS, POP_AVATAR, POP_COLOR, POP_ACCENT],
     draw(c, v, p, th, W, H) {
-      // карточка внизу выезжает справа с перелётом и уходит вправо с ускорением; оставшееся время — кольцо вокруг
-      // аватара (шаг 6°): пока читают, меняется только оно
-      const b = lvEnter(c, W, H, "bottom"), n = v.n, a = popAccent(v, p, th), s = v.s ?? v.k ?? 1;
-      const w = 216, h = 108, y = LV - 12 - h, x = 12 + (v.phase === "out" ? lvIn3(v.out) : 1 - s) * LV;
-      lvRR(c, x, y, w, h, 18); c.fillStyle = th.card; c.fill(); c.strokeStyle = rgba(th.fg, 0.12); c.lineWidth = 1; c.stroke();
-      const cx = x + 34, cy = y + 38;
-      c.strokeStyle = th.dim; c.lineWidth = 3; lvCircle(c, cx, cy, 25); c.stroke();
-      const left = v.progress === false ? 1 : Math.round(v.left * 60) / 60;
-      if (left > 0) { c.strokeStyle = a; c.lineCap = "round"; c.beginPath(); c.arc(cx, cy, 25, -Math.PI / 2, -Math.PI / 2 + LV_TAU * left); c.stroke(); c.lineCap = "butt"; }
-      if (p.avatar !== "none") drawBadge(c, th, cx, cy, 19, n, whoOf(n), lvAppColor(n), p.avatar);
-      lvFont(c, 20, 700); lvFit(c, n.title, x + 68, y + 33, w - 80, p.color);
+      // половина экрана у края — вторая половина сцены (часы, обложка) остаётся видна. Отправитель — 28 px,
+      // текст — 22 px, две строки. Полоска времени — по кромке со стороны сцены
+      const top = p.pos === "top", b = lvEnter(c, W, H, top ? "top" : "bottom"), n = v.n, tint = pvTint(v, n, th);
+      const a = v.hot ? th.danger : p.accent, Hc = 124, off = Math.round(pvOff(v) * (Hc + 8));
+      const y0 = top ? -off : LV - Hc + off;
+      c.save(); c.translate(0, y0);
+      lvRR(c, 0, top ? -40 : 0, LV, Hc + 40, 20); c.fillStyle = lv565(th.card); c.fill();
+      if (top) c.fillRect(0, -40, LV, 40);
+      pvHead(c, v, p, th, 16, 28, 208, tint);
+      pvTitle(c, pvWho(n), 16, 62, 208, 28, 22, p.color);
+      if (n.body) {
+        c.fillStyle = mix(p.color, th.card, 0.12); c.textAlign = "left"; lvFont(c, 22, 500);
+        wrapText(c, n.body, 208, 2).forEach((l, i) => c.fillText(l, 16, 89 + i * 26));
+      }
+      const by = top ? Hc - 4 : 0;
+      c.fillStyle = lv565(th.dim); c.fillRect(0, by, LV, 4);
+      pvBar(c, v, 0, by, LV, 4, a);
+      if (!v.progress) { c.fillStyle = lv565(a); c.fillRect(0, by, LV, 4); }
+      c.restore();
+      const r = top ? b.r(0, 0, LV, Hc + 8) : b.r(0, LV - Hc - 8, LV, Hc + 8);
+      return { motion: { rect: r }, sharp: [top ? b.r(0, 0, LV, Hc) : b.r(0, LV - Hc, LV, Hc)] };
+    },
+  },
+  {
+    id: "full", name: "Крупный текст", cover: true,
+    params: [POP_AVATAR, POP_COLOR, POP_ACCENT],
+    draw(c, v, p, th, W, H) {
+      // весь экран — под текст: кегль подбирается самый крупный, при котором сообщение влезает (44…22 px, до шести
+      // строк). Короткое «Ты где?» — огромными буквами, длинное — мельче; не влезло и в 22 px — многоточие
+      // (длинным — «Листание»). Выезжает снизу на весь экран
+      const b = lvEnter(c, W, H), n = v.n, tint = pvTint(v, n, th), a = v.hot ? th.danger : p.accent;
+      const y = Math.round(pvOff(v) * (LV + 8));
+      c.save(); c.translate(0, y);
+      lvFill(c, b, th.bg);
+      c.fillStyle = lv565(a); c.fillRect(0, 0, LV, 4);
+      // шапка: кто — крупно цветом приложения, справа «×N» / время
+      const meta = popMeta(v);
       lvFont(c, 18, 600);
-      const meta = v.count > 1 ? ` ×${v.count}` : "", mw = c.measureText(meta).width;
-      const app = ellipsize(c, n.app, Math.max(20, w - 80 - mw)), aw = c.measureText(app).width;
-      lvText(c, app, x + 68, y + 56, a);
-      lvFont(c, 18, 500); lvText(c, meta, x + 68 + aw, y + 56, th.muted);
-      c.fillStyle = mix(p.color, th.bg, 0.2); c.textAlign = "left";
-      wrapText(c, n.body, w - 30, 2).forEach((l, i) => c.fillText(l, x + 15, y + 82 + i * 19));
-      return { motion: { rect: b.r(0, y - 4, LV, h + 8) }, sharp: [b.r(12, y, w, h)] };
+      const mw = Math.min(120, c.measureText(meta).width);
+      lvFit(c, meta, 224, 34, mw, th.muted, "right");
+      let tx = 16;
+      if (p.avatar !== "none") { drawBadge(c, th, 30, 27, 14, n, pvWho(n), lv565(lvAppColor(n)), p.avatar); tx = 52; }
+      pvTitle(c, n.body ? n.title : n.app, tx, 36, 224 - mw - 10 - tx, 26, 20, tint);
+      const f = pvFitText(c, pvText(n), 208, 166, 44, 22, 700, 6, 1.18);
+      const y0 = 54 + Math.round((166 - f.lines.length * f.lh) / 2) + f.px;
+      lvFont(c, f.px, 700); c.fillStyle = p.color; c.textAlign = "left";
+      f.lines.forEach((l, i) => c.fillText(l, 16, y0 + i * f.lh));
+      pvBar(c, v, 0, LV - 4, LV, 4, a, th.dim);
+      c.restore();
+      return { motion: { rect: [0, 0, W, H] }, sharp: [b.r(0, 0, LV, LV)] };
     },
   },
   {
-    id: "group", name: "Группа ×N",
-    params: [POP_COLOR, POP_ACCENT],
+    id: "pager", name: "Листание", cover: true,
+    params: [POP_AVATAR, POP_COLOR, POP_ACCENT, { key: "page", type: "range", label: "Страница, с (не меньше)", min: 2, max: 8, def: 3 }],
     draw(c, v, p, th, W, H) {
-      // подряд от одного приложения — не новые окна: каждое падает в одну стопку сверху, прежние уходят назад, «×N»
-      // подпрыгивает. Уход — стопка схлопывается и уезжает вверх
-      const b = lvEnter(c, W, H, "top"), a = popAccent(v, p, th), msgs = [v.n, ...(v.older ?? [])];
-      const nA = Math.max(1, Math.min(3, v.count ?? 1, msgs.length)), since = v.since ?? Infinity, drop = since === Infinity ? 1 : popSpring(since);
-      const off = v.phase === "out" ? lvIn3(v.out) : 0, X = 10, Wc = 220, Hc = 84, Y0 = 10 - off * 120;
-      for (let j = nA - 1; j >= 0; j--) {
-        const d = (j - 1 + drop) * (1 - off), y = d < 0 ? Y0 + d * 100 : Y0 + d * 8, w = Wc * (d < 0 ? 1 : 1 - d * 0.05), x = X + (Wc - w) / 2, n = msgs[j];
-        lvRR(c, x, y, w, Hc, 16); c.fillStyle = th.card; c.fill(); c.strokeStyle = rgba(th.fg, 0.12); c.lineWidth = 1; c.stroke();
-        if (d > 0.9) continue;
-        c.save(); c.globalAlpha = 1 - lvClamp(d); lvRR(c, x, y, w, Hc, 16); c.clip();
-        lvGlyph(c, n, x + 22, y + 22, 9);
-        lvFont(c, 18, 700); lvFit(c, n.app, x + 38, y + 28, w - 38 - 70, lvReadable(lvAppColor(n), 0.6));
-        lvFont(c, 20, 700); lvFit(c, n.title, x + 16, y + 50, w - 32, p.color);
-        lvFont(c, 18, 500); lvFit(c, n.body, x + 16, y + 70, w - 32, mix(p.color, th.bg, 0.2));
-        c.restore();
+      // длинное сообщение — страницами по пять строк крупным кеглем 26 px: страница сменяется сама, новая въезжает
+      // снизу (0,3 с, только область текста). Время показа делится на страницы, но не меньше «Страница, с»
+      const b = lvEnter(c, W, H), n = v.n, tint = pvTint(v, n, th), a = v.hot ? th.danger : p.accent, L = 5, LH = 31;
+      // влезает на одну страницу — как «Крупный текст»: самым крупным кеглем
+      const fit = pvFitText(c, pvText(n), 208, L * LH, 44, 26, 600, L, 1.18);
+      lvFont(c, 26, 600);
+      const all = wrapText(c, pvText(n), 208), pages = all.length <= L ? 1 : Math.ceil(all.length / L);
+      const span = Math.max(1, (v.dur ?? 0) - POP_IN - POP_OUT), pageMs = Math.max(p.page * 1000, span / pages);
+      const t = Math.max(0, (v.t ?? 0) - POP_IN), pg = Math.min(pages - 1, Math.floor(t / pageMs)), tp = t - pg * pageMs;
+      const flip = pg > 0 && tp < 320 && v.phase !== "out" ? 1 - lvOut3(tp / 320) : 0;
+      const y = Math.round(pvOff(v) * (LV + 8));
+      c.save(); c.translate(0, y);
+      lvFill(c, b, th.bg);
+      c.fillStyle = lv565(a); c.fillRect(0, 0, LV, 4);
+      let tx = 16;
+      if (p.avatar !== "none") { drawBadge(c, th, 30, 27, 14, n, pvWho(n), lv565(lvAppColor(n)), p.avatar); tx = 52; }
+      lvFont(c, 18, 700);
+      const pgs = pages > 1 ? `${pg + 1}/${pages}` : popMeta(v), pw = Math.min(120, c.measureText(pgs).width);
+      lvFit(c, pgs, 224, 34, pw, pages > 1 ? a : th.muted, "right");
+      pvTitle(c, n.body ? n.title : n.app, tx, 36, 224 - pw - 10 - tx, 26, 20, tint);
+      // текст: при смене страницы прежняя уезжает вверх, новая въезжает снизу
+      c.save(); c.beginPath(); c.rect(0, 52, LV, L * LH + 12); c.clip();
+      c.fillStyle = p.color; c.textAlign = "left";
+      const one = pages === 1;
+      lvFont(c, one ? fit.px : 26, 600);
+      const y1 = one ? 52 + Math.round((L * LH + 12 - fit.lines.length * fit.lh) / 2) + fit.px : 82;
+      const draw = (k, dy) => (one ? fit.lines : all.slice(k * L, k * L + L)).forEach((l, i) => c.fillText(l, 16, y1 + i * (one ? fit.lh : LH) + dy));
+      if (flip > 0) { draw(pg - 1, -Math.round((1 - flip) * (L * LH + 12))); draw(pg, Math.round(flip * (L * LH + 12))); }
+      else draw(pg, 0);
+      c.restore();
+      if (pages > 1) for (let i = 0; i < pages && i < 12; i++) {  // точки страниц
+        c.fillStyle = lv565(i === pg ? a : th.dim); lvCircle(c, 120 + (i - (Math.min(pages, 12) - 1) / 2) * 12, 222, 3.5); c.fill();
       }
-      if (v.count > 1) {  // «×N» подпрыгивает при каждом новом
-        const bs = 1 + lvBounce(since, 700) * 0.35;
-        c.save(); c.translate(X + Wc - 36, Y0 + 22); c.scale(bs, bs);
-        lvFont(c, 18, 800);
-        const s = `×${v.count > 99 ? "99+" : v.count}`, bw = Math.max(44, c.measureText(s).width + 16);
-        lvRR(c, -bw / 2, -12, bw, 24, 12); c.fillStyle = a; c.fill();
-        c.fillStyle = "#000000"; c.textAlign = "center";
-        lvRoll(c, `×${v.count - 1}`, s, since / 260, 0, 6, 18);
-        c.restore();
+      pvBar(c, v, 0, LV - 4, LV, 4, a, th.dim);
+      c.restore();
+      const body = b.r(0, 52, LV, L * LH + 12), sharp = [b.r(0, 0, LV, LV)];
+      if (flip > 0) return { motion: { until: v.now + Math.ceil(320 - tp), fps: 30, rect: body, kind: "anim" }, sharp: [b.r(0, 0, LV, 52)] };
+      if (pg < pages - 1 && v.t !== undefined && v.phase === "read") return { next: Math.max(1, Math.ceil(pageMs - tp)), sharp };
+      return { motion: { rect: [0, 0, W, H] }, sharp };
+    },
+  },
+  {
+    id: "caller", name: "Кто пишет", cover: true,
+    params: [{ ...POP_AVATAR, def: "initials" }, { key: "body", type: "bool", label: "Строка текста", def: true }, POP_COLOR, POP_ACCENT],
+    draw(c, v, p, th, W, H) {
+      // как входящий звонок: экран цвета приложения раскрывается кругом из аватара, по центру — крупный аватар,
+      // имя 30 px и приложение; текст — одна строка (или без него — тогда видно только «кто»). Оставшееся время —
+      // кольцо вокруг аватара (шаг 6°). Первые 1,6 с от аватара расходятся кольца «звонка»
+      const b = lvEnter(c, W, H), n = v.n, app = lv565(lvAppColor(n)), a = v.hot ? th.danger : app, t = v.t ?? Infinity;
+      const bg = lv565(mix(v.hot ? th.danger : app, "#000000", th.bg === "#000000" ? 0.78 : 0.86));
+      const ink = th.bg === "#000000" ? p.color : "#ffffff", R = 44, cx = 120, cy = 84;
+      const open = v.phase === "out" ? 1 - lvIn3(v.out) : Math.min(1, v.s ?? v.k ?? 1);
+      c.save();
+      c.beginPath(); c.arc(cx, cy, Math.max(0, open * 230), 0, LV_TAU); c.clip();
+      lvFill(c, b, bg);
+      if (t < 1600) lvRipples(c, cx, cy, R + 4, R + 40, t, 1600, 2, lvReadable(a, 0.5), 2, 0.6 * (1 - t / 1600));
+      c.strokeStyle = lv565(mix(bg, "#ffffff", 0.18)); c.lineWidth = 4; lvCircle(c, cx, cy, R + 8); c.stroke();
+      const left = v.progress === false ? 1 : Math.round(v.left * 60) / 60;
+      if (left > 0) {
+        c.strokeStyle = lvReadable(a, 0.5); c.lineCap = "round";
+        c.beginPath(); c.arc(cx, cy, R + 8, -Math.PI / 2, -Math.PI / 2 + LV_TAU * left); c.stroke(); c.lineCap = "butt";
       }
-      if (v.progress) { c.fillStyle = a; c.fillRect(X + 16, Y0 + Hc - 6, Math.round((Wc - 32) * v.left), 2); }
-      return { motion: { rect: b.r(0, 0, LV, 120) }, sharp: [b.r(10, 10, 220, 84)] };
+      const sc = v.phase === "in" ? lvLerp(0.6, 1, v.s ?? 1) : 1;
+      c.save(); c.translate(cx, cy); c.scale(sc, sc); c.translate(-cx, -cy);
+      if (p.avatar === "none") lvGlyph(c, n, cx, cy, R); else drawBadge(c, th, cx, cy, R, n, pvWho(n), app, p.avatar);
+      c.restore();
+      pvTitle(c, pvWho(n), 120, 170, 216, 30, 22, ink, "center");
+      lvFont(c, 18, 700);
+      const sub = `${n.app}${v.count > 1 ? ` ×${v.count}` : ""}${v.more ? ` · ещё ${v.more}` : ""}`;
+      lvFit(c, sub, 120, 196, 216, lvReadable(app, 0.6), "center");
+      if (p.body && n.body) { lvFont(c, 20, 500); lvFit(c, n.body, 120, 224, 220, mix(ink, bg, 0.2), "center"); }
+      c.restore();
+      return { motion: { rect: [0, 0, W, H] }, sharp: [b.r(0, 150, LV, 90)] };
     },
   },
   {
@@ -4828,9 +4755,12 @@ function validParam(d, v) {
 
 // Уведомления поверх изображения (сцены или трансляции экрана) — источник «Динамические уведомления»: правила
 // POPUP_RULES, скин style, тема theme ("" — как у сцены), фон превью bg. По умолчанию включены, полосой снизу.
-const OVERLAY_DEF = { ...Object.fromEntries(POPUP_RULES.map((d) => [d.key, d.def])), style: "strip", theme: "", bg: "scene", demo: "real" };
+const OVERLAY_DEF = { ...Object.fromEntries(POPUP_RULES.map((d) => [d.key, d.def])), style: "shade", theme: "", bg: "scene", demo: "real" };
 export const OVERLAY_KEY = "espd.scene.overlay";
-const LEGACY_STYLE = { bottom: "strip", top: "strip", full: "full" };  // было до «Динамических уведомлений»
+// было до «Динамических уведомлений» (bottom, top) и до крупных скинов (мелкие полосы и карточки не читались на 1,3"):
+// прежний скин -> ближайший новый
+const LEGACY_STYLE = { bottom: "strip", top: "strip", toast: "strip", pill: "strip", ringtoast: "strip", chat: "pager",
+  frame: "shade", island: "shade", group: "shade" };
 
 /** Настройки показа поверх: допустимые значения из o, остальное — из base. */
 function normOverlay(o, base = OVERLAY_DEF) {
@@ -4845,7 +4775,7 @@ function normOverlay(o, base = OVERLAY_DEF) {
   return out;
 }
 
-/** Старый вид «полоса сверху/снизу» -> скин «Полоса» с параметром pos. force — перезаписать (импорт файла). */
+/** Старый вид «полоса сверху/снизу» -> скин «Половина» (id strip) с параметром pos. force — перезаписать (импорт файла). */
 function migrateStyle(store, style, force) {
   if (style !== "top" && style !== "bottom") return;
   const k = `espd.scene.${POPUP_ID}.strip`;
@@ -5078,7 +5008,7 @@ export class Scene {
     if (this.source.overlay) return this._popPreview(c, W, H, now, skin, demo);
     const o = this.overlay, live = !demo && skin === this.skin, v = live ? this.popping(now, o) : null;
     let f;
-    if (v && this.popSkin.cover) f = normFrame(undefined, now, 60000, W, H);  // под карточкой на весь экран сцену не рисуем
+    if (popCovers(v, this.popSkin)) f = normFrame(undefined, now, 60000, W, H);  // под уведомлением на весь экран сцену не рисуем
     else f = this._paint(c, W, H, now, this.source, skin, this.params(skin), mem, demo);
     if (v) f = mergeFrames(f, this._popFrame(this._drawPop(c, W, H, v, o), v, o, now, W, H));
     if (live) this.frame = this._popEdge(f, v);
@@ -5101,7 +5031,7 @@ export class Scene {
     const o = this.overlay, real = this.popReal(o), tl = still ? null : popTimeline(now, o, real);
     const v = still ? { n: privacyOf(real?.[0] ?? POP_DEMO[0], o.privacy, now), count: 1, more: 0, hot: false, test: false, k: 1, left: 0.65, progress: o.progress, now }
       : tl.pops.view(now, o);
-    if (!(v && skin.cover)) {
+    if (!popCovers(v, skin)) {
       if (o.bg === "screen") { c.save(); drawDesk(c, W, H); c.restore(); }
       else {
         const src = SOURCES.find((x) => x.id === this.sceneSource), sk = src.skins.find((k) => k.id === this.skinIds[src.id]);
