@@ -183,6 +183,9 @@ test("новые скины не зовут то, чего нет в заглу�
 function recCtx() {
   const c = ctx(), rec = [], fr = c.fillRect;
   c.fillRect = function (...a) { rec.push(`${this.fillStyle}|${a.map((v) => +v.toFixed(2)).join(",")}`); fr.apply(this, a); };
+  c.arc = function (...a) { rec.push(`arc|${this.fillStyle}|${a.map((v) => +v.toFixed(2)).join(",")}`); };
+  c.fill = function () { rec.push(`fill|${this.fillStyle}`); };
+  for (const m of ["moveTo", "lineTo"]) c[m] = function (...a) { rec.push(`${m}|${a.map((v) => +v.toFixed(2)).join(",")}`); };
   return Object.assign(c, { rec });
 }
 
@@ -206,9 +209,14 @@ test("Камин: языки, пиксель, кадры и часы — люб�
   const d = (k) => skin.params.find((x) => x.key === k);
   assert.deepEqual(d("fps").options.map((o) => o[0]), [10, 15, 20, 30]);
   assert.ok(d("tongues").min === 3 && d("tongues").max === 12 && d("csize").min === 16 && d("csize").max === 64);
-  assert.equal(skin.params.find((x) => x.key === "clock").compat.true, "top", "прежнее «Часы на полке» — вверху");
-  for (const [W, H] of [[240, 240], [480, 320]]) for (const clock of ["no", "top", "mid", "bottom"]) for (const csize of [16, 22, 64]) for (const tongues of [3, 7, 12]) {
-    const v = { clock, csize, tongues, csec: csize === 64, cdate: csize !== 22, h24: csize !== 16, cell: csize === 22 ? 2 : 3, fps: [10, 15, 20, 30][tongues % 4], dir: ["fwd", "back", "ping"][csize % 3], ccolor: "fg" };
+  assert.ok(d("fsize").min === 40 && d("fsize").max === 130 && d("fsize").def === 100, "размер пламени: 100 % — как было");
+  assert.deepEqual(d("clock").options.map((o) => o[0]), ["no", "text", "swarm", "nixie", "seg"]);
+  for (const old of [true, "top", "mid", "bottom"]) assert.equal(d("clock").compat[String(old)], "text", `прежнее ${old} — текстовые часы`);
+  assert.equal(d("clock").compat.false, "no");
+  assert.deepEqual(skin.pull, { src: "clock", skins: ["swarm", "nixie", "seg"] });
+  for (const [W, H] of [[240, 240], [480, 320]]) for (const clock of ["no", "text", "swarm", "nixie", "seg"]) for (const csize of [16, 22, 64]) for (const tongues of [3, 7, 12]) {
+    const v = { clock, csize, tongues, csec: csize === 64, cdate: csize !== 22, h24: csize !== 16, cell: csize === 22 ? 2 : 3, fps: [10, 15, 20, 30][tongues % 4], dir: ["fwd", "back", "ping"][csize % 3], ccolor: "fg",
+      cx: [0, 50, 100][tongues % 3], cy: [100, 0, 50][csize % 3], cscale: [25, 40, 100][tongues % 3], fsize: [40, 100, 130][csize % 3] };
     const mem = {};
     for (const dt of [0, 66, 1000, 9000]) {
       const now = nowT + dt, c = ctx(), where = `fire ${W}x${H} ${JSON.stringify(v)} +${dt}`;
@@ -218,6 +226,70 @@ test("Камин: языки, пиксель, кадры и часы — люб�
       assert.equal(!!r.sharp, clock !== "no", `${where}: sharp только у часов`);
     }
   }
+});
+
+test("Камин: размер пламени меняет только пламя; 100 % — прежний кадр без часов; часы-скины рисуют чужие скины без анимаций", () => {
+  const src = sc.SOURCES.find((s) => s.id === "ambient"), skin = src.skins.find((k) => k.id === "fire");
+  const frame = (v, now = nowT + 3000) => { const c = recCtx(); c.save(); skin.draw(c, src.state(now), paramsOf(skin, { clock: "no", ...v }), TH, 240, 240, {}); c.restore(); return c.rec; };
+  const flameRows = (rec) => rec.filter((x) => /,3,3$|,\d+,3$/.test(x) && !x.startsWith("#2b170d")).length;
+  const a = frame({ fsize: 100 }), small = frame({ fsize: 40 }), big = frame({ fsize: 130 });
+  assert.notDeepEqual(a, small); assert.notDeepEqual(a, big);
+  assert.ok(flameRows(small) < flameRows(a) && flameRows(a) < flameRows(big), `заливок пламени ${flameRows(small)} < ${flameRows(a)} < ${flameRows(big)}`);
+  const wall = (rec) => rec.slice(0, rec.findIndex((x) => /,3,3$/.test(x)));  // кирпичи идут до первой клетки пламени
+  assert.deepEqual(wall(small), wall(a), "кирпичи не зависят от размера пламени");
+  // часы-скины: кадр идёт и без анимаций — без меняющихся долей секунды двух кадров одной секунды одинаковы
+  const base = new Date(2026, 10, 27, 14, 34, 56).getTime();
+  const part = (clock, now) => frame({ clock }, now).slice(frame({ clock: "no" }, now).length);  // заливки самих часов: идут последними
+  for (const clock of ["swarm", "nixie", "seg"]) {
+    assert.ok(part(clock, base).length > 20, `${clock}: часы нарисованы`);
+    assert.deepEqual(part(clock, base + 100), part(clock, base + 800), `${clock}: внутри секунды часы не меняются (без анимаций)`);
+    assert.notDeepEqual(part(clock, base), part(clock, base + 60000), `${clock}: через минуту цифры другие`);
+  }
+});
+
+test("Камин: у часов-скинов нет своего фона — сквозь них виден костёр (и без OffscreenCanvas, и с ним, с кэшем на секунду)", () => {
+  const src = sc.SOURCES.find((s) => s.id === "ambient"), skin = src.skins.find((k) => k.id === "fire");
+  const now = new Date(2026, 10, 27, 14, 34, 56).getTime();
+  for (const clock of ["swarm", "nixie", "seg"]) {  // без OffscreenCanvas: скину не дают залить квадрат
+    const c = recCtx(); c.save(); skin.draw(c, src.state(now), paramsOf(skin, { clock, cscale: 100 }), TH, 240, 240, {}); c.restore();
+    assert.equal(c.rec.filter((x) => /\|0,0,240,240$/.test(x)).length, 0, `${clock}: чёрный квадрат не рисуется`);
+  }
+  let made = 0;
+  globalThis.OffscreenCanvas = class { constructor(w, h) { made++; this.width = w; this.height = h; this._c = ctx(); } getContext() { return this._c; } };
+  try {
+    for (const clock of ["swarm", "nixie", "seg"]) {
+      const mem = {}, c = ctx(), p = paramsOf(skin, { clock, cscale: 60 });
+      c.save(); skin.draw(c, src.state(now), p, TH, 240, 240, mem); c.restore();
+      assert.equal(c.calls.images.length, 3, `${clock}: ореол и сам рисунок — три drawImage`);
+      assert.equal(c.calls.images[0].width, 144, `${clock}: холст по размеру блока`);
+      const n = made;
+      const c2 = ctx(); c2.save(); skin.draw(c2, src.state(now + 400), p, TH, 240, 240, mem); c2.restore();
+      assert.equal(made, n, `${clock}: внутри секунды кадр часов из кэша`);
+      const c3 = ctx(); c3.save(); skin.draw(c3, src.state(now + 1500), p, TH, 240, 240, mem); c3.restore();
+      assert.equal(made, n + 1, `${clock}: через секунду перерисован`);
+    }
+  } finally { delete globalThis.OffscreenCanvas; }
+});
+
+test("Камин: настройки скинов часов берутся у источника «Часы» и применяются к ним", () => {
+  const m = new Map(), s = new sc.Scene({ get: (k) => m.get(k) || "", set: (k, v) => m.set(k, v) });
+  s.setSource("ambient"); s.setSkin("fire");
+  s.setParam("clock", "seg"); s.setParam("cscale", 100); s.setParam("cx", 0); s.setParam("cy", 0);
+  const fire = s.skin, texts = (now) => { const c = ctx(); s.draw(c, 240, 240, now); return c.calls.text.map((x) => x.t); };
+  let pulled;
+  const orig = fire.draw; fire.draw = (c, st, p, ...r) => { pulled = p.$pull; return orig(c, st, p, ...r); };
+  try {
+    const now = new Date(2026, 10, 27, 14, 34, 56).getTime();
+    assert.ok(texts(now).includes("пт"), "по умолчанию у ВЛИ есть строка дней недели");
+    assert.deepEqual(Object.keys(pulled), ["swarm", "nixie", "seg"]);
+    assert.equal(pulled.seg.date, true); assert.equal(pulled.seg.h24, true);
+    // меняем настройки ВЛИ в источнике «Часы»: камин подхватывает
+    s.setSource("clock"); s.setSkin("seg"); s.setParam("date", false); s.setParam("h24", false); s.setParam("tint", "theme");
+    s.setSource("ambient");
+    assert.ok(!texts(now).includes("пт"), "«Число, месяц и день недели» выключено в «Часы» — строки нет и в камине");
+    assert.equal(pulled.seg.date, false); assert.equal(pulled.seg.h24, false); assert.equal(pulled.seg.tint, "theme");
+    assert.equal(pulled.nixie.date, true, "остальные скины — по умолчанию");
+  } finally { fire.draw = orig; }
 });
 
 test("Караоке: смена трека — переход на ~1,5 с, потом покой; первый кадр без анимации", () => {

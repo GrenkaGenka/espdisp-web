@@ -3869,6 +3869,9 @@ const LV_LOGLIT = ["#4a2410", "#6e3314", "#96451a"].map(lv565);
 const LV_EMBER = ["#7a1a08", "#d8480f", "#ff9a26"].map(lv565);
 const [LV_BARK, LV_BARK_D, LV_RING, LV_RING_D] = ["#2b170d", "#150a05", "#b9763a", "#7a4220"].map(lv565);
 
+/** Умолчания скина (цвета — из темы): основа настроек, когда сохранённых нет. */
+const lvSkinDefaults = (sk, th) => Object.fromEntries(sk.params.map((d) => [d.key, d.type === "color" ? th[d.theme] : d.def]));
+
 const AMBIENT_SKINS = [
   {
     id: "warp", name: "Варп",
@@ -3899,26 +3902,32 @@ const AMBIENT_SKINS = [
   },
   {
     id: "fire", name: "Камин",
+    pull: { src: "clock", skins: ["swarm", "nixie", "seg"] },  // настройки этих скинов берутся у источника «Часы» (Scene → p.$pull)
     params: [
       { key: "dir", type: "select", label: "Направление", options: [["fwd", "вперёд"], ["back", "назад (перемотка)"], ["ping", "туда и обратно"]], def: "fwd" },
       { key: "swing", type: "range", label: "Туда и обратно: полпериода, с", min: 5, max: 120, def: 20 },
       { key: "tongues", type: "range", label: "Языков пламени", min: 3, max: 12, def: 7 },
       { key: "cell", type: "select", label: "Пиксель пламени", options: [[3, "крупный (3 px)"], [2, "мелкий (2 px)"]], def: 3 },
       { key: "fps", type: "select", label: "Кадров в секунду (потолок)", options: [[10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: 15 },
-      { key: "clock", type: "select", label: "Часы", options: [["no", "нет"], ["top", "вверху"], ["mid", "по центру"], ["bottom", "внизу"]], def: "top", compat: { true: "top", false: "no" } },
-      { key: "csize", type: "range", label: "Размер часов, px", min: 16, max: 64, def: 22 },
-      H24,
-      { key: "csec", type: "bool", label: "Секунды", def: false },
-      { key: "cdate", type: "bool", label: "Дата", def: false },
-      { key: "ccolor", type: "select", label: "Цвет часов", options: [["warm", "тёплый"], ["fg", "цвет темы"], ["white", "белый"]], def: "warm" },
+      { key: "fsize", type: "range", label: "Размер пламени, % (кирпичи и поленья не меняются)", min: 40, max: 130, def: 100 },
+      { key: "clock", type: "select", label: "Часы (у скинов — настройки из источника «Часы»)", options: [["no", "нет"], ["text", "текст"], ["swarm", "Рой"], ["nixie", "Газоразрядные лампы"], ["seg", "ВЛИ"]], def: "text",
+        compat: { true: "text", false: "no", top: "text", mid: "text", bottom: "text" } },
+      { key: "cx", type: "range", label: "Часы: по горизонтали, % (0 — слева, 100 — справа)", min: 0, max: 100, def: 50 },
+      { key: "cy", type: "range", label: "Часы: по вертикали, % (0 — сверху, 100 — снизу)", min: 0, max: 100, def: 0 },
+      { key: "cscale", type: "range", label: "Размер часов-прибора (Рой, лампы, ВЛИ), %", min: 25, max: 100, def: 40 },
+      { key: "csize", type: "range", label: "Размер текстовых часов, px", min: 16, max: 64, def: 22 },
+      { ...H24, label: "Текстовые часы: 24 часа" },
+      { key: "csec", type: "bool", label: "Текстовые часы: секунды", def: false },
+      { key: "cdate", type: "bool", label: "Текстовые часы: дата", def: false },
+      { key: "ccolor", type: "select", label: "Текстовые часы: цвет", options: [["warm", "тёплый"], ["fg", "цвет темы"], ["white", "белый"]], def: "warm" },
     ],
     period: () => 1000,
-    draw(c, st, p, th, W, H) {
+    draw(c, st, p, th, W, H, mem = {}) {
       // костёр крупным планом: красная кирпичная стенка, груда поленьев и высокие языки пламени с бело-жёлтым ядром.
       // Языки — слои плоских цветов на сетке 2–3 px (сужаются к кончику, качаются, рваный край мерцает по пикселю);
       // кирпичи подсвечены огнём в 8 ступеней и мерцают по одному; на поленьях пульсируют угли; летят искры.
       // Вся картина — функция одного времени tt (искры тоже), поэтому «назад» — настоящая перемотка, без памяти кадров
-      const b = lvEnter(c, W, H), fps = lvFpsOf(p, p.fps || 15), CELL = p.cell === 2 ? 2 : 3, N = lvClamp(Math.round(p.tongues ?? 7), 3, 12);
+      const b = lvEnter(c, W, H), fps = lvFpsOf(p, p.fps || 15), CELL = p.cell === 2 ? 2 : 3, N = lvClamp(Math.round(p.tongues ?? 7), 3, 12), K = lvClamp((p.fsize ?? 100) / 100, 0.4, 1.3);
       const fr = (x) => x - Math.floor(x), t = st.now, P = Math.max(5, p.swing || 20) * 1000, m2 = ((t % (2 * P)) + 2 * P) % (2 * P);
       const tt = p.dir === "back" ? -t : p.dir === "ping" ? (m2 < P ? m2 : 2 * P - m2) : t, TK = Math.floor(tt / 110);
       const clamp8 = (v) => (v < 0 ? 0 : v > 7 ? 7 : v);
@@ -3956,16 +3965,20 @@ const AMBIENT_SKINS = [
         }
       };
       // n языков поровну на ширине span от x0; у краёв ниже и шире у основания, когда языков мало
-      const tongues = (n, x0, span, hMax, drop, w0, seed) => Array.from({ length: n }, (_, j) => {
+      // K — размер пламени: высота, ширина, разлёт и раскачка; основание (низ) стоит на месте. Высота мягко упирается в поле
+      const soft = (h, k0, mx) => (h <= k0 ? h : k0 + (mx - k0) * Math.tanh((h - k0) / (mx - k0)));
+      const tongues = (n, x0, span, hMax, drop, w0, seed, k0, mx) => Array.from({ length: n }, (_, j) => {
         const rn = (a) => lvRnd(seed + j * 13 + a), mid = Math.abs(j - (n - 1) / 2), dx = n > 1 ? span / (n - 1) : 0;
         const live = 0.68 + 0.32 * (0.6 * (0.5 + 0.5 * Math.sin(tt * (0.0011 + rn(1) * 0.0012) + rn(2) * 6.28)) + 0.4 * (0.5 + 0.5 * Math.sin(tt * (0.0029 + rn(3) * 0.002) + rn(4) * 6.28)));
         const fl = lvRnd(Math.floor(tt / 1400) * 7 + seed + j) > 0.82 ? 0.2 * Math.sin(Math.PI * fr(tt / 1400)) : 0;  // редкая вспышка языка
-        return { x: n > 1 ? x0 + j * dx + (rn(5) - 0.5) * 10 : x0 + span / 2, H: (hMax - mid * drop + rn(6) * 20) * (live + fl), w: w0 + rn(7) * 8, sw: 0.6 + rn(8) * 0.6, sf: 0.0035 + rn(9) * 0.003, ph: rn(10) * 6.28, lean: (rn(11) - 0.5) * 1.2 };
+        const ctr = x0 + span / 2, x = n > 1 ? x0 + j * dx + (rn(5) - 0.5) * 10 : ctr;
+        return { x: ctr + (x - ctr) * K, H: soft((hMax - mid * drop + rn(6) * 20) * (live + fl) * K, k0, mx), w: (w0 + rn(7) * 8) * K, sw: (0.6 + rn(8) * 0.6) * K, sf: 0.0035 + rn(9) * 0.003, ph: rn(10) * 6.28, lean: (rn(11) - 0.5) * 1.2 * K };
       });
       const nMain = N, nLow = Math.round(N * 9 / 7);
-      const mainTg = tongues(nMain, 56, 126, 185, nMain > 1 ? 132 / (nMain - 1) : 0, 16 * lvClamp(Math.sqrt(7 / nMain), 0.85, 1.5), 100);
-      const lowTg = tongues(nLow, 40, 160, 46, nLow > 1 ? 36 / (nLow - 1) : 0, 9 * lvClamp(Math.sqrt(9 / nLow), 0.85, 1.4), 300);
-      flames(mainTg, 21, 42, Math.round(198 / CELL), Math.round(180 / CELL), 222);
+      const mainTg = tongues(nMain, 56, 126, 185, nMain > 1 ? 132 / (nMain - 1) : 0, 16 * lvClamp(Math.sqrt(7 / nMain), 0.85, 1.5), 100, 170, 198);
+      const lowTg = tongues(nLow, 40, 160, 46, nLow > 1 ? 36 / (nLow - 1) : 0, 9 * lvClamp(Math.sqrt(9 / nLow), 0.85, 1.4), 300, 60, 100);
+      const ext = CELL * Math.ceil(Math.max(0, K - 1) * 40 / CELL);  // при K > 1 поле шире, чтобы края не обрезались
+      flames(mainTg, 21 - ext, 24, Math.round(198 / CELL) + (2 * ext) / CELL, Math.round(198 / CELL), 222);
       // три полена: два сзади (под ними видны языки), спереди — большое и малое
       const F = 0.5 + 0.5 * (0.5 * Math.sin(tt / 530) + 0.3 * Math.sin(tt / 310 + 1) + 0.2 * Math.sin(tt / 1170 + 2)), LIT = LV_LOGLIT[F < 0.33 ? 0 : F < 0.66 ? 1 : 2];
       const log = (q) => {
@@ -3983,7 +3996,7 @@ const AMBIENT_SKINS = [
       };
       log({ id: 0, x: 84, y: 204, L: 104, T: 24, a: -0.28 });
       log({ id: 1, x: 158, y: 202, L: 100, T: 22, a: 0.3 });
-      flames(lowTg, 30, 144, Math.round(180 / CELL), Math.round(72 / CELL), 216);  // низкие языки между поленьев
+      flames(lowTg, 30 - ext, 114, Math.round(180 / CELL) + (2 * ext) / CELL, Math.round(102 / CELL), 216);  // низкие языки между поленьев
       log({ id: 2, x: 116, y: 227, L: 172, T: 30, a: -0.03 });
       log({ id: 3, x: 194, y: 231, L: 80, T: 24, a: -0.1 });
       // искры: у каждой дорожки свой цикл — взлёт с раскачкой, остывание от белого к красному; позиция — из времени
@@ -3996,25 +4009,75 @@ const AMBIENT_SKINS = [
         c.fillStyle = l > 0.66 ? LV_FLAME[6] : l > 0.33 ? LV_FLAME[4] : LV_FLAME[2];
         c.fillRect(Math.round(x), Math.round(y), z, z);
       }
-      // часы: настоящее время (не tt), тёмная обводка — читаются и поверх огня
+      // часы: настоящее время (не tt). Положение — ползунками: 0…100 % свободного хода блока по экрану (у краёв блок касается края)
       const sharp = [];
       if (p.clock && p.clock !== "no") {
-        const size = lvClamp(p.csize || 22, 16, 64), col = lv565(p.ccolor === "fg" ? th.fg : p.ccolor === "white" ? "#ffffff" : "#ffd9a8");
-        const txt = `${P2(hour(st.H, p.h24 ?? true))}:${P2(st.M)}${p.csec ? `:${P2(st.S)}` : ""}`;
-        lvFont(c, size, 600);
-        const px = Math.min(size, Math.floor((size * 226) / Math.max(1, c.measureText(txt).width)));
-        lvFont(c, px, 600);
-        const date = p.cdate ? dateLines(st.d) : null, dpx = Math.max(12, Math.round(px * 0.5)), blockH = px * 0.85 + (date ? dpx * 1.25 : 0);
-        const top = p.clock === "top" ? 6 : p.clock === "mid" ? 120 - blockH / 2 : 234 - blockH, y = top + px * 0.85;
-        const ink = (s, yy, color) => { c.lineJoin = "round"; c.lineWidth = 4; c.strokeStyle = "#0a0302"; c.textAlign = "center"; c.strokeText(s, 120, yy); lvText(c, s, 120, yy, color, "center"); c.lineJoin = "miter"; };
-        ink(txt, y, col);
-        if (date) {
-          const dl = date.find((x) => { lvFont(c, dpx, 600); return c.measureText(x).width <= 226; }) ?? date[date.length - 1];
-          lvFont(c, dpx, 600); ink(dl, y + dpx * 1.2, col);
+        const M = 6, pos = (w, h) => [Math.round(M + lvClamp((p.cx ?? 50) / 100, 0, 1) * (240 - w - 2 * M)), Math.round(M + lvClamp((p.cy ?? 0) / 100, 0, 1) * (240 - h - 2 * M))];
+        const sk = CLOCK_SKINS.find((k) => k.id === p.clock);
+        if (sk) {
+          // скин из источника «Часы»: настройки — те, что сохранены там (Scene кладёт их в p.$pull), без анимаций:
+          // свежая память скина (цифры стоят, как после смены), доли секунды — 0 (двоеточие и точки горят)
+          const w = Math.round(240 * lvClamp((p.cscale ?? 40) / 100, 0.25, 1)), [x, y] = pos(w, w), cp = { ...lvSkinDefaults(sk, th), ...(p.$pull?.[sk.id] ?? {}) };
+          if ("anim" in cp) cp.anim = false;
+          if (sk.id === "swarm") cp.wave = "no";
+          // фон часов — сам костёр: скин рисуется в OffscreenCanvas, чёрное стекло вырезается (прозрачность = яркость, цвет
+          // без чёрной примеси: на огне свечение складывается с фоном, а пустое место прозрачно), вокруг — тёмный ореол для
+          // читаемости на оранжевом. Рой чёрного не рисует — у него прозрачность своя. Кадр кэшируется на секунду.
+          const keyStr = `${sk.id}|${w}|${th.bg}|${JSON.stringify(cp)}|${Math.floor(st.now / 1000)}`;
+          let cv = mem.ck?.key === keyStr ? mem.ck.cv : null;
+          if (!cv && typeof OffscreenCanvas !== "undefined") {
+            cv = new OffscreenCanvas(w, w);
+            const o = cv.getContext("2d", { willReadFrequently: true });
+            o.save(); o.scale(w / 240, w / 240); o.textBaseline = "alphabetic";
+            sk.draw(o, { ...st, ms: 0 }, cp, th, 240, 240, {});
+            o.restore();
+            if (sk.id !== "swarm") {
+              const im = o.getImageData(0, 0, w, w), d = im.data;
+              for (let i = 0; i < d.length; i += 4) {
+                const a = Math.max(d[i], d[i + 1], d[i + 2]);
+                if (a) { d[i] = Math.min(255, (d[i] * 255) / a); d[i + 1] = Math.min(255, (d[i + 1] * 255) / a); d[i + 2] = Math.min(255, (d[i + 2] * 255) / a); }
+                d[i + 3] = a;
+              }
+              o.putImageData(im, 0, 0);
+            }
+            mem.ck = { key: keyStr, cv };
+          }
+          c.save();
+          if (cv) {
+            c.shadowColor = "rgba(0,0,0,0.95)"; c.shadowBlur = 7;
+            c.drawImage(cv, x, y); c.drawImage(cv, x, y); c.drawImage(cv, x, y);
+          } else {  // без OffscreenCanvas (тесты): рисуем прямо, не давая скину залить квадрат чёрным
+            const raw = c;
+            const px = new Proxy(raw, {
+              get: (t, k) => (k === "fillRect" ? (X, Y, Wd, Ht) => { if (!(X === 0 && Y === 0 && Wd === 240 && Ht === 240)) t.fillRect(X, Y, Wd, Ht); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]),
+              set: (t, k, v) => { t[k] = v; return true; },
+            });
+            c.translate(x, y); c.scale(w / 240, w / 240);
+            sk.draw(px, { ...st, ms: 0 }, cp, th, 240, 240, {});
+          }
+          c.restore();
+          sharp.push(b.r(x - 8, y - 8, w + 16, w + 16));
+        } else {
+          // текст с тёмной обводкой — читается и поверх огня
+          const size = lvClamp(p.csize || 22, 16, 64), col = lv565(p.ccolor === "fg" ? th.fg : p.ccolor === "white" ? "#ffffff" : "#ffd9a8");
+          const txt = `${P2(hour(st.H, p.h24 ?? true))}:${P2(st.M)}${p.csec ? `:${P2(st.S)}` : ""}`;
+          lvFont(c, size, 600);
+          const px = Math.min(size, Math.floor((size * 220) / Math.max(1, c.measureText(txt).width)));
+          lvFont(c, px, 600);
+          const tw = c.measureText(txt).width, date = p.cdate ? dateLines(st.d) : null, dpx = Math.max(12, Math.round(px * 0.5));
+          let dl = null, dw = 0;
+          if (date) {
+            lvFont(c, dpx, 600);
+            dl = date.find((x) => c.measureText(x).width <= 220) ?? date[date.length - 1]; dw = c.measureText(dl).width;
+          }
+          const bw = Math.ceil(Math.max(tw, dw)) + 8, bh = Math.ceil(px * 0.85 + (date ? dpx * 1.25 : 0)) + 6, [x, y] = pos(bw, bh), mx = x + bw / 2;
+          const ink = (str, xx, yy, color) => { c.lineJoin = "round"; c.lineWidth = 4; c.strokeStyle = "#0a0302"; c.textAlign = "center"; c.strokeText(str, xx, yy); lvText(c, str, xx, yy, color, "center"); c.lineJoin = "miter"; };
+          lvFont(c, px, 600); ink(txt, mx, y + 3 + px * 0.85, col);
+          if (dl) { lvFont(c, dpx, 600); ink(dl, mx, y + 3 + px * 0.85 + dpx * 1.2, col); }
+          sharp.push(b.r(x - 2, y - 2, bw + 4, bh + 4));
         }
-        sharp.push(b.r(6, top - 3, 228, blockH + 8));
       }
-      return lvRet(1000 / fps, { until: Infinity, fps, rect: b.r(0, 34, 240, 206) }, sharp.length ? sharp : null);
+      return lvRet(1000 / fps, { until: Infinity, fps, rect: b.r(0, 22, 240, 218) }, sharp.length ? sharp : null);
     },
   },
   {
@@ -4550,6 +4613,10 @@ export class Scene {
     const th = this.theme;
     const st = demo && src.sample ? src.sample(now) : src.state(now, this.data[src.id]);
     p.$motion = demo ? "full" : this.motionLevel;
+    if (skin.pull) {  // скин рисует чужие скины (камин — часы): их сохранённые настройки — из своего источника
+      const from = SOURCES.find((x) => x.id === skin.pull.src);
+      p.$pull = Object.fromEntries(skin.pull.skins.map((id) => [id, this.params(from.skins.find((k) => k.id === id), from.id)]));
+    }
     c.save();
     c.fillStyle = th.bg;
     c.fillRect(0, 0, W, H);
