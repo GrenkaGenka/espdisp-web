@@ -56,10 +56,7 @@ const NEW = {
   media: ["aura", "vinyl", "tape", "spectrum", "karaoke"],
   notify: ["pile", "chronicle", "orbs", "urgent"],
   sensors: ["sweep", "gauge"],
-  weather: ["sky", "hours"],
-  calendar: ["next", "day"],
-  status: ["onair", "muted", "dnd", "pomodoro", "fill"],
-  ambient: ["lava", "warp", "breathe", "fire", "pet"],
+  ambient: ["lava", "warp", "fire", "pet"],
 };
 
 /** Параметры по схеме: умолчания, цвета из темы, поверх — v. */
@@ -137,23 +134,6 @@ const DATA = {
     { cpu: 99, ram: 100, gpu: 87, cpuTemp: 91, gpuTemp: 72, netDown: 840, netUp: 30, time: nowT - 1000 },
     { cpu: -5, ram: 250, gpu: "x", cpuTemp: null, netDown: -3, netUp: "y", time: nowT },
     { cpu: 50, ram: 50, netDown: 1, netUp: 1, time: nowT - 120000 }],
-  weather: [undefined, { status: { available: false, reason: "нет сети" } }, { temp: "x" }, { temp: 5, code: "мусор", hours: "x" },
-    ...["clear", "partly", "cloudy", "fog", "rain", "snow", "storm"].flatMap((code) => [true, false].map((isDay) => ({
-      temp: -4, feels: -9, code, wind: 5, humidity: 82, hi: -2, lo: -8, hours: [-4, -4, -5, -5, -6, -6, -7, -7, -6, -5, -3, -2], isDay, sunrise: nowT - 3e7, sunset: nowT + 1e7, place: "Москва", time: nowT }))),
-    { temp: -42.4, feels: -55, code: "snow", wind: 31, humidity: 100, hi: -40, lo: -48, hours: [1], place: LONG, time: nowT },
-    { temp: 45, code: "clear", hours: Array.from({ length: 24 }, (_, i) => 30 + i), time: nowT - 5 * 3600000 }],
-  calendar: [undefined, { status: { available: false } }, { events: "x" }, { events: [] },
-    { events: [{ start: nowT - 7200000, end: nowT - 3600000, title: "Прошло" }] },
-    { events: [{ start: nowT + 180000, end: nowT + 2e6, title: "Через 3 минуты", where: "Переговорная 2" }, { start: nowT + 4e6, end: nowT + 5e6, title: LONG }] },
-    { events: [{ start: nowT - 600000, end: nowT + 1200000, title: "Идёт" }, { start: nowT - 1e8, end: nowT + 1e8, title: "Отпуск", allDay: true }] },
-    { events: [{ start: nowT + 5 * 3600000, title: "Без конца" }, { title: "Без начала" }, null, { start: "x" }] },
-    { events: [{ start: nowT - 1e5, end: nowT + 1e8, title: "Весь день", allDay: true }] }],
-  status: [undefined, { status: { available: false } }, {}, "мусор", { onair: true }, { mic: "on" }, { mic: "muted", onair: true, since: nowT - 4e6 }, { mic: "off" },
-    { dnd: true }, { dnd: false, mic: "x" },
-    { timer: { start: nowT - 60000, dur: 25 * 60000, kind: "pomodoro", label: "отчёт" } },
-    { timer: { start: nowT - 30 * 60000, dur: 25 * 60000, kind: "pomodoro" } },
-    { timer: { start: nowT - 1000, dur: 600000, kind: "timer", label: LONG } },
-    { timer: { start: "x", dur: -5 } }],
   ambient: [undefined],
 };
 // кадры подряд: с той же памятью, вперёд по времени (появление, движение, покой, через минуту и через полчаса)
@@ -199,19 +179,6 @@ test("новые скины не зовут то, чего нет в заглу�
   for (const skin of sc.POPUP_SKINS) skin.draw(bareCtx(), popView(), paramsOf(skin), TH, 240, 160);
 });
 
-test("в покое кадр стоит: нет движения — key, и следующий кадр не раньше границы", () => {
-  const src = sc.SOURCES.find((s) => s.id === "weather"), skin = src.skins.find((k) => k.id === "hours"), mem = {};
-  const r = skin.draw(ctx(), src.state(nowT, DATA.weather[5]), paramsOf(skin), TH, 240, 240, mem);
-  assert.ok(!r.motion && r.key === true && r.next > 1000, JSON.stringify(r));
-  // новый прогноз — прорисовка линией: движение в области графика, затем снова покой
-  const d2 = { ...DATA.weather[5], hours: DATA.weather[5].hours.map((x) => x + 3) };
-  const r2 = skin.draw(ctx(), src.state(nowT + 100, d2), paramsOf(skin), TH, 240, 240, mem);
-  assert.ok(r2.motion && r2.motion.until === nowT + 1500 && r2.key === false, JSON.stringify(r2));
-  assert.ok(r2.motion.rect[3] < 120, "движется только график");
-  const r3 = skin.draw(ctx(), src.state(nowT + 1600, d2), paramsOf(skin), TH, 240, 240, mem);
-  assert.ok(!r3.motion && r3.key);
-});
-
 test("Караоке: смена трека — переход на ~1,5 с, потом покой; первый кадр без анимации", () => {
   const src = sc.SOURCES.find((s) => s.id === "media"), skin = src.skins.find((k) => k.id === "karaoke"), mem = {}, p = paramsOf(skin);
   const r0 = skin.draw(ctx(), src.state(nowT, { status: {}, media: track("Первый") }), p, TH, 240, 240, mem);
@@ -235,25 +202,9 @@ test("Спектр без уровней — спокойная волна (15 �
   assert.ok(!r.motion && r.key, "на паузе всё опало — покой");
 });
 
-test("Помодоро без таймера идёт своим циклом от выбора скина; смена фазы — переворот", () => {
-  const src = sc.SOURCES.find((s) => s.id === "status"), skin = src.skins.find((k) => k.id === "pomodoro"), p = paramsOf(skin), mem = {};
-  const texts = (c) => c.calls.text.map((x) => x.t);
-  let c = ctx(); skin.draw(c, src.state(nowT, undefined), p, TH, 240, 240, mem);
-  assert.ok(texts(c).includes("25:00") && texts(c).includes("фокус"), texts(c).join("|"));
-  c = ctx(); skin.draw(c, src.state(nowT + 60000, undefined), p, TH, 240, 240, mem);
-  assert.ok(texts(c).includes("24:00"));
-  const flip = skin.draw(ctx(), src.state(nowT + 25 * 60000 + 100, undefined), p, TH, 240, 240, mem);
-  assert.ok(flip.motion && flip.motion.rect[3] > 150, "переворот — движение");
-  c = ctx(); skin.draw(c, src.state(nowT + 26 * 60000, undefined), p, TH, 240, 240, mem);
-  assert.ok(texts(c).includes("перерыв") && texts(c).includes("04:00"), texts(c).join("|"));
-  // таймер с ПК
-  c = ctx(); skin.draw(c, src.state(nowT, { timer: { start: nowT - 90000, dur: 600000, label: "отчёт", kind: "pomodoro" } }), p, TH, 240, 240, {});
-  assert.ok(texts(c).includes("08:30") && texts(c).includes("отчёт"), texts(c).join("|"));
-});
-
 test("состояния живых источников: нет данных — wait, недоступно — off, старые — stale, мусор не ломает", () => {
   const st = (id, data, now = nowT) => sc.SOURCES.find((s) => s.id === id).state(now, data);
-  for (const id of ["sensors", "weather", "calendar", "status"]) {
+  for (const id of ["sensors"]) {
     const src = sc.SOURCES.find((s) => s.id === id);
     assert.ok(src.live && typeof src.sample === "function", `${id}: live и образец`);
     assert.equal(st(id, undefined).mode, "wait");
@@ -263,25 +214,17 @@ test("состояния живых источников: нет данных �
   assert.equal(st("sensors", { cpu: 5, ram: 5, time: nowT - 60000 }).mode, "stale");
   assert.equal(st("sensors", { cpu: 150, ram: 5, time: nowT }).cpu, 100);
   assert.equal(st("sensors", { cpu: 5, ram: 5, time: nowT }).gpu, null, "необязательного нет — null");
-  assert.equal(st("weather", { temp: 1, code: "град" }).code, "cloudy");
-  assert.equal(st("weather", { temp: 1, code: "snow", time: nowT - 4 * 3600000 }).mode, "stale");
-  assert.equal(st("weather", { temp: 1, sunrise: nowT - 1000, sunset: nowT + 1000 }).isDay, true);
-  const ev = st("calendar", { events: [{ start: nowT + 2, title: "б" }, { start: nowT + 1, end: nowT, title: "а" }, { title: "x" }] }).events;
-  assert.deepEqual(ev.map((e) => [e.title, e.end - e.start]), [["а", 3600000], ["б", 3600000]], "без конца — час, по порядку");
-  assert.equal(st("calendar", { events: [{ start: nowT, title: "о", allDay: true }] }).events[0].end, nowT + 86400000);
-  const s = st("status", { mic: "loud", timer: { start: nowT, dur: 0 } });
-  assert.deepEqual([s.mic, s.timer, s.onair, s.dnd], [null, null, false, false]);
   assert.equal(sc.SOURCES.find((x) => x.id === "ambient").live, undefined, "заставки — без данных");
 });
 
-test("Scene: новые источники выбираются, скин по умолчанию — первый; у погоды есть coords", () => {
+test("Scene: новые источники выбираются, скин по умолчанию — первый; исчезнувших источников нет", () => {
   const m = new Map(), s = new sc.Scene({ get: (k) => m.get(k) || "", set: (k, v) => m.set(k, v) });
   for (const [id, ids] of Object.entries(NEW)) {
     s.setSource(id);
     assert.equal(s.sourceId, id);
     if (id !== "media" && id !== "notify") assert.equal(s.skinId, ids[0]);
   }
-  for (const skin of sc.SOURCES.find((x) => x.id === "weather").skins) assert.ok(skin.params.some((d) => d.key === "coords" && d.type === "text"), skin.id);
+  for (const id of ["weather", "calendar", "status"]) assert.ok(!sc.SOURCES.some((x) => x.id === id), id);
 });
 
 test("isImportant: уведомление от скрипта с important — важное без слов", () => {

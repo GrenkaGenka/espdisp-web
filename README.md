@@ -66,24 +66,15 @@ python start_web.py --discover   # найти платы в сети и выйт
 
 | Запрос | Что |
 |---|---|
-| `GET /api/events?want=sensors,weather,calendar,status` | SSE: `status` (доступность источника), `media`, `notify`, `notify-snapshot` — всегда; ленты из `want` — по заказу (см. ниже) |
+| `GET /api/events?want=sensors` | SSE: `status` (доступность источника), `media`, `notify`, `notify-snapshot` — всегда; ленты из `want` — по заказу (см. ниже) |
 | `GET /api/cover?id=`, `GET /api/icon?app=` | обложка трека, значок приложения уведомления |
 | `POST /api/notify` | своё уведомление: `{"title", "body"?, "app"?, "important"?}` |
-| `POST /api/state` | состояние: `{"onair"?, "mic"?, "dnd"?, "timer"?, "reset"?}`; `null` у поля — убрать заданное |
-| `GET /api/state` | текущее состояние (JSON) |
-| `POST /api/config` | только для страницы (нужен её Origin): `{"coords"?, "ics"?}` — координаты погоды и календарь |
 
 Ленты по заказу считаются, только пока сцена на плате или в редакторе их просит; событие SSE — по имени ленты:
 
 | Лента (событие) | Данные |
 |---|---|
 | `sensors` (`sensors`), раз в 1,5 с | `{cpu, ram, gpu?, cpuTemp?, gpuTemp?, netDown, netUp, time}` — %, °C, МБ/с, мс Unix. macOS: процессор, память, сеть, GPU (`ioreg`), температур нет; Windows: процессор, память, сеть; Linux: `/proc`, температура из `/sys/class/thermal`, GPU AMD |
-| `weather` (`weather`), раз в 15 мин | `{temp, feels, code, wind, humidity, hi, lo, hours[12], isDay, sunrise, sunset, place?, time}`; `code` — clear, partly, cloudy, fog, rain, snow, storm. [Open-Meteo](https://open-meteo.com) без ключа: уходят только координаты (до 0,01°) |
-| `calendar` (`calendar`), раз в 10 мин | `{events: [{start, end, title, where?, allDay?}]}` — сегодня и ближайшие 48 ч. ICS по ссылке (`https://`, `webcal://`) или файл `.ics`; повторы DAILY/WEEKLY/MONTHLY/YEARLY с INTERVAL, COUNT, UNTIL, BYDAY (в DAILY/WEEKLY), EXDATE; сложнее («второй вторник месяца») — серия пропускается |
-| `status` (`state`, т. к. `status` уже занято) | `{onair?, mic?: "on"/"muted"/"off", dnd?, timer?: {start, dur, label?, kind?}}` — `start` в мс Unix, `dur` в мс. Само находится: macOS — микрофон занят и «Не беспокоить», включённый вручную (нужен Full Disk Access; фокус по расписанию не виден); Windows — микрофон. Заданное через `/api/state` важнее найденного |
-
-Координаты погоды — в настройках скина «Погоды» («Широта, долгота»; после чисел можно дописать место: `55.75, 37.62 Москва`),
-календарь — в редакторе сцены, блок «Данные с компьютера». Ссылка на календарь хранится только в браузере и в памяти сервера.
 
 **Уведомление из скрипта.** Приходит как обычное уведомление, приложение в белом списке — «Скрипты (/api/notify)» (отмечено
 сразу, снять можно в «Настройки → Уведомления»). Для zsh/bash, например в `~/.zshrc`:
@@ -108,19 +99,6 @@ CI: тот же запрос из шага `if: always()` или из вебху
 `curl -H 'Content-Type: application/json' -d '{"title":"main: ✗","body":"тесты упали","app":"CI","important":true}' http://127.0.0.1:8765/api/notify`.
 PowerShell: `Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8765/api/notify -ContentType 'application/json; charset=utf-8' -Body (@{title='Готово'} | ConvertTo-Json)`.
 
-**Состояние из хука или Stream Deck:**
-
-```sh
-S='http://127.0.0.1:8765/api/state'; J='Content-Type: application/json'
-curl -H "$J" -d '{"onair": true}' $S                                    # «В эфире»
-curl -H "$J" -d '{"mic": "muted"}' $S                                   # микрофон выключен (важнее найденного)
-curl -H "$J" -d '{"timer": {"min": 25, "label": "Фокус", "kind": "pomodoro"}}' $S   # помодоро с этой минуты
-curl -H "$J" -d '{"onair": null, "timer": null}' $S                     # убрать; {"reset": true} — убрать всё заданное
-curl $S                                                                 # что сейчас
-```
-
-Таймер: `dur` в мс или `sec`/`min`; `start` (мс Unix) по умолчанию — сейчас.
-
 ## Состав
 
 | Путь | Что это |
@@ -144,7 +122,7 @@ curl $S                                                                 # что
 - [docs/protocol.md](docs/protocol.md) — протокол ESPD v2: пакеты, типы, каналы USB и UDP.
 - [docs/architecture.md](docs/architecture.md) — как устроены страница, связь и мост.
 - [docs/development.md](docs/development.md) — правка, тесты, сборка, синхронизация с прошивкой.
-- [docs/scenes.md](docs/scenes.md) — режим «Сцены»: часы, «Сейчас играет», уведомления; скины, темы, план (сенсоры, погода).
+- [docs/scenes.md](docs/scenes.md) — режим «Сцены»: часы, «Сейчас играет», уведомления; скины, темы, план (сенсоры).
 
 ## Связь с прошивкой
 

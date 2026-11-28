@@ -263,24 +263,6 @@
                 <div class="live" id="liveStatus"></div>
                 <div class="hint" id="liveNotifyHint" hidden>Какие приложения показывать и показ поверх изображения —
                   <button class="link" data-goto="set">Настройки → Уведомления</button>.</div>
-                <div id="liveWeather" hidden>
-                  <div class="form" id="liveCoordsRow"><label title="Широта и долгота через запятую, дробь — через точку; после них можно дописать название места">
-                    Широта, долгота <input id="liveCoords" type="text" placeholder="55.75, 37.62 Москва" autocomplete="off"></label></div>
-                  <div class="hint">Погода — Open-Meteo, раз в 15 минут; туда уходят только координаты (с точностью 0,01°). После
-                    чисел можно дописать название места: «55.75, 37.62 Москва».</div>
-                </div>
-                <div id="liveCalendar" hidden>
-                  <div class="form"><label title="Ссылка на календарь в формате iCal (.ics) или путь к файлу .ics на этом компьютере">
-                    Календарь ICS <input id="liveIcs" type="text" placeholder="https://…/basic.ics или ~/calendar.ics" autocomplete="off"></label></div>
-                  <div class="hint">Ссылка iCal: Google — «Настройки календаря → Секретный адрес в формате iCal», iCloud —
-                    «Поделиться → Публичный календарь», Outlook — «Опубликовать календарь → ICS»; или путь к файлу .ics.
-                    Обновляется раз в 10 минут, показываются сегодня и ближайшие 48 часов. Ссылка хранится только в этом
-                    браузере и в памяти start_web.py, в экспорт сцены не попадает.</div>
-                </div>
-                <div class="hint" id="liveStateHint" hidden>«В эфире», микрофон, «Не беспокоить» и таймер задаёт скрипт, хук
-                  оболочки или Stream Deck запросом к start_web.py:
-                  <code>curl -H 'Content-Type: application/json' -d '{"onair":true}' http://127.0.0.1:<span class="livePort">8765</span>/api/state</code>
-                  (подробнее — README). На macOS микрофон и включённый вручную «Не беспокоить» видны и сами, в Windows — микрофон.</div>
               </div>
               <div class="hint" id="sceneHint" hidden>Не отдельный экран, а вид и правила уведомлений, которые на несколько секунд
                 появляются поверх того, что на плате, — сцены или трансляции экрана. Правки действуют сразу; превью справа
@@ -2122,14 +2104,14 @@ $("sceneFile").onchange = async () => {
 // ---------- живые данные сцен: /api/events ----------
 // «Сейчас играет» и «Уведомления» берут данные у start_web.py (Server-Sent Events). Соединение одно и открыто, пока выбрана
 // сцена с таким источником или включены уведомления поверх изображения. Тексты уведомлений и треков в журнал не пишем.
-// Ленты по заказу (сенсоры, погода, календарь, состояние) сервер считает, только пока их просит сцена на плате или
-// в редакторе: список — в /api/events?want=, сменился — соединение открывается заново. Координаты погоды и календарь
-// уходят в POST /api/config. Источник может просить несколько лент: source.feeds (по умолчанию — [source.id]).
+// Ленты по заказу (сенсоры) сервер считает, только пока их просит сцена на плате или в редакторе: список — в
+// /api/events?want=, сменился — соединение открывается заново. Источник может просить несколько лент: source.feeds
+// (по умолчанию — [source.id]).
 
 const NOTES_MAX = 50;
-// лента -> имя события SSE; «status» приходит событием state: status — доступность источников
-const FEEDS = { sensors: "sensors", weather: "weather", calendar: "calendar", status: "state" };
-let events = null, eventsErr = false, eventsWant = "", cfgSent = "", cfgTimer = 0;
+// лента -> имя события SSE; «status» — доступность источников
+const FEEDS = { sensors: "sensors" };
+let events = null, eventsErr = false, eventsWant = "";
 const live = { status: {}, media: null, cover: null, coverId: null, coverWant: null, notes: [], feeds: {} };
 const jget = (k, d) => { try { const v = JSON.parse(store.get(k)); return v && typeof v === "object" ? v : d; } catch { return d; } };
 let seenApps = jget("espd.notify.seen", {});  // {appId: имя}: приложения, от которых приходили уведомления
@@ -2178,7 +2160,7 @@ function popEdited() {
 /** Отдать то, что накоплено по источнику id («media» или «notify»), сцене на плате (или уведомлениям поверх захвата)
  *  и черновику в редакторе, и перерисовать. */
 function feedLive(id) {
-  if (id in FEEDS) {  // ленты — как есть, в форме события (сенсоры, погода, календарь, состояние); нет данных — undefined
+  if (id in FEEDS) {  // ленты — как есть, в форме события (сенсоры); нет данных — undefined
     const data = eventsErr ? undefined : live.feeds[id];
     for (const s of [scene, draft]) s?.feed(id, data);
     sceneWake();
@@ -2207,7 +2189,6 @@ function syncEvents() {
     events = new EventSource("/api/events" + (want ? `?want=${encodeURIComponent(want)}` : ""));
     const again = () => { renderLive(); renderNotes(); feedAll(); };
     events.onopen = () => {
-      pushLiveCfg(true);  // сервер мог перезапуститься — настройки заново
       if (eventsErr) { eventsErr = false; again(); }
     };
     events.onerror = () => { if (!eventsErr) { eventsErr = true; again(); } };
@@ -2215,15 +2196,12 @@ function syncEvents() {
       events.addEventListener(name, (e) => { try { fn(JSON.parse(e.data)); } catch {} });
     }
     for (const [id, name] of Object.entries(FEEDS)) events.addEventListener(name, (e) => { try { onFeed(id, JSON.parse(e.data)); } catch {} });
-    clearInterval(cfgTimer);
-    cfgTimer = setInterval(pushLiveCfg, 2000);  // координаты в настройках скина правятся в редакторе сцены — следим здесь
     if (!resub) log("события ПК: подключение к start_web.py");
   } else if (!need && events) {
     events.close();
     events = null;
     eventsErr = false;
-    eventsWant = cfgSent = "";
-    clearInterval(cfgTimer);
+    eventsWant = "";
     for (const s of [scene, noteScene]) { s?.feed("media", undefined); s?.feed("notify", undefined); }  // ни закрытой обложки, ни текстов
     live.cover?.close();
     Object.assign(live, { status: {}, media: null, cover: null, coverId: null, coverWant: null, notes: [], feeds: {} });  // чужие тексты в памяти не держим
@@ -2232,7 +2210,7 @@ function syncEvents() {
   for (const id in FEEDS) feedLive(id);  // сцене, только что вышедшей на плату или в редактор, — уже накопленное
 }
 
-/** Ленты, которые просят сцена на плате и показанный черновик: "sensors,weather" (по алфавиту) или "". */
+/** Ленты, которые просят сцена на плате и показанный черновик: "sensors" или "". */
 function wantFeeds() {
   const w = new Set();
   for (const s of [scene, draftShown() ? draft : null]) {
@@ -2248,38 +2226,6 @@ function onFeed(id, d) {
   live.feeds[id] = d && typeof d === "object" ? d : undefined;
   feedLive(id);
 }
-
-/** Координаты погоды: из настроек скина «Погоды» (на плате, затем в редакторе), если у скина они есть, иначе — своё поле. */
-function weatherCoords() {
-  for (const s of [scene, draftShown() ? draft : null]) {
-    if (s?.sourceId !== "weather") continue;
-    const c = s.params().coords;
-    if (typeof c === "string" && c.trim()) return c.trim();
-  }
-  return (store.get("espd.live.coords") || "").trim();
-}
-
-/** Настройки лент — серверу (POST /api/config), если изменились; force — всё равно (после (пере)подключения). */
-async function pushLiveCfg(force) {
-  if (!events || eventsErr) return;
-  const body = JSON.stringify({ coords: weatherCoords(), ics: (store.get("espd.live.ics") || "").trim() });
-  if (!force && body === cfgSent) return;
-  cfgSent = body;
-  try {
-    const r = await fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body });
-    if (!r.ok) throw new Error(r.status);
-  } catch { cfgSent = ""; }  // повтор — со следующей проверкой
-}
-
-$("liveCoords").value = store.get("espd.live.coords") || "";
-$("liveCoords").onchange = () => { store.set("espd.live.coords", $("liveCoords").value.trim()); pushLiveCfg(); };
-$("liveIcs").value = store.get("espd.live.ics") || "";
-$("liveIcs").onchange = () => {
-  store.set("espd.live.ics", $("liveIcs").value.trim());
-  log($("liveIcs").value.trim() ? "календарь: источник задан" : "календарь: источник убран");  // саму ссылку — нет: в ней бывает ключ
-  pushLiveCfg();
-};
-for (const el of document.querySelectorAll(".livePort")) el.textContent = location.port || "80";
 
 function onStatus(d) {
   const was = live.status[d.source];
@@ -2440,10 +2386,6 @@ function renderLive() {
   paintStatus($("liveStatus"), ov ? "notify" : draft.sourceId, ov ? "● Уведомления доступны" : "● Источник доступен");
   const id = draft.sourceId;
   $("liveNotifyHint").hidden = id !== "notify";
-  $("liveWeather").hidden = id !== "weather";
-  $("liveCoordsRow").hidden = id === "weather" && !!draft.skin?.params.some((d) => d.key === "coords");  // есть в настройках скина
-  $("liveCalendar").hidden = id !== "calendar";
-  $("liveStateHint").hidden = id !== "status";
 }
 
 /** Блок «Уведомления»: показ поверх изображения, состояние источника, приложения. */

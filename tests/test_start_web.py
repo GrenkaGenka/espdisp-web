@@ -1,10 +1,9 @@
 """Чистые части start_web.py: разбор записей macOS, строк osascript, время macOS, обложка, шина событий,
-ленты по заказу (сенсоры, погода, календарь, состояние) и защита POST /api/notify, /api/state, /api/config.
+ленты по заказу (сенсоры) и защита POST /api/notify.
 
   python -m unittest discover -s tests
 """
 import base64
-import datetime
 import http.client
 import json
 import pathlib
@@ -396,186 +395,7 @@ class Sensors(unittest.TestCase):
         self.assertEqual(sw.parse_if_table2(raw), {1: (10, 20), 6: (2 ** 40, 7)})  # без фильтров, петли, выключенных
 
 
-class Weather(unittest.TestCase):
-    def test_wmo(self):
-        cases = {0: "clear", 1: "clear", 2: "partly", 3: "cloudy", 45: "fog", 48: "fog", 51: "rain", 61: "rain", 66: "rain",
-                 80: "rain", 82: "rain", 71: "snow", 77: "snow", 85: "snow", 86: "snow", 95: "storm", 99: "storm",
-                 None: "cloudy", "x": "cloudy", 4: "cloudy"}
-        for code, kind in cases.items():
-            self.assertEqual(sw.wmo_kind(code), kind, code)
-
-    def test_coords(self):
-        self.assertEqual(sw.parse_coords("55.75, 37.62"), (55.75, 37.62, ""))
-        self.assertEqual(sw.parse_coords(" -33.9 18.4 Кейптаун "), (-33.9, 18.4, "Кейптаун"))
-        self.assertEqual(sw.parse_coords("55.75,37.62, Москва"), (55.75, 37.62, "Москва"))
-        for bad in ("", None, "55.75", "91, 10", "10, 181", "Москва"):
-            self.assertIsNone(sw.parse_coords(bad), bad)
-
-    def test_url_sends_only_coords(self):
-        u = sw.weather_url(55.75123, 37.61777)
-        self.assertTrue(u.startswith("https://api.open-meteo.com/v1/forecast?"))
-        q = dict(x.split("=", 1) for x in u.split("?", 1)[1].split("&"))
-        self.assertEqual((q["latitude"], q["longitude"]), ("55.75", "37.62"))  # округлено: ~1 км
-
-    def test_parse(self):
-        t0 = 1_800_000_000
-        j = {"current": {"time": t0 + 1800, "temperature_2m": -2.46, "apparent_temperature": -7.2, "relative_humidity_2m": 80.4,
-                         "weather_code": 63, "wind_speed_10m": 3.45, "is_day": 0},
-             "hourly": {"time": [t0 - 3600 + 3600 * k for k in range(30)], "temperature_2m": [float(k) for k in range(30)]},
-             "daily": {"time": [t0 - 40000], "temperature_2m_max": [1.04], "temperature_2m_min": [-4.1],
-                       "sunrise": [t0 - 20000], "sunset": [t0 + 9000]}}
-        self.assertEqual(sw.parse_open_meteo(j, "Дом"),
-                         {"temp": -2.5, "feels": -7.2, "code": "rain", "wind": 3.5, "humidity": 80, "hi": 1.0, "lo": -4.1,
-                          "hours": [float(k) for k in range(1, 13)], "isDay": False, "sunrise": (t0 - 20000) * 1000,
-                          "sunset": (t0 + 9000) * 1000, "place": "Дом", "time": (t0 + 1800) * 1000})
-        del j["daily"], j["current"]["apparent_temperature"]
-        w = sw.parse_open_meteo(j)
-        for k in ("feels", "place", "sunrise", "hi"):
-            self.assertNotIn(k, w)
-
-    def test_no_coords(self):
-        hub, sw.HUB = sw.HUB, sw.Hub()
-        try:
-            with self.assertRaises(sw.Retry):
-                sw.weather_tick({})
-        finally:
-            sw.HUB = hub
-
-
-def ms(*a, tz=datetime.timezone.utc):
-    return int(datetime.datetime(*a, tzinfo=tz).timestamp() * 1000)
-
-
-def local_ms(*a):
-    return int(datetime.datetime(*a).timestamp() * 1000)
-
-
-ICS = "\r\n".join([
-    "BEGIN:VCALENDAR", "VERSION:2.0",
-    "BEGIN:VTIMEZONE", "TZID:Custom Zone", "BEGIN:STANDARD", "DTSTART:19700101T000000", "TZOFFSETTO:+0300",
-    "TZOFFSETFROM:+0300", "END:STANDARD", "END:VTIMEZONE",
-    "BEGIN:VEVENT", "UID:a", "DTSTART:20261127T070000Z", "DTEND:20261127T080000Z",
-    "SUMMARY:Планёрка\\, команда", "LOCATION:Переговорная \\;1", " 2", "BEGIN:VALARM", "SUMMARY:напоминание",
-    "TRIGGER:-PT10M", "END:VALARM", "END:VEVENT",
-    "BEGIN:VEVENT", "UID:b", "DTSTART;TZID=Custom Zone:20261127T120000", "DURATION:PT30M", "SUMMARY:Обед", "END:VEVENT",
-    "BEGIN:VEVENT", "UID:c", "DTSTART;VALUE=DATE:20261128", "DTEND;VALUE=DATE:20261129", "SUMMARY:День рождения", "END:VEVENT",
-    "BEGIN:VEVENT", "UID:d", "DTSTART:20261127T150000Z", "DTEND:20261127T160000Z", "STATUS:CANCELLED", "SUMMARY:Отменено",
-    "END:VEVENT",
-    "BEGIN:VEVENT", "UID:e", "DTSTART:20261201T090000Z", "SUMMARY:Не в окне", "END:VEVENT",
-    "END:VCALENDAR", ""])
-
-
-class Calendar(unittest.TestCase):
-    def test_basic(self):
-        ev = sw.parse_ics(ICS, ms(2026, 11, 26, 12), ms(2026, 11, 30))
-        self.assertEqual([e["title"] for e in ev], ["Планёрка, команда", "Обед", "День рождения"])
-        self.assertEqual(ev[0], {"start": ms(2026, 11, 27, 7), "end": ms(2026, 11, 27, 8), "title": "Планёрка, команда",
-                                 "where": "Переговорная ;12"})  # VALARM не мешает, перенос строки склеен
-        self.assertEqual((ev[1]["start"], ev[1]["end"]), (ms(2026, 11, 27, 9), ms(2026, 11, 27, 9, 30)))  # +0300 из VTIMEZONE
-        self.assertEqual(ev[2], {"start": local_ms(2026, 11, 28), "end": local_ms(2026, 11, 29), "title": "День рождения",
-                                 "allDay": True})
-
-    def test_tzid(self):
-        try:
-            import zoneinfo
-            zoneinfo.ZoneInfo("Europe/Berlin")
-        except Exception:
-            self.skipTest("нет zoneinfo/tzdata")
-        text = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART;TZID=Europe/Berlin:20260701T100000\nSUMMARY:x\nEND:VEVENT\nEND:VCALENDAR"
-        self.assertEqual(sw.parse_ics(text, ms(2026, 6, 1), ms(2026, 8, 1))[0]["start"], ms(2026, 7, 1, 8))  # летнее +2
-
-    def test_weekly_byday_count_exdate_override(self):
-        text = "\n".join([
-            "BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:w", "DTSTART:20261102T090000Z", "DTEND:20261102T091500Z",
-            "RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=12", "EXDATE:20261125T090000Z", "SUMMARY:Стендап", "END:VEVENT",
-            "BEGIN:VEVENT", "UID:w", "RECURRENCE-ID:20261127T090000Z", "DTSTART:20261127T110000Z", "DTEND:20261127T111500Z",
-            "SUMMARY:Стендап (перенесён)", "END:VEVENT", "END:VCALENDAR"])
-        ev = sw.parse_ics(text, ms(2026, 11, 20), ms(2026, 12, 10))
-        # 12 повторов: 2, 4, 6, 9, 11, 13, 16, 18, 20, 23, 25, 27 ноября; 25-е вычеркнуто, 27-е перенесено на 11:00
-        self.assertEqual([(e["start"], e["title"]) for e in ev],
-                         [(ms(2026, 11, 20, 9), "Стендап"), (ms(2026, 11, 23, 9), "Стендап"),
-                          (ms(2026, 11, 27, 11), "Стендап (перенесён)")])
-        self.assertEqual(ev[0]["end"] - ev[0]["start"], 15 * 60000)
-
-    def test_daily_until_monthly_unsupported(self):
-        text = "\n".join([
-            "BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:d", "DTSTART:20200101T060000Z", "RRULE:FREQ=DAILY;INTERVAL=2",
-            "SUMMARY:Через день", "END:VEVENT",
-            "BEGIN:VEVENT", "UID:u", "DTSTART:20261120T060000Z", "RRULE:FREQ=DAILY;UNTIL=20261127T060000Z",
-            "SUMMARY:До 27-го", "END:VEVENT",
-            "BEGIN:VEVENT", "UID:m", "DTSTART:20260131T120000Z", "RRULE:FREQ=MONTHLY", "SUMMARY:31-е", "END:VEVENT",
-            "BEGIN:VEVENT", "UID:x", "DTSTART:20261101T120000Z", "RRULE:FREQ=MONTHLY;BYDAY=2TU", "SUMMARY:Сложный", "END:VEVENT",
-            "END:VCALENDAR"])
-        ev = sw.parse_ics(text, ms(2026, 11, 26), ms(2026, 12, 2))
-        day = lambda e: datetime.datetime.fromtimestamp(e["start"] / 1000, datetime.timezone.utc).date()
-        first, window = datetime.date(2020, 1, 1), [datetime.date(2026, 11, 26) + datetime.timedelta(days=k) for k in range(6)]
-        self.assertEqual([day(e) for e in ev if e["title"] == "Через день"], [d for d in window if (d - first).days % 2 == 0])
-        self.assertEqual([day(e) for e in ev if e["title"] == "До 27-го"], window[:2])  # UNTIL включительно
-        titles = {e["title"] for e in ev}
-        self.assertNotIn("31-е", titles)  # 31 ноября нет — пропуск
-        self.assertNotIn("Сложный", titles)  # «второй вторник» не поддерживается — серия пропущена
-
-    def test_parts(self):
-        self.assertEqual(sw.ics_prop('DTSTART;TZID="A:B";X=1:2026'), ("DTSTART", {"TZID": "A:B", "X": "1"}, "2026"))
-        self.assertIsNone(sw.ics_prop("без двоеточия"))
-        self.assertEqual(sw.ics_text("a\\nb\\, c\\;d\\\\"), "a\nb, c;d\\")
-        self.assertEqual(sw.ics_lines("A:1\r\n 2\r\n\tB\r\nC:3"), ["A:12B", "C:3"])
-        self.assertEqual(sw.ics_duration("P1DT2H"), datetime.timedelta(days=1, hours=2))
-        self.assertEqual(sw.ics_duration("PT45M"), datetime.timedelta(minutes=45))
-        self.assertIsNone(sw.ics_duration("час"))
-        self.assertEqual(sw.ics_offset("-0530").utcoffset(None), -datetime.timedelta(hours=5, minutes=30))
-
-    def test_load_file(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            f = pathlib.Path(d) / "c.ics"
-            f.write_text(ICS, encoding="utf-8")
-            self.assertIn("Обед", sw.load_ics(str(f)))
-            self.assertIn("Обед", sw.load_ics(f.as_uri()))
-            (pathlib.Path(d) / "x.ics").write_text("<html>", encoding="utf-8")
-            with self.assertRaises(sw.Retry):
-                sw.load_ics(str(pathlib.Path(d) / "x.ics"))  # не ICS
-            with self.assertRaises(sw.Retry):
-                sw.load_ics(str(pathlib.Path(d) / "нет.ics"))
-
-
-class StateAndNotify(unittest.TestCase):
-    def test_parse_state(self):
-        upd, reset = sw.parse_state({"onair": True, "mic": "muted", "dnd": None,
-                                     "timer": {"min": 25, "label": "Фокус", "kind": "pomodoro"}}, now=1000)
-        self.assertEqual(upd, {"onair": True, "dnd": None, "mic": "muted",
-                               "timer": {"start": 1000, "dur": 1500000, "label": "Фокус", "kind": "pomodoro"}})
-        self.assertFalse(reset)
-        self.assertEqual(sw.parse_state({"timer": {"start": 5, "dur": 60000}})[0]["timer"], {"start": 5, "dur": 60000})
-        self.assertEqual(sw.parse_state({"timer": {"sec": 90}}, now=1)[0]["timer"]["dur"], 90000)
-        self.assertEqual(sw.parse_state({"reset": True}), ({}, True))
-        for bad in ([], {"onair": "да"}, {"mic": "loud"}, {"x": 1}, {"timer": {"min": 0}}, {"timer": {"min": True}},
-                    {"timer": {"dur": 1000, "y": 1}}, {"timer": 5}, {"timer": {"min": 1, "label": 5}}):
-            with self.assertRaises(ValueError, msg=bad):
-                sw.parse_state(bad)
-
-    def test_merge_state(self):
-        h = sw.Hub()
-        q, init = h.subscribe(["status"])
-        self.assertIn(("state", {}), init)
-        h.set_state_auto({"mic": "on", "dnd": False})
-        self.assertEqual(q.get_nowait(), ("state", {"mic": "on", "dnd": False}))
-        h.merge_state({"mic": "muted", "onair": True})  # заданное важнее найденного
-        self.assertEqual(q.get_nowait()[1], {"mic": "muted", "dnd": False, "onair": True})
-        h.set_state_auto({"mic": "off", "dnd": False})
-        self.assertEqual(h.get_state()["mic"], "muted")
-        h.merge_state({"mic": None})  # убрать заданное — снова найденное
-        self.assertEqual(h.get_state(), {"mic": "off", "dnd": False, "onair": True})
-        h.merge_state({}, reset=True)
-        self.assertEqual(h.get_state(), {"mic": "off", "dnd": False})
-
-    def test_auto_helpers(self):
-        self.assertTrue(sw.dnd_from_assertions({"data": [{"storeAssertionRecords": [{"assertionDetails": {}}]}]}))
-        self.assertFalse(sw.dnd_from_assertions({"data": [{"storeAssertionRecords": []}]}))
-        self.assertFalse(sw.dnd_from_assertions({}))
-        self.assertTrue(sw.mic_in_use([(0, 0), (133000, 0)]))
-        self.assertFalse(sw.mic_in_use([(133000, 134000), (0, 0)]))
-
+class Notify(unittest.TestCase):
     def test_parse_notify(self):
         n = sw.parse_notify({"title": " Сборка ", "body": "готово за 3 мин", "app": "CI", "important": True}, now=42, seq=3)
         self.assertEqual(n, {"id": "l42.3", "appId": sw.LOCAL_APP, "app": "CI", "title": "Сборка", "body": "готово за 3 мин",
@@ -596,34 +416,31 @@ class Feeds(unittest.TestCase):
         h = sw.Hub()
         plain, init = h.subscribe()
         self.assertEqual([n for n, _ in init], ["status", "status", "media", "notify-snapshot"])
-        q, init = h.subscribe(["sensors", "weather", "nonsense"])
-        self.assertEqual([(n, d["source"]) for n, d in init[4:]], [("status", "sensors"), ("status", "weather")])
+        q, init = h.subscribe(["sensors", "nonsense"])
+        self.assertEqual([(n, d["source"]) for n, d in init[4:]], [("status", "sensors")])
         self.assertTrue(h.wants("sensors"))
-        self.assertFalse(h.wants("calendar"))
         h.push_feed("sensors", {"cpu": 1, "time": 1})
         h.push_feed("sensors", {"cpu": 1, "time": 1})  # то же — не повторяется
-        h.push_feed("calendar", {"events": []})
-        h.set_status("weather", True)
+        h.set_status("sensors", True)
         self.assertEqual([q.get_nowait()[0] for _ in range(2)], ["sensors", "status"])
         self.assertTrue(q.empty())
         self.assertTrue(plain.empty())  # не заказывал — ничего
-        q2, init = h.subscribe(["sensors", "calendar"])
+        q2, init = h.subscribe(["sensors"])
         self.assertIn(("sensors", {"cpu": 1, "time": 1}), init)  # последнее значение — сразу
-        self.assertIn(("calendar", {"events": []}), init)
         h.unsubscribe(q)
         h.unsubscribe(q2)
+        h.unsubscribe(plain)
         self.assertFalse(h.wants("sensors"))
 
     def test_wait_change(self):
         h = sw.Hub()
         g = h.gen
-        threading.Timer(0.05, lambda: h.set_config(coords="1, 2")).start()
+        threading.Timer(0.05, h.changed).start()
         self.assertNotEqual(h.wait_change(g, 5), g)
-        self.assertEqual(h.config["coords"], "1, 2")
 
 
 class PostApi(unittest.TestCase):
-    """POST /api/notify, /api/state, /api/config: только loopback, только JSON, Host/Origin — как у /api/events."""
+    """POST /api/notify: только loopback, только JSON, Host/Origin — как у /api/events."""
 
     @classmethod
     def setUpClass(cls):
@@ -659,13 +476,6 @@ class PostApi(unittest.TestCase):
         self.assertEqual(json.loads(body)["id"], note["id"])
         sw.HUB.unsubscribe(q)
 
-    def test_state(self):
-        code, body = self.post("/api/state", {"onair": True})
-        self.assertEqual((code, json.loads(body)["state"]["onair"]), (200, True))
-        self.assertEqual(self.post("/api/state", {"onair": "yes"})[0], 400)
-        code, body = self.request("GET", "/api/state", ctype=None)
-        self.assertEqual((code, json.loads(body)["onair"]), (200, True))
-
     def test_rejects(self):
         page = f"http://localhost:{self.port}"
         self.assertEqual(self.post("/api/notify", b"title=x", "application/x-www-form-urlencoded")[0], 415)  # форма
@@ -679,16 +489,10 @@ class PostApi(unittest.TestCase):
         self.assertEqual(self.post("/api/notify", b"x" * (65 << 10))[0], 413)
         self.assertEqual(self.post("/api/notify", {"title": "x"}, Origin=page)[0], 200)  # сама страница — можно
 
-    def test_config_page_only(self):
-        page = f"http://127.0.0.1:{self.port}"
-        self.assertEqual(self.post("/api/config", {"coords": "1, 2"})[0], 403)  # без Origin (curl) — нельзя
-        self.assertEqual(self.post("/api/config", {"coords": "1, 2"}, Origin="https://evil.example")[0], 403)
-        self.assertEqual(self.post("/api/config", {"coords": 5}, Origin=page)[0], 400)
-        self.assertEqual(self.post("/api/config", {"coords": "55.75, 37.62", "ics": "~/c.ics"}, Origin=page)[0], 200)
-        self.assertEqual(sw.HUB.config, {"coords": "55.75, 37.62", "ics": "~/c.ics"})
-
     def test_unknown(self):
         self.assertEqual(self.post("/api/other", {})[0], 404)
+        for gone in ("/api/state", "/api/config"):  # погода, календарь и состояние убраны
+            self.assertEqual(self.post(gone, {})[0], 404)
 
 
 class Duplicates(unittest.TestCase):
