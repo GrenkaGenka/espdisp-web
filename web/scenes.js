@@ -3723,7 +3723,7 @@ export const TONE_PARAMS = [
   { key: "g", label: "Зелёный", min: 50, max: 100, step: 1, def: 100, unit: "%", title: "Уровень канала: баланс белого" },
   { key: "b", label: "Синий", min: 50, max: 100, step: 1, def: 100, unit: "%", title: "Уровень канала: баланс белого" },
 ];
-const TONE_DEF = { on: true, ...Object.fromEntries(TONE_PARAMS.map((d) => [d.key, d.def])) };
+const TONE_DEF = { on: false, ...Object.fromEntries(TONE_PARAMS.map((d) => [d.key, d.def])) };
 export const toneKey = (id) => `espd.tone.${id}`;
 /** Экран для цвета и тона: «screen» или «источник.скин». */
 export const toneId = (src, skin) => (src === "screen" || !skin ? src : `${src}.${skin}`);
@@ -3731,13 +3731,13 @@ export const toneId = (src, skin) => (src === "screen" || !skin ? src : `${src}.
 /** Настройки {on, lift, curve, contrast, sat, r, g, b}: допустимые значения из o, остальное — из base. */
 export function normTone(o, base = TONE_DEF) {
   o = o && typeof o === "object" ? o : {};
-  const t = { on: typeof o.on === "boolean" ? o.on : base.on ?? true };
+  const t = { on: typeof o.on === "boolean" ? o.on : base.on ?? false };
   for (const d of TONE_PARAMS) t[d.key] = Number.isFinite(o[d.key]) ? Math.min(d.max, Math.max(d.min, Math.round(o[d.key]))) : base[d.key] ?? d.def;
   return t;
 }
 
 /** Настройки экрана id («screen» или «источник.скин») из store; у скина без своих — настройки источника; нет или
- *  испорчены — умолчания (без обработки). */
+ *  испорчены — умолчания (выключено, без обработки). */
 export function readTone(store, id) {
   const raw = (k) => { try { return JSON.parse(store.get(toneKey(k)) || "null"); } catch { return null; } };
   return normTone(raw(id) ?? (id.includes(".") ? raw(id.split(".")[0]) : null));

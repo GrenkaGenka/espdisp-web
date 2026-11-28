@@ -695,7 +695,7 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.ok(lut.every((v, i) => !i || v >= lut[i - 1]), "монотонна");
   assert.ok(sc.toneLut(0, 50)[64] > 64 && sc.toneLut(0, 150)[64] < 64, "кривая: меньше 100 — светлее");
   const tm = new Map(), ts = { get: (k) => tm.get(k) || "", set: (k, v) => tm.set(k, v) };
-  const def = { on: true, lift: 0, curve: 100, contrast: 100, sat: 100, r: 100, g: 100, b: 100 };
+  const def = { on: false, lift: 0, curve: 100, contrast: 100, sat: 100, r: 100, g: 100, b: 100 };
   assert.deepEqual(sc.readTone(ts, "clock"), def);
   assert.equal(sc.toneOf(def), null);
   sc.writeTone(ts, "screen", { ...def, lift: 999, sat: -5, curve: "x", bogus: 1 });
@@ -725,17 +725,19 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
     assert.equal(z.sceneToneId, "media.cover");
   }
   assert.equal(sc.toneOf({ ...def, on: false, lift: 50 }), null);
+  assert.equal(sc.toneOf({ ...def, lift: 50 }), null, "по умолчанию выключено — даже со своими значениями");
+  const on = { ...def, on: true };
   // обработка кадра: альфа не меняется; кривая без контраста и баланса оставляет 0 и 255; насыщенность 0 — серое
-  const f = sc.toneOf({ ...def, lift: 64, curve: 80 });
+  const f = sc.toneOf({ ...on, lift: 64, curve: 80 });
   const fr = new Uint8ClampedArray([0, 128, 255, 77, 255, 255, 0, 255]);
   sc.applyTone(fr, f);
   assert.deepEqual([fr[0], fr[2], fr[3], fr[4], fr[5], fr[6], fr[7]], [0, 255, 77, 255, 255, 0, 255]);
   assert.equal(fr[1], lut[128]);
-  const gray = sc.applyTone(new Uint8ClampedArray([255, 0, 0, 255]), sc.toneOf({ ...def, sat: 0 }));
+  const gray = sc.applyTone(new Uint8ClampedArray([255, 0, 0, 255]), sc.toneOf({ ...on, sat: 0 }));
   assert.ok(gray[0] === gray[1] && gray[1] === gray[2] && gray[0] > 0, "насыщенность 0 — серый");
-  const warm = sc.applyTone(new Uint8ClampedArray([255, 255, 255, 255]), sc.toneOf({ ...def, b: 80 }));
+  const warm = sc.applyTone(new Uint8ClampedArray([255, 255, 255, 255]), sc.toneOf({ ...on, b: 80 }));
   assert.deepEqual([...warm], [255, 255, 204, 255]);
-  const hi = sc.applyTone(new Uint8ClampedArray([64, 128, 192, 255]), sc.toneOf({ ...def, contrast: 150 }));
+  const hi = sc.applyTone(new Uint8ClampedArray([64, 128, 192, 255]), sc.toneOf({ ...on, contrast: 150 }));
   assert.ok(hi[0] < 64 && hi[1] === 128 && hi[2] > 192, "контраст вокруг середины");
 }
 
