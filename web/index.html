@@ -242,6 +242,8 @@
               <h3>Вид</h3>
               <div class="form">
                 <label>Тема <select id="sceneTheme"></select></label>
+                <label id="sceneTrRow" title="Общий для всех сцен: играет, когда на плате меняется источник, скин или тема">Переход к другой сцене
+                  <select id="sceneTr"></select></label>
                 <div id="sceneParams"></div>
               </div>
               <div class="row">
@@ -321,8 +323,6 @@
           <label>Качество JPEG <span><input id="q" type="range" min="40" max="95" value="60"> <b id="qv">60</b></span></label>
           <label title="Сцены идут тем же путём, что трансляция экрана: только JPEG (с дизерингом платы), без RAW565 и досылки. Для сравнения качества">Сцены как видео (только JPEG)
             <input id="sceneJpeg" type="checkbox" checked></label>
-          <label title="Когда на плате меняется сцена, скин или тема: переход от прежней картинки к новой">Переход между сценами
-            <select id="sceneTr"></select></label>
         </div>
         <div class="hint">Ориентация меняется на плате сразу (нужно подключение). Качество JPEG — для трансляции экрана
           и крупных областей сцен. При трансляции это потолок: кадр, который не влезает в буфер платы (плотный текст),
@@ -2006,6 +2006,7 @@ $("srcCancel").onclick = () => {
 
 function buildSceneUi() {
   const th = $("sceneTheme"), pop = !!draft.source.overlay;
+  $("sceneTrRow").hidden = pop;  // уведомления поверх — не сцена, переход к ним не относится
   th.replaceChildren(...(pop ? [new Option("как у сцены", "")] : []), ...Object.entries(scenes.THEMES).map(([id, t]) => new Option(t.name, id)));
   th.value = pop ? draft.overlay.theme : draft.themeId;
   $("popRules").hidden = $("sceneHint").hidden = !pop;
