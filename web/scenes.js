@@ -3927,7 +3927,11 @@ const AMBIENT_SKINS = [
       // Языки — слои плоских цветов на сетке 2–3 px (сужаются к кончику, качаются, рваный край мерцает по пикселю);
       // кирпичи подсвечены огнём в 8 ступеней и мерцают по одному; на поленьях пульсируют угли; летят искры.
       // Вся картина — функция одного времени tt (искры тоже), поэтому «назад» — настоящая перемотка, без памяти кадров
-      const b = lvEnter(c, W, H), fps = lvFpsOf(p, p.fps || 15), CELL = p.cell === 2 ? 2 : 3, N = lvClamp(Math.round(p.tongues ?? 7), 3, 12), K = lvClamp((p.fsize ?? 100) / 100, 0.4, 1.3);
+      const red = p.$motion === "reduced", b = lvEnter(c, W, H), fps = p.fps || 15, CELL = p.cell === 2 && !red ? 2 : 3, N = lvClamp(Math.round(p.tongues ?? 7), 3, 12), K = lvClamp((p.fsize ?? 100) / 100, 0.4, 1.3);
+      // всё, что мерцает вне пламени (свет на кирпичах, полена, искры), — в полосе ZONE: изменившиеся плитки и рамка движения
+      // остаются уже 70 % экрана, и страница шлёт обычное движение, а не «видео» на весь экран. В режиме «reduced» (страница
+      // не успевает) — без мерцания кирпичей, без шума по краю пламени и без искр через одну, а кадры в секунду те же
+      const HALF = Math.min(120, Math.round(88 * Math.max(1, K))), ZL = 120 - HALF;
       const fr = (x) => x - Math.floor(x), t = st.now, P = Math.max(5, p.swing || 20) * 1000, m2 = ((t % (2 * P)) + 2 * P) % (2 * P);
       const tt = p.dir === "back" ? -t : p.dir === "ping" ? (m2 < P ? m2 : 2 * P - m2) : t, TK = Math.floor(tt / 110);
       const clamp8 = (v) => (v < 0 ? 0 : v > 7 ? 7 : v);
@@ -3938,7 +3942,8 @@ const AMBIENT_SKINS = [
         const by = r * 16 + 8, off = r % 2 ? 22 : 0;
         for (let k = -1; k < 6; k++) {
           const bx = off + k * 44 + 22, L = Math.exp(-(((bx - 120) ** 2) / (2 * 85 * 85) + ((by - 205) ** 2) / (2 * 105 * 105)));
-          const q = clamp8(Math.round(L * (0.45 + 0.7 * (by < 44 ? 0.5 : Fb(bx, by))) * 7.4 + (lvRnd(r * 11 + k + 3) - 0.5) * 0.9));
+          const amp = red ? 0 : lvClamp((HALF - 22 - Math.abs(bx - 120)) / 32, 0, 1) * lvClamp((by - 44) / 32, 0, 1);  // у края полосы и вверху — без мерцания, шва нет
+          const q = clamp8(Math.round(L * (0.45 + 0.7 * (0.5 + (Fb(bx, by) - 0.5) * amp)) * 7.4 + (lvRnd(r * 11 + k + 3) - 0.5) * 0.9));
           c.fillStyle = LV_MORTAR[q]; c.fillRect(off + k * 44, r * 16, 44, 16);
           c.fillStyle = LV_BRICK[q]; c.fillRect(off + k * 44 + 1, r * 16 + 1, 42, 14);
         }
@@ -3958,7 +3963,7 @@ const AMBIENT_SKINS = [
               if (d * d < 1) keep *= 1 - (1 - d * d) * (1 - h * 0.55);
             }
             let I = 1 - keep;
-            if (I > 0.02) I += (lvRnd(i * 17 + j * 31 + TK * 101 + CELL) - 0.5) * 0.1;
+            if (I > 0.02 && !red) I += (lvRnd(i * 17 + j * 31 + TK * 101 + CELL) - 0.5) * 0.1;
             lv[i] = I < 0.1 ? 0 : I < 0.25 ? 1 : I < 0.42 ? 2 : I < 0.6 ? 3 : I < 0.78 ? 4 : I < 0.9 ? 5 : 6;
           }
           lvRuns(c, lv, LV_FLAME, X0, Y0 + j * CELL, CELL);
@@ -3975,23 +3980,30 @@ const AMBIENT_SKINS = [
         return { x: ctr + (x - ctr) * K, H: soft((hMax - mid * drop + rn(6) * 20) * (live + fl) * K, k0, mx), w: (w0 + rn(7) * 8) * K, sw: (0.6 + rn(8) * 0.6) * K, sf: 0.0035 + rn(9) * 0.003, ph: rn(10) * 6.28, lean: (rn(11) - 0.5) * 1.2 * K };
       });
       const nMain = N, nLow = Math.round(N * 9 / 7);
-      const mainTg = tongues(nMain, 56, 126, 185, nMain > 1 ? 132 / (nMain - 1) : 0, 16 * lvClamp(Math.sqrt(7 / nMain), 0.85, 1.5), 100, 170, 198);
-      const lowTg = tongues(nLow, 40, 160, 46, nLow > 1 ? 36 / (nLow - 1) : 0, 9 * lvClamp(Math.sqrt(9 / nLow), 0.85, 1.4), 300, 60, 100);
+      const w0m = 16 * lvClamp(Math.sqrt(7 / nMain), 0.85, 1.5), spanM = Math.min(126, 168 - 2 * (w0m + 8));  // широкое основание — меньше разлёт, чтобы пламя не уходило за полосу
+      const mainTg = tongues(nMain, 119 - spanM / 2, spanM, 185, nMain > 1 ? 132 / (nMain - 1) : 0, w0m, 100, 170, 198);
+      const lowTg = tongues(nLow, 52, 136, 46, nLow > 1 ? 36 / (nLow - 1) : 0, 9 * lvClamp(Math.sqrt(9 / nLow), 0.85, 1.4), 300, 60, 100);
       const ext = CELL * Math.ceil(Math.max(0, K - 1) * 40 / CELL);  // при K > 1 поле шире, чтобы края не обрезались
       flames(mainTg, 21 - ext, 24, Math.round(198 / CELL) + (2 * ext) / CELL, Math.round(198 / CELL), 222);
       // три полена: два сзади (под ними видны языки), спереди — большое и малое
-      const F = 0.5 + 0.5 * (0.5 * Math.sin(tt / 530) + 0.3 * Math.sin(tt / 310 + 1) + 0.2 * Math.sin(tt / 1170 + 2)), LIT = LV_LOGLIT[F < 0.33 ? 0 : F < 0.66 ? 1 : 2];
+      const F = red ? 0.5 : 0.5 + 0.5 * (0.5 * Math.sin(tt / 530) + 0.3 * Math.sin(tt / 310 + 1) + 0.2 * Math.sin(tt / 1170 + 2)), LIT = LV_LOGLIT[F < 0.33 ? 0 : F < 0.66 ? 1 : 2];
+      const logT = (q, fn) => { c.save(); c.translate(q.x, q.y); lvRot(c, q.a); fn(); c.restore(); };
       const log = (q) => {
-        c.save(); c.translate(q.x, q.y); lvRot(c, q.a);
-        c.fillStyle = LV_BARK; lvRR(c, -q.L / 2, -q.T / 2, q.L, q.T, q.T * 0.42); c.fill();
-        c.fillStyle = LV_BARK_D; lvRR(c, -q.L / 2 + 4, q.T / 2 - 7, q.L - 8, 6, 3); c.fill();
-        c.fillStyle = LIT; lvRR(c, -q.L / 2 + 6, -q.T / 2 + 1, q.L - 12, 5, 2.5); c.fill();
-        c.fillStyle = LV_RING; c.beginPath(); c.ellipse(q.L / 2 - 5, 0, 5, q.T / 2 - 2, 0, 0, LV_TAU); c.fill();
-        c.strokeStyle = LV_RING_D; c.lineWidth = 1; c.beginPath(); c.ellipse(q.L / 2 - 5, 0, 2.5, q.T / 2 - 6, 0, 0, LV_TAU); c.stroke();
-        for (let k = 0; k < 5; k++) {  // трещины с углями: каждая пульсирует по-своему
-          const e = Math.sin(tt / (520 + k * 140 + q.id * 90) + k * 2.3 + q.id), col = LV_EMBER[e < -0.25 ? 0 : e < 0.45 ? 1 : 2];
-          c.fillStyle = col; c.fillRect(-q.L / 2 + 14 + k * (q.L - 30) / 4.4, -2 + (k % 2) * 3, 8 + (k % 3) * 3, 2);
-        }
+        logT(q, () => {  // тело и полоска света постоянны; мерцание света и угли — ниже, только внутри полосы ZONE
+          c.fillStyle = LV_BARK; lvRR(c, -q.L / 2, -q.T / 2, q.L, q.T, q.T * 0.42); c.fill();
+          c.fillStyle = LV_BARK_D; lvRR(c, -q.L / 2 + 4, q.T / 2 - 7, q.L - 8, 6, 3); c.fill();
+          c.fillStyle = LV_LOGLIT[1]; lvRR(c, -q.L / 2 + 6, -q.T / 2 + 1, q.L - 12, 5, 2.5); c.fill();
+          c.fillStyle = LV_RING; c.beginPath(); c.ellipse(q.L / 2 - 5, 0, 5, q.T / 2 - 2, 0, 0, LV_TAU); c.fill();
+          c.strokeStyle = LV_RING_D; c.lineWidth = 1; c.beginPath(); c.ellipse(q.L / 2 - 5, 0, 2.5, q.T / 2 - 6, 0, 0, LV_TAU); c.stroke();
+        });
+        c.save(); c.beginPath(); c.rect(ZL, 0, 2 * HALF, 240); c.clip();
+        logT(q, () => {
+          if (LIT !== LV_LOGLIT[1]) { c.fillStyle = LIT; lvRR(c, -q.L / 2 + 6, -q.T / 2 + 1, q.L - 12, 5, 2.5); c.fill(); }
+          for (let k = 0; k < 5; k++) {  // трещины с углями: каждая пульсирует по-своему
+            const e = Math.sin(tt / (520 + k * 140 + q.id * 90) + k * 2.3 + q.id), col = LV_EMBER[e < -0.25 ? 0 : e < 0.45 ? 1 : 2];
+            c.fillStyle = col; c.fillRect(-q.L / 2 + 14 + k * (q.L - 30) / 4.4, -2 + (k % 2) * 3, 8 + (k % 3) * 3, 2);
+          }
+        });
         c.restore();
       };
       log({ id: 0, x: 84, y: 204, L: 104, T: 24, a: -0.28 });
@@ -4003,8 +4015,8 @@ const AMBIENT_SKINS = [
       for (let i = 0; i < 22; i++) {
         const Ti = 2600 + 1800 * lvRnd(i + 700), a = tt / Ti + lvRnd(i + 720), cyc = Math.floor(a), u = a - cyc, hh = (k) => lvRnd(i * 131 + cyc * 17 + k);
         if (hh(1) > 0.65) continue;
-        const tau = (u * Ti) / 1000, ph = hh(6) * 6, x = 84 + 72 * hh(2) + (hh(4) - 0.5) * 24 * tau + 6 * (Math.sin(tau * 3.8 + ph) - Math.sin(ph)), y = 130 + 40 * hh(3) - (40 + 50 * hh(5)) * tau;
-        if (y < 40) continue;
+        const tau = (u * Ti) / 1000, ph = hh(6) * 6, x = 84 + 72 * hh(2) + (hh(4) - 0.5) * 14 * tau + 6 * (Math.sin(tau * 3.8 + ph) - Math.sin(ph)), y = 130 + 40 * hh(3) - (40 + 50 * hh(5)) * tau;
+        if (y < 40 || x < ZL || x > ZL + 2 * HALF - 3 || (red && i % 2)) continue;
         const l = 1 - u, z = l > 0.5 ? 3 : 2;
         c.fillStyle = l > 0.66 ? LV_FLAME[6] : l > 0.33 ? LV_FLAME[4] : LV_FLAME[2];
         c.fillRect(Math.round(x), Math.round(y), z, z);
@@ -4056,7 +4068,7 @@ const AMBIENT_SKINS = [
             sk.draw(px, { ...st, ms: 0 }, cp, th, 240, 240, {});
           }
           c.restore();
-          sharp.push(b.r(x - 8, y - 8, w + 16, w + 16));
+          // без sharp: прозрачный блок над живым огнём менялся бы каждый кадр, и страница слала бы его без потерь (~24 КБ/кадр)
         } else {
           // текст с тёмной обводкой — читается и поверх огня
           const size = lvClamp(p.csize || 22, 16, 64), col = lv565(p.ccolor === "fg" ? th.fg : p.ccolor === "white" ? "#ffffff" : "#ffd9a8");
@@ -4077,7 +4089,7 @@ const AMBIENT_SKINS = [
           sharp.push(b.r(x - 2, y - 2, bw + 4, bh + 4));
         }
       }
-      return lvRet(1000 / fps, { until: Infinity, fps, rect: b.r(0, 22, 240, 218) }, sharp.length ? sharp : null);
+      return lvRet(1000 / fps, { until: Infinity, fps, rect: b.r(ZL, 40, 2 * HALF, 200) }, sharp.length ? sharp : null);
     },
   },
   {

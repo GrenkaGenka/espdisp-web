@@ -223,7 +223,7 @@ test("Камин: языки, пиксель, кадры и часы — люб�
       c.save(); const r = skin.draw(c, src.state(now), paramsOf(skin, v), TH, W, H, mem); c.restore();
       checkRet(r, where, now, W, H); checkText(c, where, W, H);
       assert.equal(r.motion.fps, v.fps, `${where}: fps`);
-      assert.equal(!!r.sharp, clock !== "no", `${where}: sharp только у часов`);
+      assert.equal(!!r.sharp, clock === "text", `${where}: sharp — только у текстовых часов (прозрачный блок над огнём шёл бы без потерь каждый кадр)`);
     }
   }
 });
@@ -269,6 +269,31 @@ test("Камин: у часов-скинов нет своего фона — с
       assert.equal(made, n + 1, `${clock}: через секунду перерисован`);
     }
   } finally { delete globalThis.OffscreenCanvas; }
+});
+
+test("Камин: нагрузка на канал — рамка движения уже 70 % экрана, мерцание только в полосе, «reduced» не режет кадры", () => {
+  const src = sc.SOURCES.find((s) => s.id === "ambient"), skin = src.skins.find((k) => k.id === "fire");
+  const run = (v, now) => { const c = recCtx(); c.save(); const r = skin.draw(c, src.state(now), paramsOf(skin, { clock: "no", ...v }), TH, 240, 240, {}); c.restore(); return { rec: c.rec, r }; };
+  const { r } = run({}, nowT);
+  const [rx, , rw, rh] = r.motion.rect;
+  assert.ok(rw * rh <= 0.7 * 240 * 240, `рамка ${rw}×${rh} — не больше 70 % экрана, иначе страница шлёт «видео» на весь экран`);
+  assert.ok(rx >= 16 && rx + rw <= 224, `рамка по бокам: ${rx}…${rx + rw}`);
+  const wall = (rec) => rec.slice(0, rec.findIndex((x) => /,3,3$/.test(x)));  // кирпичи идут до первой клетки пламени
+  const a = wall(run({}, nowT).rec), b = wall(run({}, nowT + 4000).rec);
+  assert.equal(a.length, b.length);
+  let changed = 0;
+  a.forEach((x, i) => {
+    if (x === b[i]) return;
+    changed++;
+    const [X, , w] = x.split("|")[1].split(",").map(Number);
+    assert.ok(X >= rx && X + w <= rx + rw, `кирпич ${x} мерцает за полосой ${rx}…${rx + rw}`);
+  });
+  assert.ok(changed > 0, "кирпичи внутри полосы мерцают");
+  // reduced: те же кадры в секунду (страница сама решает, сколько можно), но стенка стоит, шума по краю нет
+  for (const fps of [10, 15, 30]) assert.equal(run({ fps, $motion: "reduced" }, nowT).r.motion.fps, fps, `reduced: ${fps} кадров/с не режутся пополам`);
+  const w1 = wall(run({ $motion: "reduced" }, nowT).rec), w2 = wall(run({ $motion: "reduced" }, nowT + 4000).rec);
+  assert.deepEqual(w1, w2, "reduced: свет на кирпичах не мерцает");
+  assert.ok(run({ $motion: "reduced" }, nowT).rec.length < run({}, nowT).rec.length, "reduced: заливок меньше");
 });
 
 test("Камин: настройки скинов часов берутся у источника «Часы» и применяются к ним", () => {
