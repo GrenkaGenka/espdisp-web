@@ -15,11 +15,35 @@ export const WIFI_SOURCE_NAMES = ["нет", "include/secrets.h", "задана �
 export const ENC_RAW565 = 0, ENC_JPEG = 1;
 // FRAME.flags, биты 0–1 — s: кадр w×h растягивается платой в 2^s раз (меньше байт и декода)
 export const FRAME_SCALE_MASK = 0x03, FRAME_SCALE_MAX = 2;
+// s = 3 — растяжение ×1.5 (480×320 из 320×213), если плата объявила CAPS_SCALE_3_2 в CAPS.encMask (бит 7 — не
+// кодировка; прошивка 0.7+, ILI9486 3.5")
+export const FRAME_SCALE_3_2 = 3, CAPS_SCALE_3_2 = 0x80;
 /** Сторона кадра, который шлёт страница, для стороны экрана n при растяжении s (FRAME.flags) — как proto.scaled_src */
-export const scaledSrc = (n, s) => n >> s;
+export const scaledSrc = (n, s) => (s === FRAME_SCALE_3_2 ? Math.floor(n * 2 / 3) : n >> s);
 export const ACK_OK = 0, ACK_DECODE_ERROR = 1, ACK_DROPPED = 2, ACK_RX_ERROR = 3;
-// Web Serial требует скорость, USB Serial/JTAG платы её игнорирует
+// Скорость порта по умолчанию: USB Serial/JTAG (C3/C6) её игнорирует; UART-мосту (CP2102 у ESP32-WROOM) — DISPLAYS.baud
 export const SERIAL_BAUD = 115200;
+
+// ---------- дисплеи ----------
+// Какой дисплей у платы — по контроллеру и разрешению. Размер экрана страница всё равно берёт из CAPS; профиль нужен
+// до подключения (скорость порта, размер сцены и превью) и хранит свои настройки качества (q, разрешение кадра,
+// адаптивное качество) — у каждого дисплея они разные. w×h — в ландшафтной ориентации.
+//   baud — скорость Web Serial: 1,5 Мбод — UART-мост CP2102 у ESP32-WROOM; нативному USB безразлична;
+//   scale32 — плата умеет растяжение ×1.5 (FRAME_SCALE_3_2; если ещё и объявила его в CAPS);
+//   q, scale, adapt — настройки качества по умолчанию; usb — VID портов в окне выбора.
+export const DISPLAYS = [
+  { id: "st7789-240", ctrl: "ST7789", w: 240, h: 240, board: "ESP32-C3 SuperMini, 1.3\" IPS",
+    baud: SERIAL_BAUD, scale32: false, q: 60, scale: 0, adapt: true, usb: [0x303a] },
+  { id: "ili9486-480", ctrl: "ILI9486", w: 480, h: 320, board: "ESP32-C6 или ESP32-WROOM, 3.5\" TN",
+    baud: 1500000, scale32: true, q: 85, scale: 0, adapt: true, usb: [0x303a, 0x10c4, 0x1a86] },
+];
+export const displayName = (d) => `${d.ctrl} ${d.w}×${d.h}`;
+export const displayById = (id) => DISPLAYS.find((d) => d.id === id) ?? DISPLAYS[0];
+/** Профиль дисплея по размеру экрана из CAPS (поворот не важен); null — такого нет в DISPLAYS. */
+export function displayForSize(w, h) {
+  const a = Math.max(w, h), b = Math.min(w, h);
+  return DISPLAYS.find((d) => Math.max(d.w, d.h) === a && Math.min(d.w, d.h) === b) ?? null;
+}
 const HDR_SIZE = 24, VERSION = 2;
 
 const CRC_TABLE = (() => {
@@ -128,11 +152,19 @@ export function parseStats(p) {
   };
 }
 
-/** DIAG (только по USB, раз в секунду вслед за STATS): EspdDiag, 26 Б. Накопительные поля — с загрузки платы,
- *  rxProcPeakUs — пик с прошлого DIAG. bufKb — размер приёмного буфера, КБ (CAPS.max_payload). */
+/** DIAG (только по USB, раз в секунду вслед за STATS). Накопительные поля — с загрузки платы, rxProcPeakUs — пик
+ *  с прошлого DIAG. bufKb — размер приёмного буфера, КБ (CAPS.max_payload). Два вида EspdDiag:
+ *  26 Б — ESP32-C3 + ST7789; 44 Б — прошивка ILI9486 (ещё счётчики UART-моста и смены буферов). */
 export function parseDiag(p) {
   const d = view(p);
   const u = (i) => d.getUint32(i * 4, true);
+  if (p.length >= 44) {
+    return {
+      framesRx: u(0), decodeErrors: u(1), uartFifoOvf: u(2), uartRingFull: u(3), uartLineErr: u(4), nackSent: u(5),
+      ringPeak: u(6), rxProcPeakUs: u(7), minFreeHeap: u(8), largestBlock: u(9),
+      wifiState: p[40], bufKb: p[41], bufFlags: p[42], bufLargestKb: p[43],
+    };
+  }
   return {
     framesRx: u(0), decodeErrors: u(1), nackSent: u(2), rxProcPeakUs: u(3), minFreeHeap: u(4), largestBlock: u(5),
     wifiState: p[24], bufKb: p[25],
@@ -332,15 +364,17 @@ class BaseLink {
 
 /** USB: Web Serial, пакеты в COBS. Пара к host/espdisp/link.py (SerialLink). */
 export class SerialLink extends BaseLink {
-  constructor(port, log) {
+  /** baud — скорость порта: важна только UART-мосту (DISPLAYS.baud), нативный USB её игнорирует. */
+  constructor(port, log, baud = SERIAL_BAUD) {
     super(log);
     this.port = port;
+    this.baud = baud;
     this.kind = "usb";
     this.name = "USB";
   }
 
   async connect(timeoutMs = 5000) {
-    await this.port.open({ baudRate: SERIAL_BAUD, bufferSize: 65536 });
+    await this.port.open({ baudRate: this.baud, bufferSize: 65536 });
     // DTR/RTS при открытии не трогаем: Chrome открывает порт с DTR=1, RTS=1, а сочетание DTR=0 + RTS=1
     // на USB Serial/JTAG — сброс чипа. setSignals снимает сначала DTR, затем RTS → плата перезагружалась
     // и пропадала с USB (проверено pyserial: uptime обнулялся). Прошивке состояние линий не важно.
