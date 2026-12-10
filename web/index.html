@@ -1440,6 +1440,16 @@ function encodeJpeg(q, rect) {
   }
   return encodeRgba(px.buffer, rect.w, rect.h, q, caps.maxPayload);
 }
+/** JPEG всего work одним кодированием, без подбора q (цикл scenes-clock, captureRunClassic). Цвет и тон — и в work:
+ *  превью «На плате» рисуется из него. */
+function encodeJpegClassic(q) {
+  const { width: w, height: h } = work, img = wctx.getImageData(0, 0, w, h), f = toneFn("screen");
+  if (f) {
+    scenes.applyTone(img.data, f);
+    wctx.putImageData(img, 0, 0);
+  }
+  return encodeRgba(img.data.buffer, w, h, q);
+}
 
 // Цвет и тон: свои у трансляции экрана («screen») и у каждого скина сцены («clock.sun») — scenes.readTone / toneOf;
 // хранятся в store (espd.tone.<экран>)
@@ -1671,17 +1681,88 @@ function outputScene() {
   sceneLoop();  // идёт и без передачи: превью сцены на плате обновляется; при «Старт» — шлёт
 }
 
+// Цикл трансляции — свой у дисплея (espd.DISPLAYS.classicCapture): ILI9486 — цикл из ветки scenes-clock
+// (captureRunClassic), ST7789 — late latch (captureRun). Дисплей сменился посреди трансляции (подключили другую
+// плату, выбрали в «Настройках») — цикл заканчивается и запускается тот, что нужен.
+const classicCapture = () => !!disp.classicCapture;
 let captureLoopOn = false;
 async function captureLoop() {
   if (captureLoopOn) { frameWake?.(); return; }
   captureLoopOn = true;
-  try { await captureRun(); } finally { captureLoopOn = false; }
+  const classic = classicCapture();
+  try { await (classic ? captureRunClassic() : captureRun()); } finally { captureLoopOn = false; }
+  if (running && !scene && stream && classicCapture() !== classic) captureLoop();
 }
 
 /** Кадров захвата в полёте (без ACK): два — передача следующего идёт, пока плата выводит предыдущий; у платы с одним
- *  приёмным буфером — один. */
-const capWindow = () => Math.max(1, Math.min(2, caps?.rxBuffers || 2));
+ *  приёмным буфером — один. Цикл scenes-clock (ILI9486) — всегда два, как было: прошивка ILI9486 принимает следующий
+ *  кадр, пока выводит предыдущий, даже если в CAPS.rx_buffers у неё 1. */
+const capWindow = () => (classicCapture() ? 2 : Math.max(1, Math.min(2, caps?.rxBuffers || 2)));
 let capFid = 0;     // frameId кадров захвата — сквозной между запусками: ACK старого кадра не примется за новый
+
+/** Цикл трансляции из ветки scenes-clock (только ILI9486): кадр рисуется и кодируется сразу, как пришёл новый кадр видео
+ *  и прошёл период fps, а уже потом ждёт места в окне ACK (2 кадра) — JPEG следующего кадра готовится, пока плата
+ *  выводит предыдущий. Кадр всегда на весь экран (без полос fit), q не подбирается под буфер на том же кадре:
+ *  не влез — q −10 и следующий кадр. Раз в секунду кадр уходит и без изменений (keepalive). q — от адаптивного
+ *  качества напрямую (ctl.update в report). */
+async function captureRunClassic() {
+  qMax = quality = +$("q").value;
+  resetCtl();
+  let lastSend = -1e9;
+  let acc = newAcc(), tRep = performance.now();
+  const capT = new Map();  // frameId -> время начала подготовки (для e2e)
+
+  while (running && !scene && stream && classicCapture()) {
+    if (!link.alive) {
+      setStatus("нет связи — переподключение", "warn");
+      if (!(await reconnect())) { await sleep(1000); continue; }
+    }
+    const period = 1000 / Math.max(1, +$("fps").value);
+    const now = performance.now();
+    if (now - tRep >= 1000) {
+      report(now - tRep, acc, capT);
+      if (ctl) quality = ctl.q;  // как в scenes-clock: q — то, что решило адаптивное качество (и вверх, и вниз)
+      acc = newAcc(); tRep = now;
+    }
+
+    // Картинка не менялась — ждём новый кадр; раз в секунду всё же обновить (keepalive)
+    if (!newFrame && now - lastSend < 1000) { await frameArrived(1000 - (now - lastSend)); acc.idle += performance.now() - now; continue; }
+    // Не чаще целевого fps: ждём остаток периода (или следующий кадр — тогда проверим снова)
+    if (now - lastSend < period - 1) { await frameArrived(period - (now - lastSend)); continue; }
+    if (link.caps && link.caps !== caps) onRotated(link.caps);
+    newFrame = false;
+    const t0 = performance.now();
+    const s = renderFrame().s;  // полосу fit не шлём: кадр всегда на весь экран
+    const w = work.width, h = work.height;
+    const tr = performance.now();
+    const { jpeg, ms: encMs } = await encodeJpegClassic(quality);
+    const payload = new Uint8Array(jpeg);
+    const t1 = performance.now();
+    if (payload.length > caps.maxPayload) {
+      log(`кадр ${payload.length} Б больше буфера платы`);
+      quality = Math.max(40, quality - 10);
+      if (ctl) ctl.q = quality;  // иначе ctl.update раз в секунду вернёт прежнее q, и кадры снова не влезут
+      continue;
+    }
+    if (!(await link.waitWindow(2))) continue;
+    const t2 = performance.now();
+    if (!running || scene || !stream) break;
+    // поворот или «Разрешение кадра» сменились, пока кадр кодировался — такой кадр не шлём
+    if (w !== espd.scaledSrc(caps.width, s) || h !== espd.scaledSrc(caps.height, s)) continue;
+    const fid = capFid;
+    capFid = (capFid + 1) & 0xffff;
+    try { acc.bytes += await link.sendFrame(fid, payload, w, h, espd.ENC_JPEG, s); }
+    catch (e) { log(`отправка: ${e.message}`); continue; }
+    const t3 = performance.now();
+    capT.set(fid, t0);
+    lastSend = t0;
+    // превью — после отправки, вне критического пути; уменьшенный кадр растянут без сглаживания, как на плате
+    outCtx.imageSmoothingEnabled = false;
+    outCtx.drawImage(work, 0, 0, out.width, out.height);
+    acc.sent++; acc.render += tr - t0; acc.enc += t1 - tr; acc.encW += encMs; acc.wait += t2 - t1; acc.send += t3 - t2;
+    acc.px += w * h; acc.q = quality; acc.rect = { x: 0, y: 0, w, h, s };
+  }
+}
 
 async function captureRun() {
   qMax = quality = +$("q").value;
@@ -1693,7 +1774,8 @@ async function captureRun() {
   let acc = newAcc(), tRep = performance.now();
   const capT = new Map();  // frameId -> время начала подготовки (для e2e)
 
-  while (running && !scene && stream) {  // на плату вывели сцену или захват закрыли — дальше шлёт sceneLoop или никто
+  // на плату вывели сцену или захват закрыли — дальше шлёт sceneLoop или никто; дисплей сменился на ILI9486 — captureRunClassic
+  while (running && !scene && stream && !classicCapture()) {
     if (!link.alive) {
       setStatus("нет связи — переподключение", "warn");
       if (!(await reconnect())) { await sleep(1000); continue; }

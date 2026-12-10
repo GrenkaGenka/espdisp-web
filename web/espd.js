@@ -30,12 +30,14 @@ export const SERIAL_BAUD = 115200;
 // адаптивное качество) — у каждого дисплея они разные. w×h — в ландшафтной ориентации.
 //   baud — скорость Web Serial: 1,5 Мбод — UART-мост CP2102 у ESP32-WROOM; нативному USB безразлична;
 //   scale32 — плата умеет растяжение ×1.5 (FRAME_SCALE_3_2; если ещё и объявила его в CAPS);
-//   q, scale, adapt — настройки качества по умолчанию; usb — VID портов в окне выбора.
+//   q, scale, adapt — настройки качества по умолчанию; usb — VID портов в окне выбора;
+//   classicCapture — цикл трансляции экрана из ветки scenes-clock (index.html, captureRunClassic): JPEG готовится
+//     до ожидания окна ACK, окно — всегда 2 кадра. Прошивка ILI9486 с ним давала ~25 fps, с новым циклом — ~15.
 export const DISPLAYS = [
   { id: "st7789-240", ctrl: "ST7789", w: 240, h: 240, board: "ESP32-C3 SuperMini, 1.3\" IPS",
-    baud: SERIAL_BAUD, scale32: false, q: 60, scale: 0, adapt: true, usb: [0x303a] },
+    baud: SERIAL_BAUD, scale32: false, q: 60, scale: 0, adapt: true, usb: [0x303a], classicCapture: false },
   { id: "ili9486-480", ctrl: "ILI9486", w: 480, h: 320, board: "ESP32-C6 или ESP32-WROOM, 3.5\" TN",
-    baud: 1500000, scale32: true, q: 85, scale: 0, adapt: true, usb: [0x303a, 0x10c4, 0x1a86] },
+    baud: 1500000, scale32: true, q: 85, scale: 0, adapt: true, usb: [0x303a, 0x10c4, 0x1a86], classicCapture: true },
 ];
 export const displayName = (d) => `${d.ctrl} ${d.w}×${d.h}`;
 export const displayById = (id) => DISPLAYS.find((d) => d.id === id) ?? DISPLAYS[0];
