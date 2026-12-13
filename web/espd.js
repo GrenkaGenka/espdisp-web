@@ -40,7 +40,8 @@ export const DISPLAYS = [
   { id: "st7789-240", ctrl: "ST7789", w: 240, h: 240, board: "ESP32-C3 SuperMini, 1.3\" IPS",
     baud: SERIAL_BAUD, scale32: false, q: 60, scale: 0, adapt: true, usb: [0x303a], classicCapture: false },
   { id: "ili9486-480", ctrl: "ILI9486", w: 480, h: 320, board: "ESP32-C6 или ESP32-WROOM, 3.5\" TN",
-    baud: 1500000, scale32: true, q: 85, scale: 0, adapt: true, usb: [0x303a, 0x10c4, 0x1a86], classicCapture: true },
+    baud: 1500000, scale32: true, q: 85, scale: 0, adapt: true, usb: [0x303a, 0x10c4, 0x1a86], classicCapture: true,
+    j444: true },  // JPEG 4:4:4 своим кодером: без цветных точек у края на белом (esp3 docs/c6_pixel_accuracy.md)
 ];
 export const displayName = (d) => `${d.ctrl} ${d.w}×${d.h}`;
 export const displayById = (id) => DISPLAYS.find((d) => d.id === id) ?? DISPLAYS[0];

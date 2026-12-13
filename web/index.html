@@ -314,6 +314,8 @@
           <label>Качество JPEG <span><input id="q" type="range" min="40" max="95" value="60"> <b id="qv">60</b></span></label>
           <label title="Трансляция экрана: снижать качество, пока канал не успевает (при упоре в декод платы качество не трогается — не поможет), и возвращать, когда есть запас">Адаптивное качество
             <input id="adapt" type="checkbox" checked></label>
+          <label title="Свой кодер JPEG: цвет у каждого пикселя (4:4:4). Кодер Chrome при качестве ниже 100 хранит цвет один на квадрат 2×2 (4:2:0) — у края картинки на белом это цветные точки. Файл на ~10–15 % больше, кодирование медленнее (480×320 — ~20 мс)">Цвет JPEG без прореживания (4:4:4)
+            <input id="j444" type="checkbox"></label>
           <label title="Сцены идут тем же путём, что трансляция экрана: только JPEG (с дизерингом платы), без RAW565 и досылки. Для сравнения качества">Сцены как видео (только JPEG)
             <input id="sceneJpeg" type="checkbox" checked></label>
         </div>
@@ -561,6 +563,8 @@ function setDisplay(id) {
   $("scale").value = sc !== "" && [...$("scale").options].some((o) => o.value === sc) ? sc : String(disp.scale);
   const ad = store.get(dispKey("adapt"));
   $("adapt").checked = ad === "" ? disp.adapt : ad === "1";
+  const j4 = store.get(dispKey("j444"));
+  $("j444").checked = j4 === "" ? !!disp.j444 : j4 === "1";
   resetCtl();
   scaleOptions();
   dispHint();
@@ -1407,12 +1411,15 @@ const encoder = new Worker("./encoder.js", { type: "module" });
 let encId = 0;
 const encWait = new Map();
 encoder.onmessage = ({ data }) => { encWait.get(data.id)?.(data); encWait.delete(data.id); };
-/** JPEG из RGBA w×h в Worker. maxBytes — подобрать q под размер на том же кадре (encoder.js): ответ {jpeg, q, tries, ms}. */
+/** JPEG из RGBA w×h в Worker. maxBytes — подобрать q под размер на том же кадре (encoder.js): ответ {jpeg, q, tries, ms}.
+ *  «Цвет JPEG без прореживания» — свой кодер 4:4:4 в том же Worker; у платы 555 цвета сдвигаются в середину уровня. */
 function encodeRgba(pixels, w, h, q, maxBytes = 0) {
   const id = ++encId;
   return new Promise((res) => {
     encWait.set(id, res);
-    encoder.postMessage({ id, w, h, q, pixels, maxBytes, qMin: Q_MIN }, [pixels]);
+    // плата 555 без дизера: цвета — в середину уровня перед JPEG (encoder.js, centerGrid)
+    encoder.postMessage({ id, w, h, q, pixels, maxBytes, qMin: Q_MIN, s444: $("j444").checked, grid: scenes.isBoard555() ? 555 : 0 },
+      [pixels]);
   });
 }
 /** Сон на таймере Worker: не урезается в фоновой вкладке, как setTimeout страницы. */
@@ -2764,6 +2771,7 @@ $("q").oninput = () => {
 };
 $("scale").onchange = () => { store.set(dispKey("scale"), $("scale").value); barsReset(); newFrame = true; frameWake?.(); };
 $("adapt").onchange = () => { store.set(dispKey("adapt"), $("adapt").checked ? "1" : "0"); resetCtl(); };
+$("j444").onchange = () => { store.set(dispKey("j444"), $("j444").checked ? "1" : "0"); newFrame = true; frameWake?.(); };
 $("fps").addEventListener("change", () => { if (ctl) ctl.target = +$("fps").value; });
 setDisplay(store.get("espd.display") || espd.DISPLAYS[0].id);
 $("sceneJpeg").checked = store.get("espd.sceneJpeg") !== "0";
