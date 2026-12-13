@@ -479,6 +479,12 @@ const moving = (m, now, dur, delay, rect, extra) => (m.t0 + delay + dur > now ? 
 const hex = (a) => `#${a.map((v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, "0")).join("")}`;
 /** Тот же оттенок на полной яркости: один канал 255. */
 const vivid = (h) => { const x = rgb(h), m = Math.max(...x, 1); return hex(x.map((v) => (v * 255) / m)); };
+// Плата выводит 555 (CAPS_555 в espd.js): у зелёного тоже 5 бит. Тогда точные цвета, RAW565 и дизер обложек — на сетке
+// 555, а RAW565 — без дизера (каждый пиксель — ближайший уровень). Ставит страница по CAPS платы
+let board555 = false;
+export function setBoard555(on) { board555 = !!on; }
+export const isBoard555 = () => board555;
+
 /** Ближайший точный цвет RGB565 (R и B — (l << 3) | (l >> 2), G — (l << 2) | (l >> 4)): плоская заливка таким цветом
  *  не дизерится — на плате ровно она, плитки не «шумят» и не уходят зря. Для заливок; градиенты и свечение — как есть. */
 function exact565(h) {
@@ -486,7 +492,7 @@ function exact565(h) {
     const l = Math.round((v * ((1 << bits) - 1)) / 255);
     return bits === 5 ? (l << 3) | (l >> 2) : (l << 2) | (l >> 4);
   };
-  return hex([q(r, 5), q(g, 6), q(b, 5)]);
+  return hex([q(r, 5), q(g, board555 ? 5 : 6), q(b, 5)]);
 }
 
 /** Градиент: kind — "Linear" | "Radial" | "Conic", args — как у createXGradient, stops — [[доля, цвет]].
@@ -1767,7 +1773,7 @@ export function posterize(img, levels = 4) {
 
 /** Упорядоченный дизеринг (матрица Байера 4×4) до уровней RGB565 [R, G, B]: значения такие, что плата (отбрасывающая
  *  младшие биты) получает ровно выбранный уровень, а плавные переходы вместо полос дают мелкий узор. */
-export function dither(img, levels = [32, 64, 32]) {
+export function dither(img, levels = board555 ? [32, 32, 32] : [32, 64, 32]) {
   const { data: d, width: w, height: h } = img;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const t = (BAYER4[(y & 3) * 4 + (x & 3)] + 0.5) / 16, i = (y * w + x) * 4;
@@ -1888,8 +1894,8 @@ function lvEnter(c, W, H, anchor) {
 }
 /** Плоская заливка без дизера: цвет, точно представимый в RGB565 (R, B — 5 бит, G — 6), чтобы плата не рассыпала его в зерно. */
 function lv565(hex) {
-  const [r, g, b] = rgb(hex), R = r >> 3, G = g >> 2, B = b >> 3;
-  return `#${[(R << 3) | (R >> 2), (G << 2) | (G >> 4), (B << 3) | (B >> 2)].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+  const [r, g, b] = rgb(hex), R = r >> 3, G = board555 ? g >> 3 : g >> 2, B = b >> 3;
+  return `#${[(R << 3) | (R >> 2), board555 ? (G << 3) | (G >> 2) : (G << 2) | (G >> 4), (B << 3) | (B >> 2)].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
 }
 /** Залить весь экран (не только квадрат) цветом col — в единицах квадрата. */
 function lvFill(c, b, col) { c.fillStyle = lv565(col); c.fillRect(-b.ox / b.s - 1, -b.oy / b.s - 1, b.W / b.s + 2, b.H / b.s + 2); }
@@ -4808,15 +4814,26 @@ const DITHER_T = new Uint8Array([66,199,125,222,49,142,86,236,204,102,170,124,19
 const EXACT5 = new Int8Array(256).fill(-1), EXACT6 = new Int8Array(256).fill(-1);
 for (let l = 0; l < 32; l++) EXACT5[(l << 3) | (l >> 2)] = l;
 for (let l = 0; l < 64; l++) EXACT6[(l << 2) | (l >> 4)] = l;
+// Ближайший уровень 5 бит для значения 8 бит (как exact565) — RAW565 у платы 555
+const LV5 = Uint8Array.from({ length: 256 }, (_, v) => Math.round((v * 31) / 255));
 
 /** Область r кадра RGBA (ширина W) в RGB565 big-endian — ESPD_ENC_RAW565.
  *  dither (по умолчанию) — дизеринг шумом с синим спектром по абсолютным x, y кадра (стыки кусков и областей совпадают):
  *  плавный градиент не рассыпается на полосы RGB565 (R, B — 32 уровня, G — 64), а даёт мелкое зерно. Значения, точные
  *  в RGB565 (0, 255 и другие уровни сетки, EXACT5/EXACT6), не дизерятся. Уровень = floor(v·n/255 + порог): плата получает
- *  ровно его, ничего не отбрасывая. */
+ *  ровно его, ничего не отбрасывая. Плата 555 (setBoard555) — без дизера, ближайший уровень 5 бит во всех каналах. */
 export function rgb565(px, W, r, dither = true) {
   const out = new Uint8Array(r.w * r.h * 2);
   let o = 0;
+  if (board555) {  // плата 555: ближайший уровень 5 бит у всех каналов, G в 6 бит — повтором старшего, без дизера
+    for (let y = r.y; y < r.y + r.h; y++)
+      for (let i = (y * W + r.x) * 4, e = i + r.w * 4; i < e; i += 4) {
+        const g5 = LV5[px[i + 1]], v = (LV5[px[i]] << 11) | (((g5 << 1) | (g5 >> 4)) << 5) | LV5[px[i + 2]];
+        out[o++] = v >> 8;
+        out[o++] = v & 0xff;
+      }
+    return out;
+  }
   for (let y = r.y; y < r.y + r.h; y++) {
     const rr = (y & 31) << 5, rg = ((y + 7) & 31) << 5, rb = ((y + 19) & 31) << 5;
     for (let i = (y * W + r.x) * 4, e = i + r.w * 4, x = r.x; i < e; i += 4, x++) {

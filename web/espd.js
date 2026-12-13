@@ -18,6 +18,9 @@ export const FRAME_SCALE_MASK = 0x03, FRAME_SCALE_MAX = 2;
 // s = 3 — растяжение ×1.5 (480×320 из 320×213), если плата объявила CAPS_SCALE_3_2 в CAPS.encMask (бит 7 — не
 // кодировка; прошивка 0.7+, ILI9486 3.5")
 export const FRAME_SCALE_3_2 = 3, CAPS_SCALE_3_2 = 0x80;
+// Плата выводит 555 (зелёный 5 бит, как R и B; прошивка ESPD_555): RAW565 и точные цвета скинов — на сетке 555
+// без дизера (scenes.setBoard555). Бит 6 CAPS.encMask — не кодировка
+export const CAPS_555 = 0x40;
 /** Сторона кадра, который шлёт страница, для стороны экрана n при растяжении s (FRAME.flags) — как proto.scaled_src */
 export const scaledSrc = (n, s) => (s === FRAME_SCALE_3_2 ? Math.floor(n * 2 / 3) : n >> s);
 export const ACK_OK = 0, ACK_DECODE_ERROR = 1, ACK_DROPPED = 2, ACK_RX_ERROR = 3;
@@ -226,6 +229,32 @@ export class StreamParser {
   }
 }
 
+// ---------- отладка: последние кадры, ушедшие на плату ----------
+// Проверка точности пикселей на плате (esp3: docs/c6_pixel_accuracy.md): снятый JPEG вшивается в тестовую прошивку
+// tft35c6test (host/tools/c6_frame_h.py) и там декодируется разными способами. В консоли DevTools: espdFrames() —
+// список, espdSaveFrame(i) — скачать кадр i (по умолчанию последний). Имя файла — место, размер, кодировка и флаги
+// FRAME: espd_x0_y0_320x213_e1_f3.jpg. Остановить трансляцию, когда на экране платы виден дефект: последний кадр —
+// тот, что на экране.
+const RECENT_MAX = 8;
+const recentFrames = [];
+function keepFrame(payload, w, h, enc, flags, x, y) {
+  recentFrames.push({ t: new Date(), payload: payload.slice(), w, h, enc, flags, x, y });
+  if (recentFrames.length > RECENT_MAX) recentFrames.shift();
+}
+globalThis.espdFrames = () => console.table(recentFrames.map((f, i) => ({
+  i, time: f.t.toLocaleTimeString(), x: f.x, y: f.y, w: f.w, h: f.h, enc: f.enc, flags: f.flags, bytes: f.payload.length,
+})));
+globalThis.espdSaveFrame = (i = recentFrames.length - 1) => {
+  const f = recentFrames[i];
+  if (!f) return "кадров нет";
+  const jpeg = f.enc === ENC_JPEG, a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([f.payload], { type: jpeg ? "image/jpeg" : "application/octet-stream" }));
+  a.download = `espd_x${f.x}_y${f.y}_${f.w}x${f.h}_e${f.enc}_f${f.flags}.${jpeg ? "jpg" : "bin"}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  return a.download;
+};
+
 /** Общая часть связи: HELLO/CAPS, ACK-окно, STATS, Wi-Fi-команды. Пара к host/espdisp/link.py (BaseLink).
  *  Подклассы: SerialLink (USB, Web Serial) и WsLink (Wi-Fi через мост start_web.py). */
 class BaseLink {
@@ -400,6 +429,7 @@ export class SerialLink extends BaseLink {
   /** Кадр w×h в (x, y) экрана: весь экран — x = y = 0, сцены шлют только изменившиеся области. */
   async sendFrame(frameId, payload, w, h, enc, flags = 0, x = 0, y = 0) {
     const pkt = build(FRAME, payload, { frameId, x, y, w, h, enc, flags });
+    keepFrame(payload, w, h, enc, flags, x, y);
     this.inflight.set(frameId & 0xffff, performance.now());
     await this.send(pkt);
     return pkt.length;
@@ -491,6 +521,7 @@ export class WsLink extends BaseLink {
   async sendFrame(frameId, payload, w, h, enc, flags = 0, x = 0, y = 0) {
     const cnt = Math.max(1, Math.ceil(payload.length / UDP_FRAG));
     if (cnt > 255) throw new Error("кадр слишком велик для UDP");
+    keepFrame(payload, w, h, enc, flags, x, y);
     this.inflight.set(frameId & 0xffff, performance.now());
     // Темп фрагментов (CAPS.udp_pace) выдерживает мост start_web.py: таймеры фоновой вкладки Chrome урезает
     // до раза в секунду и реже — с паузами здесь кадр уходил секундами

@@ -515,6 +515,9 @@ const linkLabel = () => (link?.kind === "wifi" ? `Wi-Fi ${link.name}` : "USB");
 // Размер экрана платы — только из CAPS: подписи поворота, холст превью (1:1, мелкие экраны — ×2)
 function applyCaps(c) {
   caps = c;
+  const b555 = !!(c.encMask & espd.CAPS_555);  // плата выводит 555: RAW и точные цвета — на сетке 555, без дизера
+  if (b555 !== scenes.isBoard555()) log(b555 ? "плата в режиме 555: RAW и цвета сцен — 555 без дизера" : "плата в режиме 565");
+  scenes.setBoard555(b555);
   matchDisplay(c);
   sizeOut(c.width, c.height);
   for (const rot of rotSels) {
