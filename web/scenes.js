@@ -3875,224 +3875,318 @@ const LV_LOGLIT = ["#4a2410", "#6e3314", "#96451a"].map(lv565);
 const LV_EMBER = ["#7a1a08", "#d8480f", "#ff9a26"].map(lv565);
 const [LV_BARK, LV_BARK_D, LV_RING, LV_RING_D] = ["#2b170d", "#150a05", "#b9763a", "#7a4220"].map(lv565);
 
-// ---------- «Плазма»: плазменный шар на столе ----------
-// Геометрия — по клеткам 3×3 LV-единицы: на 240×240 клетка ровно 3 px, на 480×320 квадрат 320 px масштабируется
-// ровно 4/3 и клетка выходит ровно 4 px. Блоки целые на обоих экранах, края не «плывут».
-// Движется только шар — рамка 112×128 px на 240×240 (24,9 % экрана) и 160×160 на 480×320 (16,7 %): это не «видео»,
-// страница шлёт её одним JPEG (≈2,8 и 5,0 КБ на кадр). Декод на плате 12,2 и 21,8 мс — 37 % и 65 % при 30 кадрах/с.
-const PL_CELL = 3;                                  // LV-единицы на клетку
-const PL_CX = 40, PL_CY = 31, PL_RAD = 16;          // шар: центр и радиус в клетках
-const PL_DESK = 61;                                 // первая строка стола (клетки)
-const PL_REACH = PL_RAD + 2.6;                      // ореол за ободом стекла: дальше ничего не меняется
-const PL_ROOM = { wall: lv565("#080810"), stripe: lv565("#101020"), base: lv565("#202030"), desk: lv565("#381808"),
-  deskTop: lv565("#683810"), deskEdge: lv565("#200800") };
-const PL_STAND = { body: lv565("#182030"), edge: lv565("#303848"), base: lv565("#101820"), baseTop: lv565("#283848") };
-const PL_GLASS = [null, "#080018", "#100030", "#180848", "#406088"].map((h) => (h ? lv565(h) : null));  // 1 тёмное стекло … 4 обод
-const PL_PROP = { red: lv565("#ff2820"), cyan: lv565("#00c8ff"), gold: lv565("#ffb000"), green: lv565("#00ff98"),
-  copper: lv565("#ff5810"), paper: lv565("#e8e0d0"), wood: lv565("#683810"), mugRim: lv565("#882808") };
-/** Палитры разряда: у каждого цвета хотя бы один канал 255 — на TN-панели ILI9486 приглушённое выцветает. */
+// «Плазма» v2 — стеклянный шар с нитями разряда на столе. Черновик по DESIGN.md.
+// Отличие от версии в проекте: не клетки, а гладкие кривые и объём; у каждого экрана своя раскладка.
+// IPS: свечение слоями, градиенты, полупрозрачность. TN: объём 3–4 плоскими ступенями, нити и обод — полным цветом,
+// приглушённое — точками. Движется только шар: рамка в бюджете 30 кадров/с на обеих платах.
 const PL_HUES = {
-  ion: { a: "#00f0f0", b: "#8818ff" },     // бирюза + фиолетовый
-  neon: { a: "#ff00f0", b: "#8818ff" },    // пурпур + фиолетовый
-  amber: { a: "#ffb000", b: "#ff4000" },   // янтарь + оранжевый (тепло камина)
-  mint: { a: "#00ff98", b: "#00b0ff" },    // мята + голубой
+  ion: { a: "#20d6ff", b: "#8a3cff" },     // бирюза + фиолетовый
+  neon: { a: "#ff45d8", b: "#7a2bff" },    // пурпур + фиолетовый
+  amber: { a: "#ffb03a", b: "#ff4a12" },   // янтарь + оранжевый
+  mint: { a: "#3cff9a", b: "#22a8ff" },    // мята + голубой
 };
 
-/** Статичная часть шара — клетки ореола и стекла, считаются один раз и лежат в mem:
- *  [x, y, уровень (0 — ореол, 1…4 — стекло), «шум» узора ореола, расстояние за обод]. */
-function plOrbCells() {
-  const out = [];
-  for (let dy = -(PL_RAD + 3); dy <= PL_RAD + 3; dy++) {
-    for (let dx = -(PL_RAD + 3); dx <= PL_RAD + 3; dx++) {
-      const rr = Math.hypot(dx, dy);
-      if (rr > PL_REACH) continue;
-      if (rr > PL_RAD) out.push([PL_CX + dx, PL_CY + dy, 0, lvRnd(dx * 3.7 + dy * 11.3 + 5), rr - PL_RAD]);
-      else if (rr > PL_RAD - 0.75) out.push([PL_CX + dx, PL_CY + dy, 4, 0, 0]);
-      else if (rr > PL_RAD - 2.2) out.push([PL_CX + dx, PL_CY + dy, 3, 0, 0]);
-      else out.push([PL_CX + dx, PL_CY + dy, 1, 0, 0]);
-    }
+/** Раскладка: у каждого экрана своя. Широкий — шар слева от центра, справа кружка и книги, стол во всю ширину. */
+function plLayout(W, H) {
+  if (W > H * 1.2) {
+    const cx = Math.round(W * 0.35), cy = Math.round(H * 0.475);
+    return { wide: true, cx, cy, R: 64, box: 72, desk: Math.round(H * 0.7875),
+      books: [[46, 236, 84, 9], [43, 227, 90, 9], [50, 218, 76, 9]], mug: [286, 214, 40, 38],
+      stack: [[348, 245, 50, 7], [346, 238, 54, 7]],
+      shelf: [296, 470, 124], shelfBooks: [[306, 40, 12, "#22323f"], [320, 44, 13, "#4a1c17"],
+        [335, 36, 11, "#4f3a12"], [348, 42, 14, "#1c2a38"], [364, 38, 10, "#3a2438"]] };
   }
-  return out;
+  const S = Math.min(W, H), k = S / 240;
+  const cx = Math.round(W / 2 / 8) * 8, cy = Math.round((H * 0.4) / 8) * 8, R = Math.round(S * 0.2);
+  return { wide: false, cx, cy, R, box: R + Math.round(S * 0.033), desk: Math.round(H * 0.7625),
+    books: [[30, 176, 44, 7], [28, 169, 48, 7], [33, 162, 38, 7]], mug: [170, 157, 27, 26], stack: [],
+    shelf: null, shelfBooks: [], k };
 }
 
-/** Заставка «Плазма»: стеклянный шар на подставке посреди тёмной комнаты, внутри — нити разряда.
- *  Вся картинка — клетки 3×3 (см. выше); приглушённое (ореол, свет на столе) — узором из полного цвета,
- *  заливки — точными уровнями RGB565 (lv565), поэтому плата их не дизерит. */
-function drawPlasma(c, st, p = {}, th, W, H, mem = {}) {
-  const now = st.now, red = p.$motion === "reduced";
+/** Точка кубической кривой; нить рисуется ломаной — кривые контекста в заглушке тестов не нужны. */
+function plBez(p0, p1, p2, p3, t) {
+  const u = 1 - t, a = u * u * u, b = 3 * u * u * t, d = 3 * u * t * t, e = t * t * t;
+  return [a * p0[0] + b * p1[0] + d * p2[0] + e * p3[0], a * p0[1] + b * p1[1] + d * p2[1] + e * p3[1]];
+}
+
+function plPath(c, pts) {
+  c.beginPath();
+  for (let i = 0; i < pts.length; i++) (i ? c.lineTo : c.moveTo).call(c, Math.round(pts[i][0]), Math.round(pts[i][1]));
+}
+
+/** Ореол точками: приглушённое на TN — узором из полного цвета, а не серым. */
+function plDots(c, cx, cy, r, col, dens, size) {
+  const n = Math.max(10, Math.round((Math.PI * 2 * r) / 3));
+  c.fillStyle = col;
+  for (let i = 0; i < n; i++) {
+    if (lvRnd(i * 7.31 + r) > dens) continue;
+    const a = (i / n) * Math.PI * 2;
+    c.fillRect(Math.round(cx + Math.cos(a) * r - size / 2), Math.round(cy + Math.sin(a) * r - size / 2), size, size);
+  }
+}
+
+const PD_C = 6800;   // цикл разряда, мс
+
+/** Заставка «Плазма»: стеклянный шар на столе, внутри — бегущие нити разряда.
+ *  В отличие от клеточной версии — гладкие кривые, объём и свечение; у каждого экрана своя раскладка.
+ *  IPS: свечение слоями, градиенты, полупрозрачность. TN: объём 3–4 плоскими ступенями, нити и обод — полным цветом,
+ *  приглушённое — точками. Движется только шар: рамка уже выровнена по плиткам 16×16 и укладывается в бюджет
+ *  30 кадров/с на обеих платах (замер стенда: плата 59 % и 57 %, канал 16 % и 56 %). Всё вне рамки —
+ *  стена, стол, книги, кружка, полка, подставка и статичный ореол — уходит один раз.
+ */
+function plDraw(c, st, p, th, W, H, mem) {
+  // скорость: 70…500 % шагом 10 % (44 положения ползунка); время сцены масштабируется целиком —
+  // нити, огоньки, ответвления, искры, дымка, дыхание, разряды и всплески. Темп кадров задаёт fps.
+  const sp = Math.min(500, Math.max(70, Math.round((+p.speed || 100) / 10) * 10)) / 100;
+  const now = st.now * sp, red = reduced(p), L = plLayout(W, H), tn = Math.min(W, H) >= 320;
   const hue = PL_HUES[p.hue] ?? PL_HUES.ion;
-  const A = lv565(hue.a), B = lv565(hue.b), HOT = "#ffffff";
-  const fps = lvFpsOf(p, Math.min(60, Math.max(1, Math.round(+p.fps || 30))));
-  const b = lvEnter(c, W, H);
-  const rect = (x, y, w, h, col) => { c.fillStyle = col; c.fillRect(x * PL_CELL, y * PL_CELL, w * PL_CELL, h * PL_CELL); };
-  const cell = (x, y, col) => rect(x, y, 1, 1, col);
+  const A = exact565(hue.a), B = exact565(hue.b);
+  const WIRE = exact565(mix(A, "#ffffff", 0.55)), CORE = exact565(mix(A, "#ffffff", 0.88));
+  const R = L.R, cx = L.cx, cy = L.cy, fps = lvFpsOf(p, Math.min(30, Math.max(10, Math.round(+p.fps || 30))));
 
-  // видимые клетки: на 480×320 квадрат 320 px по центру, и по бокам видно ещё по 20 клеток
-  const c0 = Math.floor(-b.ox / b.s / PL_CELL) - 1, c1 = Math.ceil((b.W - b.ox) / b.s / PL_CELL) + 1;
-  const r1 = Math.ceil((b.H - b.oy) / b.s / PL_CELL) + 1;
+  // фаза: разряд раз в ~7 с (часть циклов пропускается), дыхание яркости
+  const ph = (now + 1900) / PD_C, cyc = Math.floor(ph), lok = (ph - cyc) * PD_C;
+  const burst = red || lvRnd(cyc * 2.71) > 0.72 ? 0 : Math.max(0, 1 - lok / 340) * (0.6 + 0.4 * lvRnd(cyc * 3.71));
+  const life = 0.75 + 0.25 * Math.sin(now / 1600) * Math.sin(now / 4100 + 1.3);
+  // второй масштаб времени: редкий «всплеск» раз в 30–60 с (часть циклов пропускается) — нити ярче, искр больше
+  const sgPh = (now + 700) / 30000, scyc = Math.floor(sgPh), su = (sgPh - scyc) * 30000;
+  const surge = red || lvRnd(scyc * 5.77) > 0.45 ? 0 : Math.max(0, 1 - Math.abs(su - 800) / 800) * (0.7 + 0.3 * lvRnd(scyc * 9.13));
 
-  // ---- комната: стена в полоску, плинтус, стол (статика — страница её не пересылает)
-  rect(c0, 0, c1 - c0, PL_DESK, PL_ROOM.wall);
-  for (let x = c0 - (((c0 % 8) + 8) % 8); x < c1; x += 8) rect(x, 0, 1, PL_DESK - 1, PL_ROOM.stripe);
-  rect(c0, PL_DESK - 1, c1 - c0, 1, PL_ROOM.base);
-  rect(c0, PL_DESK, c1 - c0, r1 - PL_DESK, PL_ROOM.desk);
-  rect(c0, PL_DESK, c1 - c0, 1, PL_ROOM.deskTop);
-  rect(c0, PL_DESK + 1, c1 - c0, 1, PL_ROOM.deskEdge);
-  // свет шара на столе — узором из полного цвета: приглушённая заливка на TN пропадает
-  for (let y = PL_DESK + 1; y < PL_DESK + 10; y++) {
-    for (let x = PL_CX - 17; x <= PL_CX + 17; x++) {
-      const dx = (x - PL_CX) / 17, dy = (y - PL_DESK - 1) / 9, q = dx * dx + dy * dy;
-      if (q > 1 || lvRnd(x * 13.7 + y * 3.1) < 0.3 + q * 0.8) continue;
-      cell(x, y, A);
+  // ---- комната: стена, стол, реквизит (статика)
+  if (tn) {
+    c.fillStyle = exact565("#05050b"); c.fillRect(0, 0, W, L.desk);
+    c.fillStyle = exact565("#2a1409"); c.fillRect(0, L.desk, W, H - L.desk);
+  } else {
+    c.fillStyle = lvLinear(c, 0, 0, 0, L.desk, [[0, "#010104"], [1, "#0b0b16"]], "#05050b");
+    c.fillRect(0, 0, W, L.desk);
+    c.fillStyle = lvLinear(c, 0, L.desk, 0, H, [[0, "#331a0b"], [1, "#120904"]], "#24120a");
+    c.fillRect(0, L.desk, W, H - L.desk);
+  }
+  c.fillStyle = exact565("#ff5a00"); c.fillRect(0, L.desk, W, 2);          // кромка стола: тёплая, полным цветом
+  c.fillStyle = exact565("#2a1409"); c.fillRect(0, L.desk + 2, W, 3);
+  // книги слева
+  for (let i = 0; i < L.books.length; i++) {
+    const [bx, by, bw, bh] = L.books[i], col = exact565(["#12323f", "#4a1c17", "#4f3a12"][i]);
+    c.fillStyle = "rgba(0,0,0,0.55)";
+    c.beginPath(); c.ellipse(bx + bw / 2, L.desk + 2, bw / 2 + 2, 3, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = tn ? col : lvLinear(c, 0, by, 0, by + bh, [[0, mix(col, "#ffffff", 0.22)], [1, mix(col, "#000000", 0.6)]], col);
+    c.beginPath(); c.roundRect(bx, by, bw, bh, 2); c.fill();
+  }
+  // кружка справа
+  c.fillStyle = "rgba(0,0,0,0.55)";
+  c.beginPath(); c.ellipse(L.mug[0] + L.mug[2] / 2, L.desk + 2, L.mug[2] / 2 + 3, 3, 0, 0, Math.PI * 2); c.fill();
+  c.fillStyle = tn ? exact565("#7a3416") : lvLinear(c, L.mug[0], 0, L.mug[0] + L.mug[2], 0, [[0, "#5a2410"], [0.45, "#8f4220"], [1, "#4e1d0d"]], "#7a3416");
+  c.beginPath(); c.roundRect(L.mug[0], L.mug[1], L.mug[2], L.mug[3], 4); c.fill();
+  c.strokeStyle = exact565("#7a3416"); c.lineWidth = Math.max(2, L.mug[2] * 0.09);
+  c.beginPath(); c.arc(L.mug[0] + L.mug[2] + 1, L.mug[1] + L.mug[3] * 0.45, L.mug[2] * 0.24, -1.25, 1.25); c.stroke();
+  c.fillStyle = "#0d0603";
+  c.beginPath(); c.ellipse(L.mug[0] + L.mug[2] / 2, L.mug[1] + 2, L.mug[2] / 2 - 2, 3, 0, 0, Math.PI * 2); c.fill();
+  // стопка книг справа (только широкий экран)
+  for (let i = 0; i < L.stack.length; i++) {
+    const [bx, by, bw, bh] = L.stack[i], col = exact565(["#4f3a12", "#12323f"][i]);
+    c.fillStyle = "rgba(0,0,0,0.55)";
+    c.beginPath(); c.ellipse(bx + bw / 2, L.desk + 2, bw / 2 + 2, 3, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = col; c.beginPath(); c.roundRect(bx, by, bw, bh, 2); c.fill();
+  }
+
+  // полка на стене справа (широкий экран): держит правую половину кадра
+  if (L.shelf) {
+    const [sx0, sx1, sy] = L.shelf;
+    c.fillStyle = exact565("#4a2410"); c.fillRect(sx0, sy, sx1 - sx0, 4);
+    c.fillStyle = exact565("#ff5a00"); c.fillRect(sx0, sy, sx1 - sx0, 2);   // кромка полки ловит свет
+    c.fillStyle = exact565("#2a1409"); c.fillRect(sx0, sy + 4, sx1 - sx0, 3);
+    for (const [bx, bh, bw, col] of L.shelfBooks) {
+      c.fillStyle = exact565(col);
+      c.fillRect(bx, sy - bh, bw, bh);
+      c.fillStyle = "#000000"; c.fillRect(bx + bw - 2, sy - bh, 2, bh);
+    }
+    c.fillStyle = exact565("#4f3a12");   // корешок изнутри подсвечен
+    c.fillRect(L.shelfBooks[1][0] + 1, sy - L.shelfBooks[1][1] + 6, 2, L.shelfBooks[1][1] - 12);
+  }
+
+  // ---- свет шара: IPS — градиенты, TN — точки (приглушённое узором)
+  if (p.glow !== false) {
+    if (tn) {
+      plDots(c, cx, cy, R + 6, A, 0.5, 2);
+      plDots(c, cx, cy, R + 14, A, 0.3, 2);
+      plDots(c, cx, cy, R + 26, B, 0.16, 2);
+      // свет на столе — редкие точки цвета разряда
+      for (let i = 0; i < 46; i++) {
+        const an = lvRnd(i * 3.7) * Math.PI;
+        const rx = R * 1.6 * lvRnd(i * 5.1 + 2), ry = R * 0.34 * lvRnd(i * 7.3 + 4);
+        c.fillStyle = i % 3 ? A : B;
+        c.fillRect(Math.round(cx + Math.cos(an) * rx), Math.round(L.desk + 10 + Math.sin(an) * ry), 2, 2);
+      }
+    } else {
+      c.fillStyle = lvRadial(c, cx, cy, R * 4.6, [[0, rgba(A, 0.34)], [0.18, rgba(A, 0.16)],
+        [0.45, rgba(B, 0.07)], [1, rgba(B, 0)]], "rgba(0,0,0,0)");
+      c.beginPath(); c.arc(cx, cy, R * 4.6, 0, Math.PI * 2); c.fill();
+      if (!L.wide) {   // на широком экране вспышка на столе вышла бы из бюджета рамки
+        c.fillStyle = lvRadial(c, cx, L.desk + 12, R * 1.2, [[0, rgba(A, 0.20 + 0.34 * burst)],
+          [0.45, rgba(A, 0.06 + 0.12 * burst)], [1, rgba(A, 0)]], "rgba(0,0,0,0)");
+        c.beginPath(); c.ellipse(cx, L.desk + 12, R * 1.17, 13 + 2 * burst, 0, 0, Math.PI * 2); c.fill();
+      }
     }
   }
 
-  // ---- реквизит на столе: книги слева, кружка справа
-  for (const [x, y, w, col] of [[4, 60, 10, PL_PROP.cyan], [4, 59, 10, PL_PROP.cyan], [5, 58, 9, PL_PROP.red],
-    [5, 57, 9, PL_PROP.red], [6, 56, 8, PL_PROP.gold], [6, 55, 8, PL_PROP.gold]]) {
-    rect(x, y, w, 1, col);
-    cell(x + w - 1, y, PL_ROOM.deskEdge);
+  // ---- подставка
+  const standTop = cy + R - 4;
+  if (tn) c.fillStyle = exact565("#141a26");
+  else c.fillStyle = lvLinear(c, cx - R * 0.45, 0, cx + R * 0.45, 0, [[0, "#080b11"], [0.4, "#232c3d"], [1, "#070a10"]], "#141a26");
+  c.beginPath();
+  c.moveTo(cx - R * 0.19, standTop); c.lineTo(cx + R * 0.19, standTop);
+  c.lineTo(cx + R * 0.44, L.desk); c.lineTo(cx - R * 0.44, L.desk); c.closePath(); c.fill();
+  c.fillStyle = exact565(tn ? "#2b3549" : "#18202e");
+  c.beginPath(); c.roundRect(cx - R * 0.56, L.desk - 7, R * 1.12, 8, 2); c.fill();
+  c.fillStyle = A; c.fillRect(cx + Math.round(R * 0.3), L.desk - 3, 3, 3);   // светодиод
+
+  // ---- стекло
+  if (tn) {
+    // объём тремя плоскими ступенями
+    c.fillStyle = exact565("#06030f"); c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.fill();
+    c.fillStyle = exact565("#0c0620"); c.beginPath(); c.arc(cx, cy, R * 0.84, 0, Math.PI * 2); c.fill();
+    c.fillStyle = exact565("#140a33"); c.beginPath(); c.arc(cx, cy, R * 0.52, 0, Math.PI * 2); c.fill();
+  } else {
+    c.save(); c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.clip();
+    c.fillStyle = lvRadial(c, cx, cy, R, [[0, "#1b0e3c"], [0.5, "#0b051e"], [1, "#040209"]], "#090417");
+    c.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+    c.restore();
   }
-  cell(7, 55, PL_PROP.paper); cell(10, 55, PL_PROP.paper);
-  rect(63, 56, 6, 4, PL_PROP.copper);
-  rect(63, 56, 6, 1, PL_PROP.mugRim);
-  rect(69, 57, 1, 2, PL_PROP.copper);
-  cell(61, 60, PL_ROOM.deskEdge); cell(62, 60, PL_ROOM.deskEdge); cell(70, 60, PL_ROOM.deskEdge);
+  c.strokeStyle = tn ? WIRE : "rgba(150,180,230,0.5)";
+  c.lineWidth = Math.max(1.5, R * 0.03);
+  c.beginPath(); c.arc(cx, cy, R - c.lineWidth / 2, 0, Math.PI * 2); c.stroke();
 
-  // ---- только на 480×320: рама с ночным небом слева и полка с кактусом справа
-  rect(-18, 12, 12, 16, PL_PROP.wood);
-  rect(-17, 13, 10, 14, PL_ROOM.wall);
-  for (let y = 15; y < 26; y++) {
-    for (let x = -16; x < -8; x++) {
-      if (Math.hypot(x + 12.4, y - 19.5) < 3.2 && Math.hypot(x + 11.2, y - 18.6) > 3) cell(x, y, "#ffffff");
-    }
-  }
-  cell(-15, 25, "#ffffff"); cell(-11, 24, PL_PROP.gold); cell(-9, 16, PL_PROP.cyan);
-  rect(84, 34, 15, 1, PL_PROP.wood);
-  rect(88, 30, 5, 4, PL_PROP.copper);
-  rect(89, 22, 4, 8, PL_PROP.green); rect(87, 26, 2, 2, PL_PROP.green); rect(93, 24, 2, 2, PL_PROP.green);
-  rect(84, 35, 15, 1, PL_ROOM.deskEdge);
-
-  // ---- кабель питания от подставки вправо по столу
-  for (let x = 46; x < c1 + 1; x++) {
-    const y = 63 + Math.round(Math.sin((x - 46) / 11) * 1.6 + (x - 46) * 0.035);
-    cell(x, y, PL_STAND.base);
-    if (x % 7 !== 3) cell(x, y + 1, PL_STAND.edge);
-  }
-
-  // ---- подставка (статика, кроме верхней части — она внутри рамки движения)
-  rect(PL_CX - 3, 47, 7, 9, PL_STAND.body);
-  rect(PL_CX - 3, 47, 1, 9, PL_STAND.edge);
-  rect(PL_CX - 7, 55, 15, 6, PL_STAND.base);
-  rect(PL_CX - 7, 55, 15, 1, PL_STAND.baseTop);
-  cell(PL_CX + 4, 58, A);
-
-  // ---- фаза: разряд раз в 5–9 с (сдвиг начала цикла — от номера цикла); «жизнь» — общая яркость нитей
-  const cyc = Math.floor((now + 2300) / 7000), jit = (lvRnd(cyc * 1.37) - 0.5) * 3200;
-  const lok = (((now + 2300) % 7000) - jit + 7000) % 7000;
-  const burst = red ? 0 : Math.max(0, 1 - lok / 300) * (0.6 + 0.4 * lvRnd(cyc * 3.71));
-  const life = 0.72 + 0.28 * Math.sin(now / 1450) * Math.sin(now / 3900 + 1.1);
-
-  // ---- ореол и стекло: клетки готовы в mem; при разряде ореол вспыхивает и уплотняется
-  for (const [x, y, lv, noise, k] of (mem.pl ??= plOrbCells())) {
-    if (lv) { cell(x, y, PL_GLASS[lv]); continue; }
-    const den = burst > 0.2 ? (k < 1.4 ? 1 : 2) : (k < 1.4 ? 2 : 4);
-    if (noise > 1 / den) continue;
-    cell(x, y, burst > 0.2 ? (k < 1.4 ? HOT : A) : A);
-  }
-
-  // ---- электрод: белое ядро, кольца свечения, дальнее — узором
-  const coreR = 1.2 + 0.6 * life;
-  for (let dy = -9; dy <= 9; dy++) {
-    for (let dx = -9; dx <= 9; dx++) {
-      const rr = Math.hypot(dx, dy);
-      let col = rr <= coreR ? HOT : rr <= coreR + 1.4 ? A : rr <= 4.5 ? PL_GLASS[3] : rr <= 7 ? PL_GLASS[2] : null;
-      if (!col && rr <= 9 && lvRnd(dx * 5.1 + dy * 7.3 + Math.floor(now / 420) * 0.37) > 0.55) col = A;
-      if (col) cell(PL_CX + dx, PL_CY + dy, col);
-    }
-  }
-
-  // ---- нити разряда: из ядра к стеклу, качаются по длине; яркость мерцает, часть нитей почти погашена
-  const N = lvClamp(Math.round(+p.arcs || 6), 3, 10);
-  const rot = now * 0.000042, span = PL_RAD - 1.2;
+  // ---- нити разряда
+  const N = Math.max(3, Math.min(10, Math.round(+p.arcs || 6))), spin = now * 0.00007;
+  c.lineCap = "round"; c.lineJoin = "round";
   for (let i = 0; i < N; i++) {
     if (red && i % 2) continue;
-    const sd = i * 37.7 + 5;
-    const wob = Math.sin(now / 2200 + sd) * 0.1 + Math.sin(now / 4900 + sd * 1.7) * 0.06;
-    const ang = rot + (i / N) * LV_TAU + wob + (lvRnd(sd) - 0.5) * 0.45;
-    const flick = 0.5 + 0.5 * Math.sin(now / (380 + 240 * lvRnd(sd + 1)) + lvRnd(sd + 2) * LV_TAU);
-    const alive = 0.45 * life + 0.55 * flick;
-    const dim = alive < 0.34, hot = burst > 0.25 || alive > 0.86;
-    const ca = Math.cos(ang), sa = Math.sin(ang), steps = Math.round(span);
-    for (let q = 1; q <= steps; q++) {
-      const t = q / steps;
-      const lat = (Math.sin(t * 3.3 + now / 780 + sd) * 2.2 + Math.sin(t * 6.9 - now / 470 + sd * 2) * 0.8) * t;
-      if (dim && (q & 1)) continue;
-      const spark = lvRnd(Math.floor(now / 60) + i * 17.3 + q * 5.7);   // искра бежит по нити
-      let col = t < 0.5 ? (alive > 0.62 ? HOT : A) : (q & 1) ? B : A;
-      if (spark > 0.82 || hot) col = HOT;
-      const x = Math.round(PL_CX + ca * t * span - sa * lat), y = Math.round(PL_CY + sa * t * span + ca * lat);
-      cell(x, y, col);
-      // к ядру нить толще (две клетки), к стеклу — одна: так она читается с расстояния
-      if (!dim && t < 0.62) {
-        const nx = Math.round(-sa) || (Math.abs(sa) > 0.4 ? 0 : 1), ny = Math.round(ca);
-        cell(x + nx, y + ny, col);
+    const sd = i * 41.3 + 7;
+    const ang = spin + (i / N) * Math.PI * 2 + Math.sin(now / 2600 + sd) * 0.18 + (lvRnd(sd) - 0.5) * 0.4;
+    const reach = R * (0.9 - lvRnd(sd + 1) * 0.07);
+    const swirl = Math.sin(now / 900 + sd) * 0.5 + Math.sin(now / 2300 + sd * 2.1) * 0.35;
+    const ca = Math.cos(ang), sa = Math.sin(ang), nx = -sa, ny = ca;
+    const p1 = [cx + ca * reach * 0.34 + nx * swirl * R * 0.42, cy + sa * reach * 0.34 + ny * swirl * R * 0.42];
+    const p2 = [cx + ca * reach * 0.7 + nx * swirl * R * 0.19, cy + sa * reach * 0.7 + ny * swirl * R * 0.19];
+    const tip = [cx + ca * reach, cy + sa * reach], pts = [];
+    for (let q = 0; q <= 18; q++) pts.push(plBez([cx, cy], p1, p2, tip, q / 18));
+    const bright = 0.45 + 0.55 * Math.max(0, Math.sin(now / (420 + 320 * lvRnd(sd + 2)) + lvRnd(sd + 3) * Math.PI * 2));
+    const k = burst > 0.15 ? 1 : Math.min(1, (0.32 + 0.68 * bright) * (1 + 0.85 * surge));
+    if (tn) {
+      c.strokeStyle = A; c.lineWidth = Math.max(3, R * 0.07); plPath(c, pts); c.stroke();
+      c.strokeStyle = WIRE; c.lineWidth = Math.max(1.6, R * 0.033); plPath(c, pts); c.stroke();
+      c.strokeStyle = "#ffffff"; c.lineWidth = 1; plPath(c, pts); c.stroke();
+    } else {
+      for (const [w, col] of [[R * 0.27, rgba(A, 0.05 * k)], [R * 0.135, rgba(A, 0.11 * k)],
+        [R * 0.054, rgba(WIRE, 0.5 * k)], [1, rgba(burst > 0.15 ? "#ffffff" : CORE, 0.95)]]) {
+        c.strokeStyle = col; c.lineWidth = w; plPath(c, pts); c.stroke();
       }
     }
-    if (!dim) {   // касание стекла — яркое пятно на ободе
-      const ex = Math.round(PL_CX + ca * (PL_RAD - 0.6)), ey = Math.round(PL_CY + sa * (PL_RAD - 0.6));
-      cell(ex, ey, hot ? HOT : A);
-      if (alive > 0.7) cell(ex + Math.round(ca), ey + Math.round(sa), hot ? HOT : A);
-    }
-    if (!dim && !red && alive > 0.55) {   // короткое ответвление
-      const t0 = 0.45 + 0.2 * lvRnd(sd + 3), br = ang + (i % 2 ? 0.8 : -0.8);
-      for (let q = 1; q <= 4; q++) {
-        if ((q & 1) && lvRnd(sd + q) > 0.5) continue;
-        const rr = (t0 + q * 0.07) * span;
-        cell(Math.round(PL_CX + Math.cos(br) * rr - Math.sin(br) * 1.5),
-          Math.round(PL_CY + Math.sin(br) * rr + Math.cos(br) * 1.5), B);
-      }
+    const u = (now / (850 + 450 * lvRnd(sd + 4)) + lvRnd(sd + 5)) % 1;   // бегущий огонёк
+    const hp = plBez([cx, cy], p1, p2, tip, u);
+    c.fillStyle = tn ? "#ffffff" : rgba("#ffffff", 0.9);
+    c.beginPath(); c.arc(Math.round(hp[0]), Math.round(hp[1]), tn ? 2 : 2.2, 0, Math.PI * 2); c.fill();
+    if (!tn) { c.fillStyle = rgba(A, 0.3 * k); c.beginPath(); c.arc(hp[0], hp[1], 5, 0, Math.PI * 2); c.fill(); }
+    // ответвление
+    if (!red && i % 2 === 0 && bright > 0.55) {
+      const t0 = 0.42 + 0.16 * lvRnd(sd + 6), base0 = plBez([cx, cy], p1, p2, tip, t0);
+      const side = (Math.sin(now / 1300 + sd) > 0 ? 1 : -1) * (0.5 + 0.5 * lvRnd(sd + 7));
+      const bp = plBez([cx, cy], p1, p2, tip, Math.min(0.96, t0 + 0.22));
+      const mid = [(base0[0] + bp[0]) / 2 + nx * side * R * 0.24, (base0[1] + bp[1]) / 2 + ny * side * R * 0.24];
+      const br = [];
+      for (let q = 0; q <= 6; q++) { const t = q / 6; br.push([base0[0] + (mid[0] - base0[0]) * t * 1.2, base0[1] + (mid[1] - base0[1]) * t * 1.2]); }
+      c.strokeStyle = tn ? WIRE : rgba(WIRE, 0.5 * k); c.lineWidth = tn ? 2 : 1.2; plPath(c, br); c.stroke();
     }
   }
 
-  // ---- пылинки, освещённые разрядом: медленно облетают электрод внутри стекла
+  // ---- электрод
+  if (tn) {
+    c.fillStyle = A; c.beginPath(); c.arc(cx, cy, Math.max(4, R * 0.1), 0, Math.PI * 2); c.fill();
+    c.fillStyle = "#ffffff"; c.beginPath(); c.arc(cx, cy, Math.max(2, R * 0.045), 0, Math.PI * 2); c.fill();
+  } else {
+    c.fillStyle = lvRadial(c, cx, cy, R * (0.5 + 0.09 * life + 0.3 * burst),
+      [[0, rgba(mix(A, "#ffffff", 0.6), 0.5 * (0.65 + 0.35 * life))], [0.38, rgba(A, 0.2)], [1, rgba(B, 0)]], "rgba(0,0,0,0)");
+    c.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+    c.fillStyle = rgba(WIRE, 0.5); c.beginPath(); c.arc(cx, cy, R * 0.09 + 1, 0, Math.PI * 2); c.fill();
+    c.fillStyle = "#ffffff"; c.beginPath(); c.arc(cx, cy, R * 0.045 + 1, 0, Math.PI * 2); c.fill();
+  }
+
+  // ---- искры и пылинки внутри стекла
   if (!red) {
-    for (let i = 0; i < 7; i++) {
-      const sd = i * 53 + 11;
-      const ra = 4.5 + lvRnd(sd) * (PL_RAD - 7);
-      const an = now * (0.00016 + 0.00018 * lvRnd(sd + 1)) * (i % 2 ? 1 : -1) + lvRnd(sd + 2) * LV_TAU;
-      const x = Math.round(PL_CX + Math.cos(an) * ra), y = Math.round(PL_CY + Math.sin(an) * ra * 0.92);
-      if (Math.hypot(x - PL_CX, y - PL_CY) > PL_RAD - 1.6) continue;
-      cell(x, y, lvRnd(Math.floor(now / 260) + sd) > 0.4 ? HOT : B);
+    c.save(); c.beginPath(); c.arc(cx, cy, R - 2, 0, Math.PI * 2); c.clip();
+    for (let i = 0; i < (tn ? 5 : 7); i++) {
+      const T = 2400 + 1800 * lvRnd(i + 11), ph0 = lvRnd(i + 31);
+      const u = (now / T + ph0) % 1, cc = Math.floor(now / T + ph0);
+      const a0 = lvRnd(i * 17 + cc * 5) * Math.PI * 2, rr = R * (0.2 + lvRnd(i * 29 + cc * 3) * 0.62);
+      const sx = cx + Math.cos(a0) * rr + Math.sin(u * 7 + i) * 2.5, sy = cy + Math.sin(a0) * rr - u * R * 0.34;
+      const al = Math.sin(Math.PI * u);
+      if (tn) { c.fillStyle = "#ffffff"; if (al > 0.45) c.fillRect(Math.round(sx), Math.round(sy), 2, 2); }
+      else {
+        c.fillStyle = rgba(A, 0.22 * al); c.beginPath(); c.arc(sx, sy, 3.2, 0, Math.PI * 2); c.fill();
+        c.fillStyle = rgba("#ffffff", 0.85 * al); c.beginPath(); c.arc(sx, sy, 1.1, 0, Math.PI * 2); c.fill();
+      }
+    }
+    if (surge > 0.35) for (let i = 0; i < 3; i++) {   // всплеск: редкие искры вылетают из нитей
+      const T = 2100 + 900 * lvRnd(i + 601), ph1 = lvRnd(i + 641);
+      const u = (now / T + ph1) % 1, cc = Math.floor(now / T + ph1);
+      const a0 = lvRnd(i * 23 + cc * 7) * Math.PI * 2, rr = R * (0.25 + lvRnd(i * 31 + cc * 5) * 0.55);
+      const sx = cx + Math.cos(a0) * rr + Math.sin(u * 9 + i) * 3, sy = cy + Math.sin(a0) * rr - u * R * 0.45;
+      const al = Math.sin(Math.PI * u) * surge;
+      if (tn) { if (al > 0.4) { c.fillStyle = "#ffffff"; c.fillRect(Math.round(sx), Math.round(sy), 2, 2); } }
+      else {
+        c.fillStyle = rgba(A, 0.3 * al); c.beginPath(); c.arc(sx, sy, 3.4, 0, Math.PI * 2); c.fill();
+        c.fillStyle = rgba("#ffffff", 0.9 * al); c.beginPath(); c.arc(sx, sy, 1.3, 0, Math.PI * 2); c.fill();
+      }
+    }
+    if (!tn) for (let i = 0; i < 10; i++) {   // пылинки
+      const sd = i * 53 + 19, rr = R * (0.25 + lvRnd(sd) * 0.5);
+      const an = now * (0.00007 + 0.00009 * lvRnd(sd + 1)) * (i % 2 ? 1 : -1) + lvRnd(sd + 2) * Math.PI * 2;
+      const al = 0.25 + 0.55 * Math.abs(Math.sin(now / 1700 + sd));
+      c.fillStyle = rgba(WIRE, al * 0.5);
+      c.beginPath(); c.arc(cx + Math.cos(an) * rr, cy + Math.sin(an) * rr * 0.92, 1.1, 0, Math.PI * 2); c.fill();
+    }
+    c.restore();
+  }
+
+  // ---- разряд: ломаная от электрода к стеклу с ответвлением
+  if (burst > 0.04) {
+    const a0 = lvRnd(cyc * 5.3) * Math.PI * 2, segs = 6, ca = Math.cos(a0), sa = Math.sin(a0), pts = [[cx, cy]];
+    for (let q = 1; q <= segs; q++) {
+      const t = q / segs, rr = R * 0.92 * t;
+      const lat = (lvRnd(cyc * 7.1 + q) - 0.5) * R * 0.42 * Math.sin(t * Math.PI);
+      pts.push([cx + ca * rr - sa * lat, cy + sa * rr + ca * lat]);
+    }
+    if (tn) {
+      c.strokeStyle = A; c.lineWidth = 4; plPath(c, pts); c.stroke();
+      c.strokeStyle = "#ffffff"; c.lineWidth = 1.6; plPath(c, pts); c.stroke();
+      c.strokeStyle = A; c.lineWidth = 2;
+      c.beginPath(); c.arc(cx, cy, R - 2, 0, Math.PI * 2); c.stroke();
+    } else {
+      for (const [w, col] of [[16, rgba(A, 0.14 * burst)], [6, rgba(WIRE, 0.7 * burst)], [2.2, rgba("#ffffff", burst)]]) {
+        c.strokeStyle = col; c.lineWidth = w; plPath(c, pts); c.stroke();
+      }
+      const br = [pts[2], [pts[2][0] + (lvRnd(cyc * 3.3) - 0.5) * R * 0.7, pts[2][1] + (lvRnd(cyc * 4.1) - 0.5) * R * 0.7]];
+      c.strokeStyle = rgba(WIRE, 0.5 * burst); c.lineWidth = 2.2; plPath(c, br); c.stroke();
+      c.strokeStyle = rgba("#ffffff", 0.55 * burst); c.lineWidth = 2.2;
+      c.beginPath(); c.arc(cx, cy, R - 1, 0, Math.PI * 2); c.stroke();
     }
   }
 
-  // ---- блики на стекле: дуга сверху-слева и точка снизу-справа
-  for (let k = 0; k < 56; k++) {
-    const an = -2.52 + (k / 55) * 0.62;
-    const x = Math.round(PL_CX + Math.cos(an) * (PL_RAD - 0.35)), y = Math.round(PL_CY + Math.sin(an) * (PL_RAD - 0.35));
-    if (k % 7 === 3) cell(x, y, HOT);
-    else if (k % 3 === 0) cell(x, y, A);
-  }
-  cell(Math.round(PL_CX + Math.cos(0.8) * (PL_RAD - 1.1)), Math.round(PL_CY + Math.sin(0.8) * (PL_RAD - 1.1)), B);
+  // ---- блики на стекле (поверх всего)
+  c.lineCap = "round";
+  c.strokeStyle = tn ? "#ffffff" : "rgba(240,250,255,0.62)"; c.lineWidth = Math.max(1.6, R * 0.035);
+  c.beginPath(); c.arc(cx, cy, R - 3, -2.45, -1.8); c.stroke();
+  if (tn) { c.strokeStyle = B; c.lineWidth = 2; c.beginPath(); c.arc(cx, cy, R - 5, 0.5, 1.2); c.stroke(); }
+  else { c.strokeStyle = rgba(A, 0.3); c.lineWidth = 1.2; c.beginPath(); c.arc(cx, cy, R - 5, 0.5, 1.2); c.stroke(); }
 
-  // ---- искра, что изредка обегает стекло по ободу (раз в ~5 с)
-  const sparkPh = ((now + 900) % 5200) / 5200;
-  if (!red && sparkPh < 0.1) {
-    const an = (sparkPh / 0.1) * LV_TAU * 1.15 + 0.6;
-    for (let q = 0; q < 5; q++) {
-      const a2 = an - q * 0.1;
-      cell(Math.round(PL_CX + Math.cos(a2) * (PL_RAD - 0.35)), Math.round(PL_CY + Math.sin(a2) * (PL_RAD - 0.35)), q ? (q < 3 ? A : B) : HOT);
-    }
-  }
-
-  // Рамка движения — шар с ореолом, сразу выровненная по плиткам 16×16 (страница выравнивает их и так):
-  // так рамка не «раздувает» область, которую страница нашла бы по изменившимся плиткам. Всё вне её
-  // (стена, стол, реквизит, подставка, свет на столе) не меняется никогда и уходит один раз.
-  const reach = PL_REACH * PL_CELL;
-  const bx0 = Math.floor((b.ox + (PL_CX * PL_CELL - reach) * b.s) / 16) * 16, bx1 = Math.ceil((b.ox + (PL_CX * PL_CELL + reach) * b.s) / 16) * 16;
-  const by0 = Math.floor((b.oy + (PL_CY * PL_CELL - reach) * b.s) / 16) * 16, by1 = Math.ceil((b.oy + (PL_CY * PL_CELL + reach) * b.s) / 16) * 16;
-  const x0 = lvClamp(bx0, 0, W), y0 = lvClamp(by0, 0, H);
+  // Рамка движения — шар с запасом на свечение, по плиткам 16×16. Всё вне её (стена, стол, книги, кружка,
+  // подставка, статичный ореол) не меняется никогда и уходит один раз.
+  const box = L.box, bx0 = Math.floor((cx - box) / 16) * 16, by0 = Math.floor((cy - box) / 16) * 16;
+  const bx1 = Math.ceil((cx + box) / 16) * 16;
+  // на квадратном экране в рамку входит и свет на столе: он вспыхивает вместе с разрядом
+  let by1 = Math.ceil((cy + box) / 16) * 16;
+  if (!L.wide && p.glow !== false) by1 = Math.max(by1, Math.ceil((L.desk + 32) / 16) * 16);
+  const x0 = Math.max(0, bx0), y0 = Math.max(0, by0);
   return lvRet(1000 / fps, { until: Infinity, fps, rect: [x0, y0, Math.min(W, bx1) - x0, Math.min(H, by1) - y0] });
 }
 
@@ -4324,10 +4418,12 @@ const AMBIENT_SKINS = [
     params: [
       { key: "hue", type: "select", label: "Цвет разряда", options: [["ion", "ион (бирюза)"], ["neon", "неон (пурпур)"], ["amber", "янтарь"], ["mint", "мятный"]], def: "ion" },
       { key: "arcs", type: "range", label: "Нитей", min: 3, max: 10, def: 6 },
-      { key: "fps", type: "select", label: "Кадров в секунду (потолок)", options: [[20, "20"], [30, "30"], [60, "60"]], def: 30 },
+      { key: "speed", type: "range", label: "Скорость, % (100 — как есть)", min: 70, max: 500, step: 10, def: 100 },
+      { key: "fps", type: "select", label: "Кадров в секунду", options: [[20, "20"], [30, "30"]], def: 30 },
+      { key: "glow", type: "bool", label: "Свечение вокруг шара", def: true },
     ],
     period: () => 1000,
-    draw: drawPlasma,
+    draw: plDraw,
   },
   {
     id: "pet", name: "Питомец",

@@ -2278,7 +2278,7 @@ function buildForm(box, defs, p, own, set, themed) {
     } else if (d.type === "range") {
       el = document.createElement("span");
       const r = document.createElement("input"), v = document.createElement("b");
-      Object.assign(r, { type: "range", min: d.min, max: d.max, value: p[d.key] });
+      Object.assign(r, { type: "range", min: d.min, max: d.max, step: d.step ?? 1, value: p[d.key] });
       v.textContent = p[d.key];
       r.oninput = () => { v.textContent = r.value; set(d.key, +r.value); };
       el.append(r, " ", v);
