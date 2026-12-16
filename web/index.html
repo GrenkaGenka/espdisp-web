@@ -2096,7 +2096,8 @@ function sceneReport(dt, acc) {
     (ps.settleMs.length ? `, оседание ~${avg(ps.settleMs).toFixed(0)} мс` : "") +
     `, плата занята ${(devLoad * 100).toFixed(0)}%` + (acc.updates ? `, кадр ~${(acc.ms / acc.updates).toFixed(0)} мс` : "") + "\n" +
     (s ? `плата: ${s.fps.toFixed(1)} fps, CRC ${s.crcErrors}${link.kind === "wifi" ? `, потеряно UDP ${s.udpLost}` : ""}, heap ${(s.freeHeap / 1024).toFixed(0)} КБ` : "");
-  setStatus(`идёт: сцена ${fps.toFixed(0)} fps · ${linkLabel()}`, "ok");
+  const ask = scenes.fpsClass(acc.want), slow = acc.motionMs > 700 && motionFps < 0.93 * ask;  // выбрали больше, чем тянет плата
+  setStatus(`идёт: сцена ${fps.toFixed(0)} fps${slow ? ` из ${ask} — плата не успевает` : ""} · ${linkLabel()}`, "ok");
 }
 
 // --- источник: черновик сцены (draft) отдельно от того, что на плате ---

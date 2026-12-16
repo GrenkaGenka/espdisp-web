@@ -1038,6 +1038,40 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.equal(p.step, st0 - 1, "запас 3 с — ступень вверх");
   assert.equal(p.adapt({ motionMs: 100, ticks: 0, want: 30 }), st0 - 1, "почти без движения — не судим");
 
+  // проба вверх сорвалась — следующая втрое позже: на границе возможностей платы картинка не меняется каждые 5 с
+  p = new sc.Presenter(PW, PH, fake());
+  p.step = 5;
+  let flips = 0;
+  for (let i = 0, was = 5; i < 120; i++) {  // полный кадр плате не по силам, вполовину — с запасом
+    p.adapt({ motionMs: 1000, ticks: 15, want: 15, load: p.ladder.half ? 0.27 : 1.02 });
+    if (p.step !== was) { flips++; was = p.step; }
+  }
+  assert.ok(flips <= 8, `переключений за 2 минуты: ${flips}`);
+
+  // steady (большой неподвижный фон): под нагрузкой — только fps; качество, разрешение и состав сцены прежние
+  const still = sc.normFrame({ motion: { until: Infinity, fps: 20, rect: [32, 16, 176, 192], steady: true } }, Date.now(), 1000, PW, PH);
+  assert.equal(still.motion.steady, true);
+  assert.equal(sc.mergeFrames(still, sc.normFrame(1, Date.now(), 1000)).motion.steady, true, "уведомление поверх — фон всё равно неподвижен");
+  io = fake(); p = new sc.Presenter(PW, PH, io);
+  await p.push(img(), still); await okAll(io);
+  io.sent.length = 0;
+  r = await p.push(box(img(), { x: 32, y: 16, w: 176, h: 192 }, 99), still);
+  assert.equal(r.mode, "motion", "в рамке сменилось больше половины плиток экрана — всё равно только рамка");
+  assert.deepEqual(r.box, { x: 32, y: 16, w: 176, h: 192 });
+  await okAll(io);
+  p.adapt({ motionMs: 1000, ticks: 20, want: 20, load: 0.95 }); p.adapt({ motionMs: 1000, ticks: 20, want: 20, load: 0.95 });
+  assert.equal(p.fpsFor({ fps: 20 }), 20, "плата занята, но успевает — выбранная частота держится");
+  p.adapt({ motionMs: 1000, ticks: 17, want: 20, load: 1 }); p.adapt({ motionMs: 1000, ticks: 17, want: 20, load: 1 });
+  assert.equal(p.fpsFor({ fps: 20 }), 15);
+  for (let i = 0; i < 60; i++) p.adapt({ motionMs: 1000, ticks: 15, want: 20, load: 0.88 });
+  assert.equal(p.fpsFor({ fps: 20 }), 15, "запаса на 20 нет — не пробуем");
+  for (let i = 0; i < 60; i++) p.adapt({ motionMs: 1000, ticks: 1, want: 20, load: 1 });
+  assert.deepEqual(p.ladder, { fps: 10, q: 80, half: false, level: "full" });
+  p.adapt({ motionMs: 1000, ticks: 10, want: 30, load: 1 });
+  assert.equal(p.fpsFor({ fps: 30 }), 30, "сменили fps в настройках — начинаем сверху");
+  await p.push(img(), sc.normFrame(1, Date.now(), 1000));
+  assert.equal(p.ladder, sc.LADDER[p.step], "обычная сцена — обычная лестница");
+
   // замер: байты на кадр движения (RAW565 и прикидка JPEG ~0,2 Б/px) — для сводки
   const cm = new sc.CostModel();
   assert.ok(cm.cost([{ enc: sc.ENC_JPEG, px: 240 * 240, bytes: 8000 }]) > cm.cost([{ enc: sc.ENC_JPEG, px: 64 * 64, bytes: 800 }]));

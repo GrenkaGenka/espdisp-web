@@ -4205,10 +4205,21 @@ const FT_HALO = { blue: "#0064ff", cyan: "#00b4d8", violet: "#7a2bff", pink: "#f
 const FT_OUT = 2400, FT_IN = 5600, FT_STAR = 900, FT_HOLD = 8000;      // рассыпается, собирается, звезда; сколько стоит ёлка и кружит рой
 const FT_FPS = [[39400, 20], [53100, 15], [Infinity, 10]];               // рамка движения, px → кадров/с: плата занята не больше чем на 70 %
 
-/** Сияние: {stops — от центра к краю, glow — свет самой ёлки} или null. Светлый цвет гасится сильнее, чтобы огни не тонули. */
+/** Цвет ярче или темнее в f раз; оттенок держится: ярче полного канала не становится. */
+function ftLum(hex, f) {
+  const c = rgb(hex), g = Math.min(f, 255 / Math.max(1, ...c));
+  return "#" + c.map((v) => Math.round(v * g).toString(16).padStart(2, "0")).join("");
+}
+
+/** Сияние: {stops — от центра к краю или null, glow — свет самой ёлки (null — из цвета огней), f — его сила}. Светлый цвет
+ *  гасится сильнее, чтобы огни не тонули. Ползунок «Яркость сияния» (power) умножает и фон, и свет самой ёлки. */
 function ftHalo(p, hue) {
-  const kind = p.halo ?? "auto";
-  if (kind === "no") return { stops: null, glow: hue.glow ?? null };
+  const kind = p.halo ?? "auto", f = clamp((Number.isFinite(+p.power) ? +p.power : 100) / 100, 0, 2);
+  if (kind === "no") return { stops: null, glow: hue.glow ?? null, f: 1 };
+  const { stops, glow } = ftHaloBase(p, hue, kind);
+  return { stops: f > 0 ? stops.map((v) => ftLum(v, f)) : null, glow, f };
+}
+function ftHaloBase(p, hue, kind) {
   const base = kind === "theme" ? p.color : FT_HALO[kind];
   if (!base) return { stops: hue.halo, glow: hue.glow ?? null };
   const [r, g, b] = rgb(base), lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255, q = Math.min(0.7, 0.28 / Math.max(0.01, lum));
@@ -4218,8 +4229,9 @@ function ftHalo(p, hue) {
 /** Раскладка: квадрат — ёлка по центру; широкий — левее центра с ёлочками вдали или (center) строго по центру без них.
  *  z — приближение всей сцены вместе с полом, 1 — обычное. Пока ёлка помещается, приближаемся к её середине; дальше звезда
  *  держится у верхнего края (sMin), а пол уходит вниз за экран: видимый конус тогда не шире рамки, которую тянет плата.
- *  X, Y — из сцены в пиксели экрана; rect — рамка движения по сетке 16, fps — под её площадь; sh, sv — полуширина и высота роя. */
-function ftLayout(W, H, center, z) {
+ *  X, Y — из сцены в пиксели экрана; rect — рамка движения по сетке 16, fps — под её площадь; sh, sv — полуширина и высота роя.
+ *  tight — просят 30 кадров/с: на 240×240 рой собраннее, рамка 144 px вместо 176 — иначе плата занята на 90 %. */
+function ftLayout(W, H, center, z, tight) {
   const k = Math.min(W, H) / 240, tn = Math.min(W, H) >= 320;
   let s;
   if (W > H * 1.2 && H >= 320) {                                            // 480×320; экран больше — та же композиция по центру
@@ -4237,7 +4249,7 @@ function ftLayout(W, H, center, z) {
   const s0 = s.top - 4 * k, mid = (s0 + s.base) / 2, star = z < 1 ? s.hor - (s.hor - s0) * z : Math.max(Math.min(s0, s.sMin), mid - (mid - s0) * z);
   const X = (x) => s.cx + (x - s.cx) * z, Y = (y) => star + (y - s0) * z, base = Y(s.base), R = s.R * z, end = Math.min(H, base), sw = s.base - s.top;
   const cone = (R * (end - star)) / (base - star);                          // полуширина видимой части ёлки
-  const sh = z < 1 ? s.sh * z : tn ? Math.max(s.sh, Math.min(s.sh * z, cone - 6)) : s.sh;
+  const sh = tight && !tn ? Math.min(s.sh * Math.min(1, z), (72 - 10 * Math.min(1, z)) * k) : z < 1 ? s.sh * z : tn ? Math.max(s.sh, Math.min(s.sh * z, cone - 6)) : s.sh;
   const half = Math.max(cone + 4 + (tn ? 2 : 4) * z, sh + 10 * k * Math.min(1, z)), a = (v, f) => f(v / 16) * 16;
   const x0 = Math.max(0, a(s.cx - half, Math.floor)), x1 = Math.min(W, a(s.cx + half, Math.ceil));
   const y0 = Math.max(0, a(star - 22 * k * (tn ? 0.75 : 1), Math.floor)), y1 = Math.min(H, a(base + R * 0.08 + 3, Math.ceil));
@@ -4325,11 +4337,11 @@ function ftFar(c, f, hue, tn, seed, z) {
 }
 
 function ftDraw(c, st, p, th, W, H, mem) {
-  const now = st.now, z = Math.max(0.5, Math.min(2.5, (+p.size || 100) / 100)), L = ftLayout(W, H, p.place === "center", z);
+  const now = st.now, z = Math.max(0.5, Math.min(2.5, (+p.size || 100) / 100)), L = ftLayout(W, H, p.place === "center", z, +p.fps >= 30);
   const tn = Math.min(W, H) >= 320, k = Math.min(W, H) / 240, red = reduced(p), [fx, fy, fw, fh] = L.rect, all = !red && FT_ALL[p.snow] ? p.snow : null;
   const own = +p.fps || 0, fps = own ? lvFpsOf(p, own) : all ? (W * H > 80000 ? 5 : 10) : lvFpsOf(p, L.fps);   // авто: весь кадр успевает 10 раз в секунду на 240×240 и 5 — на 480×320
   const zt = z < 1 ? 0.5 + 0.5 * z : z, zw = z < 1 ? zt : 1 + (tn ? 0.4 : 0.15) * (z - 1), zv = z < 1 ? zt : 1 + 0.5 * (z - 1);   // крупность огней на ёлке, в рое и звезды
-  const hue = FT_HUES[p.hue] ?? FT_HUES.ice, { stops, glow } = ftHalo(p, hue);
+  const hue = FT_HUES[p.hue] ?? FT_HUES.ice, { stops, glow, f: gf } = ftHalo(p, hue);
   const N = Math.round(Math.max(80, Math.min(360, +p.lights || 260)) * (tn ? 1.3 : 1));   // большому экрану — больше огней
   if (mem.ftN !== N) { mem.ftN = N; mem.ft = ftLights(N); }
 
@@ -4374,7 +4386,7 @@ function ftDraw(c, st, p, th, W, H, mem) {
     const gy = L.vis + (L.end - L.star) * 0.05, gr = fw / 2, low = L.base > H ? Infinity : (fy + fh - gy) / gr;   // пол за экраном — свет идёт до низа
     const gb = z > 1 && !tn ? 0.8 : body;                                   // крупная ёлка на квадрате: свет ровный, иначе меняется больше половины плиток
     c.save(); c.translate(L.cx, gy); c.scale(1, Math.min(1.12, low, (gy - fy) / gr));
-    c.fillStyle = lvRadial(c, 0, 0, gr, [[0, rgba(glow ?? hue.mid[0], 0.2 + 0.28 * gb)], [0.45, rgba(glow ?? hue.far, 0.1 + 0.14 * gb)], [1, rgba(glow ?? hue.far, 0)]], "rgba(0,0,0,0)");
+    c.fillStyle = lvRadial(c, 0, 0, gr, [[0, rgba(glow ?? hue.mid[0], Math.min(1, (0.2 + 0.28 * gb) * gf))], [0.45, rgba(glow ?? hue.far, Math.min(1, (0.1 + 0.14 * gb) * gf))], [1, rgba(glow ?? hue.far, 0)]], "rgba(0,0,0,0)");
     c.fillRect(-gr, -gr, gr * 2, gr * 2); c.restore();
   }
   if (tn || glow) c.globalCompositeOperation = "source-over";               // огни на TN и поверх чужого цвета — без сложения
@@ -4433,7 +4445,7 @@ function ftDraw(c, st, p, th, W, H, mem) {
   }
   c.restore();
   if (all) ftFallAll(c, W, H, now, all, 1, tn, hue, z);
-  return lvRet(1000 / fps, { until: Infinity, fps, rect: all ? [0, 0, W, H] : L.rect });
+  return lvRet(1000 / fps, { until: Infinity, fps, rect: all ? [0, 0, W, H] : L.rect, steady: true });   // неподвижный фон во весь экран: под нагрузкой — только реже
 }
 
 /** Умолчания скина (цвета — из темы): основа настроек, когда сохранённых нет. */
@@ -4745,13 +4757,14 @@ const AMBIENT_SKINS = [
       { key: "size", type: "range", label: "Приближение, %", min: 50, max: 250, step: 5, def: 100 },
       { key: "hold", type: "range", label: "Дольше: ёлка − / рой +, с", min: -60, max: 60, step: 2, def: 0 },
       { key: "lights", type: "range", label: "Огней", min: 80, max: 360, step: 10, def: 260 },
-      { key: "speed", type: "range", label: "Вращение, %", min: 30, max: 300, step: 10, def: 100 },
-      { key: "fps", type: "select", label: "Кадров в секунду", options: [["auto", "авто (под плату)"], [10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: "auto" },
+      { key: "speed", type: "range", label: "Вращение, %", min: 5, max: 300, step: 5, def: 100 },
+      { key: "fps", type: "select", label: "Кадров в секунду (не больше, чем успевает плата)", options: [["auto", "авто (под плату)"], [10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: "auto" },
       { key: "snow", type: "select", label: "Падающий снег", options: [["no", "нет"], ["few", "редкий"], ["many", "густой"],
         ["all", "по всему экрану"], ["heavy", "по всему экрану, густой"], ["storm", "по всему экрану, метель"]], def: "no" },
       { key: "place", type: "select", label: "На широком экране", options: [["wood", "левее, с ёлочками вдали"], ["center", "по центру, без ёлочек"]], def: "wood" },
       { key: "halo", type: "select", label: "Сияние за ёлкой", options: [["auto", "под цвет огней"], ["blue", "синее"], ["cyan", "бирюзовое"], ["violet", "фиолетовое"], ["pink", "розовое"],
         ["red", "красное"], ["amber", "янтарное"], ["green", "зелёное"], ["theme", "свой цвет"], ["no", "нет"]], def: "auto" },
+      { key: "power", type: "range", label: "Яркость сияния, %", min: 0, max: 200, step: 10, def: 100 },
       { key: "color", type: "color", label: "Свой цвет сияния", theme: "accent" },
     ],
     period: () => 1000,
@@ -5244,8 +5257,9 @@ export class Scene {
 //   число N — перерисовать через N мс (но не позже границы period); N < ANIM_MS — движение «до следующего кадра»
 //     (как Scene.anim в main: кадры подряд, fps ≤ MOTION_FPS);
 //   объект Frame — { next?: мс, motion?: { until: мс эпохи, fps?: 30, rect?: [x, y, w, h] | null,
-//     kind?: "anim" | "transition" }, sharp?: [[x, y, w, h], …], key?: boolean }:
+//     kind?: "anim" | "transition", steady?: boolean }, sharp?: [[x, y, w, h], …], key?: boolean }:
 //     motion — анимация до until (Infinity — петля); rect — где движется (по возможности рамка за весь переход);
+//     steady — большой неподвижный фон вокруг: под нагрузкой снижать только fps (STEADY_LADDER), иначе фон мигает;
 //     sharp — мелкий текст: при изменении всегда без потерь; key — финальный кадр: оседание сразу.
 // Прямоугольники можно и объектами {x, y, w, h}. normFrame приводит всё к одному виду; Scene.draw сливает его
 // с выездом уведомления (mergeFrames) и кладёт в Scene.frame — его читает Presenter.
@@ -5284,6 +5298,7 @@ export function normFrame(ret, now, idle, W = Infinity, H = Infinity) {
   if (m && typeof m === "object" && +m.until > now) {
     const fps = Math.max(1, Math.min(60, Number.isFinite(+m.fps) && +m.fps > 0 ? +m.fps : MOTION_FPS));
     f.motion = { until: +m.until, fps, rect: toRect(m.rect, W, H), kind: m.kind === "transition" ? "transition" : "anim" };
+    if (m.steady) f.motion.steady = true;
     f.next = Math.min(f.next, Math.ceil(1000 / fps));
   }
   if (Array.isArray(ret.sharp)) f.sharp = ret.sharp.map((r) => toRect(r, W, H)).filter(Boolean);
@@ -5302,6 +5317,7 @@ export function mergeFrames(a, b) {
     motion = { until: Math.max(a.motion.until, b.motion.until), fps: Math.max(a.motion.fps, b.motion.fps),
       rect: ra && rb ? unionRect(ra, rb) : null,
       kind: a.motion.kind === "transition" || b.motion.kind === "transition" ? "transition" : "anim" };
+    if (a.motion.steady || b.motion.steady) motion.steady = true;
   }
   return { next: Math.min(a.next, b.next), motion, sharp: [...a.sharp, ...b.sharp], key: a.key || b.key };
 }
@@ -5577,6 +5593,10 @@ export const LADDER = [
   { fps: 15, q: 70, half: true, level: "full" },
   { fps: 15, q: 70, half: true, level: "reduced" },
 ];
+/** То же для motion.steady: только fps. Смена качества, разрешения или состава сцены видна на неподвижном фоне как
+ *  мигание, поэтому их не трогаем. */
+export const STEADY_LADDER = [60, 30, 20, 15, 10].map((fps) => ({ fps, q: 80, half: false, level: "full" }));
+export const UP_WAIT = 3, UP_WAIT_MAX = 120;  // с: запас перед ступенью вверх; после каждой неудачной пробы — втрое дольше
 
 /** Модель стоимости части кадра — оценка до замера на плате (research/redesign-240, отчёт 02, §2.5): плата —
  *  fixedMs + px · usPx[enc] мкс (декод + SPI), канал — байты / bytesPerMs. План из частей в окне 2 стоит
@@ -5621,7 +5641,9 @@ export class Presenter {
     this.cost = cost;
     this.gen = 0;
     this.step = 0;  // ступень LADDER
-    this._bad = 0; this._good = 0;
+    this.steady = false;  // ступени — STEADY_LADDER (motion.steady последнего кадра движения)
+    this._want = 0;
+    this._fresh();
     this._meta = new Map();  // fid -> {enc, n}: модель платы по ACK.decode_us
     this.stats = newPresStats();
     this.resize(W, H);
@@ -5638,7 +5660,22 @@ export class Presenter {
     this._settle = null;
   }
 
-  get ladder() { return LADDER[this.step]; }
+  get rungs() { return this.steady ? STEADY_LADDER : LADDER; }
+  get ladder() { return this.rungs[this.step]; }
+
+  /** Забыть историю деградации: счётчики и отсрочку пробы вверх. */
+  _fresh() { this._bad = this._good = 0; this._upWait = UP_WAIT; this._sinceUp = Infinity; }
+
+  /** Сцена сменила вид движения — другая лестница: та же частота, история — с нуля. */
+  _setSteady(on) {
+    if (on === this.steady) return;
+    const { fps } = this.ladder;
+    this.steady = on;
+    const i = this.rungs.findIndex((s) => s.fps <= fps);
+    this.step = i >= 0 ? i : this.rungs.findLastIndex((s) => !s.half);
+    this._want = 0;
+    this._fresh();
+  }
 
   /** fps тика для движения m: класс того, что просит скин, но не выше ступени деградации. */
   fpsFor(m) { return Math.min(fpsClass(m?.fps ?? MOTION_FPS), this.ladder.fps); }
@@ -5652,26 +5689,50 @@ export class Presenter {
   }
 
   /** Раз в секунду: тиков движения ticks за motionMs мс при желаемых want fps, загрузка (0..1, плата или окно) load.
-   *  Не успеваем 2 с подряд — ступень вниз; 3 с с запасом (load < 0,5) — вверх. Возвращает ступень. */
+   *  Не успеваем 2 с подряд — ступень вниз; UP_WAIT с с запасом — вверх. Проба вверх сорвалась сразу — следующая втрое
+   *  позже, иначе на границе возможностей платы картинка менялась бы каждые несколько секунд. Возвращает ступень.
+   *  steady: судим только по fps (частоту выбрал человек — занятость платы сама по себе не повод её снижать),
+   *  а сменили fps — начинаем сверху. */
   adapt({ motionMs = 0, ticks = 0, want = MOTION_FPS, load = 0 } = {}) {
     if (motionMs < 700) return this.step;
+    if (this.steady && want !== this._want) {
+      const first = !this._want;
+      this._want = want;
+      if (!first) { this.step = 0; this._fresh(); return this.step; }  // эта секунда — ещё со старой частотой
+    }
+    this._sinceUp++;
+    if (Number.isFinite(this._sinceUp) && this._sinceUp > UP_WAIT_MAX) this._upWait = UP_WAIT;  // на новой ступени держимся давно
     const target = this.fpsFor({ fps: want }), fps = (ticks * 1000) / motionMs;
-    if (fps < 0.9 * target || load > 0.9) {
+    if (this.steady ? fps < 0.93 * target : fps < 0.9 * target || load > 0.9) {
       this._good = 0;
-      if (++this._bad >= 2) { this._bad = 0; this._move(1, fpsClass(want)); }
-    } else if (load < 0.5 && this.step > 0) {
+      if (++this._bad >= 2) {
+        this._bad = 0;
+        if (this._sinceUp <= 8) this._upWait = Math.min(UP_WAIT_MAX, this._upWait * 3);
+        this._sinceUp = Infinity;
+        this._move(1, fpsClass(want));
+      }
+    } else if (this.step > 0 && load < this._room(fpsClass(want))) {
       this._bad = 0;
-      if (++this._good >= 3) { this._good = 0; this._move(-1, fpsClass(want)); }
+      if (++this._good >= this._upWait) { this._good = 0; this._sinceUp = 0; this._move(-1, fpsClass(want)); }
     } else this._bad = this._good = 0;
     return this.step;
   }
 
+  /** Загрузка, ниже которой есть смысл пробовать ступень вверх. Меняется только fps — нагрузка растёт во столько же раз:
+   *  после шага должно остаться не больше 0,85. Остальное заранее не посчитать — половина. */
+  _room(want) {
+    const a = this.ladder, b = this.rungs[this._next(-1, want)];
+    if (a.q !== b.q || a.half !== b.half || a.level !== b.level) return 0.5;
+    return 0.85 * Math.min(a.fps, want) / Math.min(b.fps, want);
+  }
+
   /** На ступень вверх или вниз, пропуская ступени, которые для fps want ничего не меняют. */
-  _move(dir, want) {
-    const eff = (s) => `${Math.min(s.fps, want)}/${s.q}/${s.half}/${s.level}`, cur = eff(LADDER[this.step]);
+  _move(dir, want) { this.step = this._next(dir, want); }
+  _next(dir, want) {
+    const eff = (s) => `${Math.min(s.fps, want)}/${s.q}/${s.half}/${s.level}`, L = this.rungs, cur = eff(L[this.step]);
     let i = this.step;
-    while (i + dir >= 0 && i + dir < LADDER.length) { i += dir; if (eff(LADDER[i]) !== cur) break; }
-    this.step = i;
+    while (i + dir >= 0 && i + dir < L.length) { i += dir; if (eff(L[i]) !== cur) break; }
+    return i;
   }
 
   _maxPayload() { return Math.max(1024, this.io.maxPayload?.() ?? 24 * 1024); }
@@ -5774,7 +5835,9 @@ export class Presenter {
       this.lossy = new Float64Array(Math.ceil(W / 16) * Math.ceil(H / 16));
     }
     this.redo = this.redo.filter((x) => { if (x.at > now) return true; copyRect(this.expected, this.confirmed, W, x.r); return false; });
-    const jpegOnly = !!o.jpegOnly, q = o.q ?? 92, lad = this.ladder, m = fr?.motion ?? null;
+    const m = fr?.motion ?? null;
+    if (m) this._setSteady(!!m.steady);
+    const jpegOnly = !!o.jpegOnly, q = o.q ?? 92, lad = this.ladder;
     const settle = !jpegOnly && (!!fr?.key || (this.wasMotion && !m));
     this.wasMotion = !!m;
     const d = dirtyTiles(px, this.expected, W, H);
@@ -5801,7 +5864,8 @@ export class Presenter {
       const moved = tilesBox(d, sharp);
       box = moved && alignRect(unionRect(moved, m.rect), W, H);
       const periodMs = o.periodMs ?? 1000 / this.fpsFor(m), qm = Math.min(lad.q, q);
-      if (d.count > VIDEO_SHARE * d.cols * d.rows || rectArea(box) > VIDEO_BOX * W * H) {
+      // steady: рамка меньше экрана — только она, сколько бы плиток в ней ни менялось: фон вокруг остаётся точным
+      if ((!m.steady && d.count > VIDEO_SHARE * d.cols * d.rows) || rectArea(box) > VIDEO_BOX * W * H) {
         mode = "video";
         box = { x: 0, y: 0, w: W, h: H };
         ok = await this._out(await this._moving(px, box, qm, lad.half ? 1 : 0, jpegOnly, periodMs), px, ctx);
