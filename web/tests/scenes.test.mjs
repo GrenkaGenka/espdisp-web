@@ -1072,6 +1072,37 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   await p.push(img(), sc.normFrame(1, Date.now(), 1000));
   assert.equal(p.ladder, sc.LADDER[p.step], "обычная сцена — обычная лестница");
 
+  // «Разрешение кадра»: картинка на сетке растяжения, уменьшенный кадр восстанавливает её точно
+  for (const [w, h, s] of [[240, 240, 1], [240, 240, 2], [480, 320, 3], [320, 480, 3], [480, 320, 2]]) {
+    const g = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < g.length; i++) g[i] = i % 4 === 3 ? 255 : (i * 7919 + (i >> 9) * 31) & 255;
+    sc.scaleGrid(g, w, h, s);
+    const d = sc.downRgba(g, w, h, s), src = (n) => (s === 3 ? Math.floor((n * 2) / 3) : n >> s);
+    assert.deepEqual([d.w, d.h], [src(w), src(h)]);
+    let bad = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 4; c++) if (g[(y * w + x) * 4 + c] !== d.rgba[(src(y) * d.w + src(x)) * 4 + c]) bad++;
+    assert.equal(bad, 0, `растяжение ${w}×${h}, s = ${s}`);
+  }
+  const still2 = (rect) => sc.normFrame({ motion: { until: Infinity, fps: 30, rect, steady: true } }, Date.now(), 1000, PW, PH);
+  for (const [s, want] of [[1, [32, 0, 192, 224, 96, 112, 1]], [2, [0, 0, 240, 240, 60, 60, 2]], [3, [0, 0, 240, 240, 160, 160, 3]]]) {
+    io = fake(); p = new sc.Presenter(PW, PH, io);
+    const o = { jpegOnly: true, scale: s }, f = still2([32, 16, 176, 192]);
+    await p.push(sc.scaleGrid(img(), PW, PH, s), f, o); await okAll(io);
+    io.sent.length = 0;
+    await p.push(sc.scaleGrid(box(img(), { x: 40, y: 24, w: 160, h: 176 }, 99), PW, PH, s), f, o);
+    assert.deepEqual(io.sent.map((q) => [q.r.x, q.r.y, q.r.w, q.r.h, q.w, q.h, q.scale]), [want], `рамка при s = ${s}`);
+    await okAll(io);
+  }
+  io = fake(); p = new sc.Presenter(PW, PH, io);  // мелкая рамка при ×1.5 — в полном размере: частями плата его не растягивает
+  await p.push(img(), still2([32, 32, 64, 64]), { jpegOnly: true, scale: 3 }); await okAll(io);
+  io.sent.length = 0;
+  await p.push(box(img(), { x: 40, y: 40, w: 30, h: 30 }, 99), still2([32, 32, 64, 64]), { jpegOnly: true, scale: 3 });
+  assert.deepEqual(io.sent.map((q) => [q.r, q.scale]), [[{ x: 32, y: 32, w: 64, h: 64 }, 0]]);
+  await okAll(io);
+  p.step = 3;
+  await p.push(img(), still2([32, 32, 64, 64]), { jpegOnly: true, scale: 1 });
+  assert.equal(p.step, 0, "сменили разрешение — частоту подбираем заново");
+
   // замер: байты на кадр движения (RAW565 и прикидка JPEG ~0,2 Б/px) — для сводки
   const cm = new sc.CostModel();
   assert.ok(cm.cost([{ enc: sc.ENC_JPEG, px: 240 * 240, bytes: 8000 }]) > cm.cost([{ enc: sc.ENC_JPEG, px: 64 * 64, bytes: 800 }]));

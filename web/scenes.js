@@ -4339,7 +4339,7 @@ function ftFar(c, f, hue, tn, seed, z) {
 function ftDraw(c, st, p, th, W, H, mem) {
   const now = st.now, z = Math.max(0.5, Math.min(2.5, (+p.size || 100) / 100)), L = ftLayout(W, H, p.place === "center", z, +p.fps >= 30);
   const tn = Math.min(W, H) >= 320, k = Math.min(W, H) / 240, red = reduced(p), [fx, fy, fw, fh] = L.rect, all = !red && FT_ALL[p.snow] ? p.snow : null;
-  const own = +p.fps || 0, fps = own ? lvFpsOf(p, own) : all ? (W * H > 80000 ? 5 : 10) : lvFpsOf(p, L.fps);   // авто: весь кадр успевает 10 раз в секунду на 240×240 и 5 — на 480×320
+  const own = +p.fps || 0, fps = own ? lvFpsOf(p, own) : all ? (p.$share < 1 ? FT_FPS.find(([px]) => W * H * p.$share <= px)[1] : W * H > 80000 ? 5 : 10) : lvFpsOf(p, L.fps);   // авто: весь кадр успевает 10 раз в секунду на 240×240 и 5 — на 480×320; уменьшенный — чаще
   const zt = z < 1 ? 0.5 + 0.5 * z : z, zw = z < 1 ? zt : 1 + (tn ? 0.4 : 0.15) * (z - 1), zv = z < 1 ? zt : 1 + 0.5 * (z - 1);   // крупность огней на ёлке, в рое и звезды
   const hue = FT_HUES[p.hue] ?? FT_HUES.ice, { stops, glow, f: gf } = ftHalo(p, hue);
   const N = Math.round(Math.max(80, Math.min(360, +p.lights || 260)) * (tn ? 1.3 : 1));   // большому экрану — больше огней
@@ -5008,6 +5008,7 @@ export class Scene {
     this.frame = null;
     // Сколько движения позволено: "full" | "reduced" | "off" — скин видит его как p.$motion (деградация Presenter)
     this.motionLevel = "full";
+    this.share = 1;  // доля пикселей экрана в кадре на плату («Разрешение кадра»): скины выбирают по ней частоту «авто»
     this._popK = null;  // доля выезда уведомления на прошлом кадре (null — не было): оседание при встал/ушёл
   }
 
@@ -5236,6 +5237,7 @@ export class Scene {
     const th = this.theme;
     const st = demo && src.sample ? src.sample(now) : src.state(now, this.data[src.id]);
     p.$motion = demo ? "full" : this.motionLevel;
+    p.$share = demo ? 1 : this.share;
     if (skin.pull) {  // скин рисует чужие скины (камин — часы): их сохранённые настройки — из своего источника
       const from = SOURCES.find((x) => x.id === skin.pull.src);
       p.$pull = Object.fromEntries(skin.pull.skins.map((id) => [id, this.params(from.skins.find((k) => k.id === id), from.id)]));
@@ -5549,6 +5551,44 @@ export function halfRgba(rgba, w, h) {
   return { rgba: out, w: hw, h: hh };
 }
 
+/** Сторона кадра n при растяжении платой s (FRAME.flags): 1, 2 — в 2^s раз, 3 — в 1.5 — как espd.scaledSrc. */
+const srcSide = (n, s) => (s === 3 ? Math.floor((n * 2) / 3) : n >> s);
+
+/** RGBA w×h в кадр для растяжения s. При s = 3 — выборка: кадр уже на сетке (scaleGrid), пары пикселей плата делает тройками. */
+export function downRgba(rgba, w, h, s) {
+  if (!s) return { rgba, w, h };
+  if (s !== 3) { const a = halfRgba(rgba, w, h); return s === 2 ? halfRgba(a.rgba, a.w, a.h) : a; }
+  const sw = srcSide(w, 3), sh = srcSide(h, 3), src = new Uint32Array(rgba.buffer, rgba.byteOffset, w * h), out = new Uint32Array(sw * sh);
+  for (let y = 0; y < sh; y++) for (let x = 0, o = y * sw, i = Math.ceil(y * 1.5) * w; x < sw; x++) out[o + x] = src[i + Math.ceil(x * 1.5)];
+  return { rgba: new Uint8ClampedArray(out.buffer), w: sw, h: sh };
+}
+
+/** Привести кадр px (RGBA W×H, на месте) к разрешению s: средний цвет — повтором пикселей, как растянет плата. После
+ *  этого любая область выглядит одинаково, ушла она уменьшенной или в полном размере (RAW565, рамка при ×1.5). */
+export function scaleGrid(px, W, H, s) {
+  if (!s) return px;
+  const a = new Uint32Array(px.buffer, px.byteOffset, W * H);
+  if (s !== 3) {
+    const n = 1 << s, d = downRgba(px, W, H, s), b = new Uint32Array(d.rgba.buffer);
+    for (let y = 0; y < d.h * n; y++) for (let x = 0; x < d.w * n; x++) a[y * W + x] = b[(y >> s) * d.w + (x >> s)];
+    return px;
+  }
+  // тройка пикселей — пара: первый = 2/3 первого + 1/3 среднего, второй — зеркально; на экране первый занимает два места
+  const line = (o, step, n) => {
+    for (let k = 0; k < n; k += 3, o += 3 * step) {
+      const p1 = k + 1 < n ? o + step : o, p2 = k + 2 < n ? o + 2 * step : p1;
+      for (let c = 0; c < 3; c++) {
+        const m = px[p1 + c], u = (2 * px[o + c] + m) / 3, v = (m + 2 * px[p2 + c]) / 3;
+        if (p2 !== p1) px[p2 + c] = v;
+        px[o + c] = px[p1 + c] = u;
+      }
+    }
+  };
+  for (let y = 0; y < H; y++) line(y * W * 4, 4, W);
+  for (let x = 0; x < W; x++) line(x * 4, W * 4, H);
+  return px;
+}
+
 // ---------- Presenter: как кадры сцены уходят на плату ----------
 // Режим выбирается на каждый кадр по Scene.frame ({next, motion, sharp, key}):
 //   покой     — motion нет: изменившиеся области (dirtyRects ≤ 6): до RAW_SPLIT — без потерь, крупнее — JPEG
@@ -5634,13 +5674,14 @@ export class Presenter {
    *   send(part) → Promise<{fid, ack: Promise<статус ACK | null>} | null> — дождаться места в окне и отправить FRAME;
    *     part = {r: {x, y, w, h} на экране, enc, payload, w, h (размер payload), scale (FRAME.flags)};
    *     null — слать нельзя (стоп, нет связи, поворот): кадр прерывается;
-   *   jpeg(rgba, w, h, q) → Promise<Uint8Array>;
+   *   jpeg(rgba, w, h, q, scale) → Promise<Uint8Array>; scale — кадр уменьшен (FRAME.flags);
    *   maxPayload?() — max_payload платы; wake?() — разбудить цикл (откат: отправить снова). */
   constructor(W, H, io, cost = new CostModel()) {
     this.io = io;
     this.cost = cost;
     this.gen = 0;
     this.step = 0;  // ступень LADDER
+    this._scale = 0;      // «Разрешение кадра» прошлого кадра
     this.steady = false;  // ступени — STEADY_LADDER (motion.steady последнего кадра движения)
     this._want = 0;
     this._fresh();
@@ -5743,12 +5784,13 @@ export class Presenter {
     return rawParts(r, this._rawPx()).map((p) => mkPart(p, ENC_RAW565, rgb565(px, this.W, p)));
   }
 
-  /** Область r в JPEG качества q (scale = 1 — вполовину); не влез в max_payload — пополам по высоте. */
+  /** Область r в JPEG качества q (scale — растяжение платой, FRAME.flags); не влез в max_payload — пополам по высоте.
+   *  ×1.5 плата растягивает только целым кадром: не влез — ниже качество, в крайнем случае — частями в полном размере. */
   async _jpeg(px, r, q, scale = 0) {
-    let rgba = cropRgba(px, this.W, r), w = r.w, h = r.h;
-    if (scale) ({ rgba, w, h } = halfRgba(rgba, w, h));
-    const data = await this.io.jpeg(rgba, w, h, q);
+    const { rgba, w, h } = downRgba(cropRgba(px, this.W, r), r.w, r.h, scale);
+    const data = await this.io.jpeg(rgba, w, h, q, scale);
     this.cost.observeJpeg(data.length, w * h);
+    if (scale === 3 && data.length > this._maxPayload()) return q > 40 ? this._jpeg(px, r, Math.max(40, q - 12), 3) : this._jpeg(px, r, q, 0);
     const a = 16 << scale;
     if (data.length <= this._maxPayload() || r.h <= a) return [mkPart(r, ENC_JPEG, data, scale, w, h)];
     const h1 = Math.max(a, Math.round(r.h / (2 * a)) * a);
@@ -5756,12 +5798,12 @@ export class Presenter {
   }
 
   /** Движущаяся область r: без потерь, если по модели это дороже JPEG не больше чем на четверть (или укладывается
-   *  в четверть тика), иначе JPEG q (scale — вполовину). */
+   *  в четверть тика), иначе JPEG q (scale — растяжение платой). */
   async _moving(px, r, q, scale, jpegOnly, periodMs) {
     if (!jpegOnly) {
       const n = r.w * r.h, c = this.cost;
       const llCost = c.cost([{ enc: ENC_RAW565, px: n, bytes: n * 2 }]);
-      const jCost = c.cost([{ enc: ENC_JPEG, px: scale ? n / 2 : n, bytes: (n >> (2 * scale)) * c.jpegBpp }]);
+      const jCost = c.cost([{ enc: ENC_JPEG, px: scale ? n / 2 : n, bytes: srcSide(r.w, scale) * srcSide(r.h, scale) * c.jpegBpp }]);
       if (llCost <= Math.max(1.25 * jCost, 0.25 * periodMs)) return this._lossless(px, r);
     }
     return this._jpeg(px, r, q, scale);
@@ -5825,7 +5867,8 @@ export class Presenter {
   }
 
   /** Отправить кадр px (RGBA W×H) с описанием fr (Scene.frame). o: {jpegOnly — всё JPEG, без досылки и оседания
-   *  («Сцены как видео»), q — качество JPEG покоя (пользователя), periodMs — шаг тика движения}.
+   *  («Сцены как видео»), q — качество JPEG покоя (пользователя), periodMs — шаг тика движения, scale — «Разрешение
+   *  кадра» (FRAME.flags 0–3): движение идёт уменьшенным; px уже приведён к этой сетке (scaleGrid)}.
    *  Возвращает {ok, mode, bytes, parts, box, wake}: wake — через сколько мс снова (досылка, повтор; Infinity — незачем). */
   async push(px, fr, o = {}) {
     const { W, H } = this, now = Date.now();
@@ -5837,6 +5880,8 @@ export class Presenter {
     this.redo = this.redo.filter((x) => { if (x.at > now) return true; copyRect(this.expected, this.confirmed, W, x.r); return false; });
     const m = fr?.motion ?? null;
     if (m) this._setSteady(!!m.steady);
+    const sc = o.scale ?? 0;
+    if (sc !== this._scale) { this._scale = sc; this.step = 0; this._fresh(); }  // другой вес кадра — частоту подбираем заново
     const jpegOnly = !!o.jpegOnly, q = o.q ?? 92, lad = this.ladder;
     const settle = !jpegOnly && (!!fr?.key || (this.wasMotion && !m));
     this.wasMotion = !!m;
@@ -5868,8 +5913,14 @@ export class Presenter {
       if ((!m.steady && d.count > VIDEO_SHARE * d.cols * d.rows) || rectArea(box) > VIDEO_BOX * W * H) {
         mode = "video";
         box = { x: 0, y: 0, w: W, h: H };
-        ok = await this._out(await this._moving(px, box, qm, lad.half ? 1 : 0, jpegOnly, periodMs), px, ctx);
-      } else if (box) ok = await this._out(await this._moving(px, box, qm, 0, jpegOnly, periodMs), px, ctx);
+        ok = await this._out(await this._moving(px, box, qm, sc || (lad.half ? 1 : 0), jpegOnly, periodMs), px, ctx);
+      } else if (box) {
+        let s = sc;
+        if (s === 3) {  // ×1.5 — только целый кадр: выгоден, если рамка больше него в пикселях, иначе рамка в полном размере
+          if (rectArea(box) > srcSide(W, 3) * srcSide(H, 3)) box = { x: 0, y: 0, w: W, h: H }; else s = 0;
+        } else if (s) box = alignRect(box, W, H, 16 << s);  // целые блоки JPEG в уменьшенном кадре
+        ok = await this._out(await this._moving(px, box, qm, s, jpegOnly, periodMs), px, ctx);
+      }
       // мелкий текст — без потерь, после рамки: если они пересеклись, на экране останется чёткий
       for (const r of sharp) if (ok) ok = await this._out(this._lossless(px, r), px, ctx);
       if (ok && !jpegOnly && mode !== "video") ok = await this._fix(px, now - JPEG_QUIET, RAW_ANIM, box, ctx);

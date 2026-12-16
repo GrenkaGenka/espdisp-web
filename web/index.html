@@ -304,7 +304,7 @@
               <option value="0">портрет</option>
               <option value="2">портрет 180°</option>
             </select></label>
-          <label title="Кадр трансляции сжимается на ПК и передаётся меньше экрана; плата растягивает его на весь экран — меньше байт и декода, выше fps, но крупнее пиксели">Разрешение кадра
+          <label title="Трансляция экрана и заставки: кадр сжимается на ПК и передаётся меньше экрана; плата растягивает его на весь экран — меньше байт и декода, выше fps, но крупнее пиксели">Разрешение кадра
             <select id="scale">
               <option value="0">максимальное</option>
               <option value="3">в 1.5 раза меньше</option>
@@ -613,6 +613,16 @@ const scaleShift = () => {
   const s = +$("scale").value || 0;
   return s === espd.FRAME_SCALE_3_2 ? s : Math.min(espd.FRAME_SCALE_MAX, s);
 };
+
+/** «Разрешение кадра» для сцены s: действует на заставки; у часов, музыки и уведомлений важен чёткий текст — всегда полное. */
+const sceneScale = (s) => (s?.sourceId === "ambient" ? scaleShift() : 0);
+/** Картинка сцены — в выбранном разрешении, как её растянет плата. */
+function scaleCanvas(c, W, H, s) {
+  if (!s) return;
+  const img = c.getImageData(0, 0, W, H);
+  scenes.scaleGrid(img.data, W, H, s);
+  c.putImageData(img, 0, 0);
+}
 
 /** Адаптивное качество: новый регулятор от q из настроек (или выключить). */
 function resetCtl() {
@@ -1413,12 +1423,12 @@ const encWait = new Map();
 encoder.onmessage = ({ data }) => { encWait.get(data.id)?.(data); encWait.delete(data.id); };
 /** JPEG из RGBA w×h в Worker. maxBytes — подобрать q под размер на том же кадре (encoder.js): ответ {jpeg, q, tries, ms}.
  *  «Цвет JPEG без прореживания» — свой кодер 4:4:4 в том же Worker; у платы 555 цвета сдвигаются в середину уровня. */
-function encodeRgba(pixels, w, h, q, maxBytes = 0) {
+function encodeRgba(pixels, w, h, q, maxBytes = 0, s444 = $("j444").checked) {
   const id = ++encId;
   return new Promise((res) => {
     encWait.set(id, res);
     // плата 555 без дизера: цвета — в середину уровня перед JPEG (encoder.js, centerGrid)
-    encoder.postMessage({ id, w, h, q, pixels, maxBytes, qMin: Q_MIN, s444: $("j444").checked, grid: scenes.isBoard555() ? 555 : 0 },
+    encoder.postMessage({ id, w, h, q, pixels, maxBytes, qMin: Q_MIN, s444, grid: scenes.isBoard555() ? 555 : 0 },
       [pixels]);
   });
 }
@@ -1920,7 +1930,8 @@ const sceneWindow = () => Math.max(1, Math.min(2, caps?.rxBuffers || 2));
 
 /** Связь Presenter со страницей: кодеры, окно ACK, отправка. */
 const sceneIo = {
-  jpeg: async (rgba, w, h, q) => new Uint8Array((await encodeRgba(rgba.buffer, w, h, q)).jpeg),
+  // уменьшенный кадр — всегда 4:4:4: прореженный цвет ложился бы на экран квадратами от 32 px, и фон у снежинок мигал
+  jpeg: async (rgba, w, h, q, scale) => new Uint8Array((await encodeRgba(rgba.buffer, w, h, q, 0, scale > 0 || $("j444").checked)).jpeg),
   maxPayload: () => caps?.maxPayload ?? 24 * 1024,
   wake: () => sceneWake(),
   /** Дождаться места в окне и отправить часть; ACK не ждём — Presenter разберёт его, когда придёт. */
@@ -1994,7 +2005,7 @@ function sceneTrApply(W, H, at) {
 async function sceneLoop() {
   if (sceneLoopOn) { sceneWake(); return; }
   sceneLoopOn = true;
-  let tRep = performance.now(), tick = 0, prevAt = 0;
+  let tRep = performance.now(), tick = 0, prevAt = 0, lastScale = 0;
   sceneAcc = newSceneAcc();
   try {
     while (scene) {
@@ -2024,12 +2035,16 @@ async function sceneLoop() {
       }
       prevAt = at;
       scene.motionLevel = pres.ladder.level;
+      const scale = sceneScale(scene);
+      scene.share = (espd.scaledSrc(W, scale) * espd.scaledSrc(H, scale)) / (W * H);
+      if (scale !== lastScale) { lastScale = scale; shown = null; }  // другое разрешение — весь экран заново
       // в движении рисуем на момент показа: кадр дойдёт до экрана примерно через половину задержки ACK
       const lead = was && link?.latMs ? Math.min(60, link.latMs / 2) : 0;
       const t = Date.now();
       let due = t + scene.draw(sceneCtx, W, H, t + lead);
       toneCanvas(sceneCtx, W, H, scene.toneId);  // цвет и тон скина — прямо в кадре: их увидят и сравнение с платой, и превью
       sceneTrApply(W, H, t + lead);  // идёт переход между сценами — кадр поверх и scene.frame движения
+      scaleCanvas(sceneCtx, W, H, scale);
       const fr = scene.frame;
       outCtx.drawImage(sceneWork, 0, 0, out.width, out.height);  // «На плате»: сцена видна и без «Старт»
       if (running && link) {
@@ -2044,7 +2059,7 @@ async function sceneLoop() {
         if (shown === null) pres.reset();
         const asVideo = $("sceneJpeg").checked;  // всё — JPEG, как в трансляции экрана; без досылки и оседания
         const t0 = performance.now();
-        const r = await pres.push(sceneCtx.getImageData(0, 0, W, H).data, fr, { jpegOnly: asVideo, q: +$("q").value });
+        const r = await pres.push(sceneCtx.getImageData(0, 0, W, H).data, fr, { jpegOnly: asVideo, q: +$("q").value, scale });
         shown = pres.expected;
         if (r.parts) { sceneAcc.updates++; sceneAcc.ms += performance.now() - t0; }
         if (fr?.motion) { sceneAcc.ticks++; sceneAcc.want = fr.motion.fps; }
@@ -2086,7 +2101,8 @@ function sceneReport(dt, acc) {
   const motionFps = acc.motionMs ? acc.ticks * 1000 / acc.motionMs : 0;
   const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
   $("stats").textContent =
-    `сцена: ${scene.source.name} · ${scene.skin.name}, тема «${scene.theme.name}», ${sceneWork.width}×${sceneWork.height}\n` +
+    `сцена: ${scene.source.name} · ${scene.skin.name}, тема «${scene.theme.name}», ${sceneWork.width}×${sceneWork.height}` +
+    (sceneScale(scene) ? ` (кадр ${espd.scaledSrc(sceneWork.width, sceneScale(scene))}×${espd.scaledSrc(sceneWork.height, sceneScale(scene))})` : "") + "\n" +
     `кадров с изменениями ${fps.toFixed(1)}/с: покой ${m.idle}, движение ${m.motion}, видео ${m.video}, оседание ${m.settle}; ` +
     `частей RAW565 ${n[scenes.ENC_RAW565]}, JPEG ${n[scenes.ENC_JPEG]}` +
     (ps.fix ? `, дослано без потерь ${ps.fix}` : "") + "\n" +
@@ -2129,6 +2145,7 @@ async function draftLoop() {
       if (pv.width !== W || pv.height !== H) { pv.width = W; pv.height = H; }
       const pc = pv.getContext("2d", { willReadFrequently: true }), delay = draft.draw(pc, W, H);
       toneCanvas(pc, W, H, draftToneId());  // превью — как на плате, с цветом и тоном скина
+      scaleCanvas(pc, W, H, sceneScale(draft));  // … и в разрешении из настроек
       await new Promise((r) => { draftWakeFn = r; setTimeout(r, Math.max(30, delay)); });
     }
   } finally {
@@ -2770,7 +2787,7 @@ $("q").oninput = () => {
   if (ctl) ctl.q = ctl.qMax = qMax;
   newFrame = true; frameWake?.();
 };
-$("scale").onchange = () => { store.set(dispKey("scale"), $("scale").value); barsReset(); newFrame = true; frameWake?.(); };
+$("scale").onchange = () => { store.set(dispKey("scale"), $("scale").value); barsReset(); newFrame = true; frameWake?.(); sceneWake(); draftWakeFn?.(); };
 $("adapt").onchange = () => { store.set(dispKey("adapt"), $("adapt").checked ? "1" : "0"); resetCtl(); };
 $("j444").onchange = () => { store.set(dispKey("j444"), $("j444").checked ? "1" : "0"); newFrame = true; frameWake?.(); };
 $("fps").addEventListener("change", () => { if (ctl) ctl.target = +$("fps").value; });
