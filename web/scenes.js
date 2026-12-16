@@ -3875,6 +3875,227 @@ const LV_LOGLIT = ["#4a2410", "#6e3314", "#96451a"].map(lv565);
 const LV_EMBER = ["#7a1a08", "#d8480f", "#ff9a26"].map(lv565);
 const [LV_BARK, LV_BARK_D, LV_RING, LV_RING_D] = ["#2b170d", "#150a05", "#b9763a", "#7a4220"].map(lv565);
 
+// ---------- «Плазма»: плазменный шар на столе ----------
+// Геометрия — по клеткам 3×3 LV-единицы: на 240×240 клетка ровно 3 px, на 480×320 квадрат 320 px масштабируется
+// ровно 4/3 и клетка выходит ровно 4 px. Блоки целые на обоих экранах, края не «плывут».
+// Движется только шар — рамка 112×128 px на 240×240 (24,9 % экрана) и 160×160 на 480×320 (16,7 %): это не «видео»,
+// страница шлёт её одним JPEG (≈2,8 и 5,0 КБ на кадр). Декод на плате 12,2 и 21,8 мс — 37 % и 65 % при 30 кадрах/с.
+const PL_CELL = 3;                                  // LV-единицы на клетку
+const PL_CX = 40, PL_CY = 31, PL_RAD = 16;          // шар: центр и радиус в клетках
+const PL_DESK = 61;                                 // первая строка стола (клетки)
+const PL_REACH = PL_RAD + 2.6;                      // ореол за ободом стекла: дальше ничего не меняется
+const PL_ROOM = { wall: lv565("#080810"), stripe: lv565("#101020"), base: lv565("#202030"), desk: lv565("#381808"),
+  deskTop: lv565("#683810"), deskEdge: lv565("#200800") };
+const PL_STAND = { body: lv565("#182030"), edge: lv565("#303848"), base: lv565("#101820"), baseTop: lv565("#283848") };
+const PL_GLASS = [null, "#080018", "#100030", "#180848", "#406088"].map((h) => (h ? lv565(h) : null));  // 1 тёмное стекло … 4 обод
+const PL_PROP = { red: lv565("#ff2820"), cyan: lv565("#00c8ff"), gold: lv565("#ffb000"), green: lv565("#00ff98"),
+  copper: lv565("#ff5810"), paper: lv565("#e8e0d0"), wood: lv565("#683810"), mugRim: lv565("#882808") };
+/** Палитры разряда: у каждого цвета хотя бы один канал 255 — на TN-панели ILI9486 приглушённое выцветает. */
+const PL_HUES = {
+  ion: { a: "#00f0f0", b: "#8818ff" },     // бирюза + фиолетовый
+  neon: { a: "#ff00f0", b: "#8818ff" },    // пурпур + фиолетовый
+  amber: { a: "#ffb000", b: "#ff4000" },   // янтарь + оранжевый (тепло камина)
+  mint: { a: "#00ff98", b: "#00b0ff" },    // мята + голубой
+};
+
+/** Статичная часть шара — клетки ореола и стекла, считаются один раз и лежат в mem:
+ *  [x, y, уровень (0 — ореол, 1…4 — стекло), «шум» узора ореола, расстояние за обод]. */
+function plOrbCells() {
+  const out = [];
+  for (let dy = -(PL_RAD + 3); dy <= PL_RAD + 3; dy++) {
+    for (let dx = -(PL_RAD + 3); dx <= PL_RAD + 3; dx++) {
+      const rr = Math.hypot(dx, dy);
+      if (rr > PL_REACH) continue;
+      if (rr > PL_RAD) out.push([PL_CX + dx, PL_CY + dy, 0, lvRnd(dx * 3.7 + dy * 11.3 + 5), rr - PL_RAD]);
+      else if (rr > PL_RAD - 0.75) out.push([PL_CX + dx, PL_CY + dy, 4, 0, 0]);
+      else if (rr > PL_RAD - 2.2) out.push([PL_CX + dx, PL_CY + dy, 3, 0, 0]);
+      else out.push([PL_CX + dx, PL_CY + dy, 1, 0, 0]);
+    }
+  }
+  return out;
+}
+
+/** Заставка «Плазма»: стеклянный шар на подставке посреди тёмной комнаты, внутри — нити разряда.
+ *  Вся картинка — клетки 3×3 (см. выше); приглушённое (ореол, свет на столе) — узором из полного цвета,
+ *  заливки — точными уровнями RGB565 (lv565), поэтому плата их не дизерит. */
+function drawPlasma(c, st, p = {}, th, W, H, mem = {}) {
+  const now = st.now, red = p.$motion === "reduced";
+  const hue = PL_HUES[p.hue] ?? PL_HUES.ion;
+  const A = lv565(hue.a), B = lv565(hue.b), HOT = "#ffffff";
+  const fps = lvFpsOf(p, Math.min(60, Math.max(1, Math.round(+p.fps || 30))));
+  const b = lvEnter(c, W, H);
+  const rect = (x, y, w, h, col) => { c.fillStyle = col; c.fillRect(x * PL_CELL, y * PL_CELL, w * PL_CELL, h * PL_CELL); };
+  const cell = (x, y, col) => rect(x, y, 1, 1, col);
+
+  // видимые клетки: на 480×320 квадрат 320 px по центру, и по бокам видно ещё по 20 клеток
+  const c0 = Math.floor(-b.ox / b.s / PL_CELL) - 1, c1 = Math.ceil((b.W - b.ox) / b.s / PL_CELL) + 1;
+  const r1 = Math.ceil((b.H - b.oy) / b.s / PL_CELL) + 1;
+
+  // ---- комната: стена в полоску, плинтус, стол (статика — страница её не пересылает)
+  rect(c0, 0, c1 - c0, PL_DESK, PL_ROOM.wall);
+  for (let x = c0 - (((c0 % 8) + 8) % 8); x < c1; x += 8) rect(x, 0, 1, PL_DESK - 1, PL_ROOM.stripe);
+  rect(c0, PL_DESK - 1, c1 - c0, 1, PL_ROOM.base);
+  rect(c0, PL_DESK, c1 - c0, r1 - PL_DESK, PL_ROOM.desk);
+  rect(c0, PL_DESK, c1 - c0, 1, PL_ROOM.deskTop);
+  rect(c0, PL_DESK + 1, c1 - c0, 1, PL_ROOM.deskEdge);
+  // свет шара на столе — узором из полного цвета: приглушённая заливка на TN пропадает
+  for (let y = PL_DESK + 1; y < PL_DESK + 10; y++) {
+    for (let x = PL_CX - 17; x <= PL_CX + 17; x++) {
+      const dx = (x - PL_CX) / 17, dy = (y - PL_DESK - 1) / 9, q = dx * dx + dy * dy;
+      if (q > 1 || lvRnd(x * 13.7 + y * 3.1) < 0.3 + q * 0.8) continue;
+      cell(x, y, A);
+    }
+  }
+
+  // ---- реквизит на столе: книги слева, кружка справа
+  for (const [x, y, w, col] of [[4, 60, 10, PL_PROP.cyan], [4, 59, 10, PL_PROP.cyan], [5, 58, 9, PL_PROP.red],
+    [5, 57, 9, PL_PROP.red], [6, 56, 8, PL_PROP.gold], [6, 55, 8, PL_PROP.gold]]) {
+    rect(x, y, w, 1, col);
+    cell(x + w - 1, y, PL_ROOM.deskEdge);
+  }
+  cell(7, 55, PL_PROP.paper); cell(10, 55, PL_PROP.paper);
+  rect(63, 56, 6, 4, PL_PROP.copper);
+  rect(63, 56, 6, 1, PL_PROP.mugRim);
+  rect(69, 57, 1, 2, PL_PROP.copper);
+  cell(61, 60, PL_ROOM.deskEdge); cell(62, 60, PL_ROOM.deskEdge); cell(70, 60, PL_ROOM.deskEdge);
+
+  // ---- только на 480×320: рама с ночным небом слева и полка с кактусом справа
+  rect(-18, 12, 12, 16, PL_PROP.wood);
+  rect(-17, 13, 10, 14, PL_ROOM.wall);
+  for (let y = 15; y < 26; y++) {
+    for (let x = -16; x < -8; x++) {
+      if (Math.hypot(x + 12.4, y - 19.5) < 3.2 && Math.hypot(x + 11.2, y - 18.6) > 3) cell(x, y, "#ffffff");
+    }
+  }
+  cell(-15, 25, "#ffffff"); cell(-11, 24, PL_PROP.gold); cell(-9, 16, PL_PROP.cyan);
+  rect(84, 34, 15, 1, PL_PROP.wood);
+  rect(88, 30, 5, 4, PL_PROP.copper);
+  rect(89, 22, 4, 8, PL_PROP.green); rect(87, 26, 2, 2, PL_PROP.green); rect(93, 24, 2, 2, PL_PROP.green);
+  rect(84, 35, 15, 1, PL_ROOM.deskEdge);
+
+  // ---- кабель питания от подставки вправо по столу
+  for (let x = 46; x < c1 + 1; x++) {
+    const y = 63 + Math.round(Math.sin((x - 46) / 11) * 1.6 + (x - 46) * 0.035);
+    cell(x, y, PL_STAND.base);
+    if (x % 7 !== 3) cell(x, y + 1, PL_STAND.edge);
+  }
+
+  // ---- подставка (статика, кроме верхней части — она внутри рамки движения)
+  rect(PL_CX - 3, 47, 7, 9, PL_STAND.body);
+  rect(PL_CX - 3, 47, 1, 9, PL_STAND.edge);
+  rect(PL_CX - 7, 55, 15, 6, PL_STAND.base);
+  rect(PL_CX - 7, 55, 15, 1, PL_STAND.baseTop);
+  cell(PL_CX + 4, 58, A);
+
+  // ---- фаза: разряд раз в 5–9 с (сдвиг начала цикла — от номера цикла); «жизнь» — общая яркость нитей
+  const cyc = Math.floor((now + 2300) / 7000), jit = (lvRnd(cyc * 1.37) - 0.5) * 3200;
+  const lok = (((now + 2300) % 7000) - jit + 7000) % 7000;
+  const burst = red ? 0 : Math.max(0, 1 - lok / 300) * (0.6 + 0.4 * lvRnd(cyc * 3.71));
+  const life = 0.72 + 0.28 * Math.sin(now / 1450) * Math.sin(now / 3900 + 1.1);
+
+  // ---- ореол и стекло: клетки готовы в mem; при разряде ореол вспыхивает и уплотняется
+  for (const [x, y, lv, noise, k] of (mem.pl ??= plOrbCells())) {
+    if (lv) { cell(x, y, PL_GLASS[lv]); continue; }
+    const den = burst > 0.2 ? (k < 1.4 ? 1 : 2) : (k < 1.4 ? 2 : 4);
+    if (noise > 1 / den) continue;
+    cell(x, y, burst > 0.2 ? (k < 1.4 ? HOT : A) : A);
+  }
+
+  // ---- электрод: белое ядро, кольца свечения, дальнее — узором
+  const coreR = 1.2 + 0.6 * life;
+  for (let dy = -9; dy <= 9; dy++) {
+    for (let dx = -9; dx <= 9; dx++) {
+      const rr = Math.hypot(dx, dy);
+      let col = rr <= coreR ? HOT : rr <= coreR + 1.4 ? A : rr <= 4.5 ? PL_GLASS[3] : rr <= 7 ? PL_GLASS[2] : null;
+      if (!col && rr <= 9 && lvRnd(dx * 5.1 + dy * 7.3 + Math.floor(now / 420) * 0.37) > 0.55) col = A;
+      if (col) cell(PL_CX + dx, PL_CY + dy, col);
+    }
+  }
+
+  // ---- нити разряда: из ядра к стеклу, качаются по длине; яркость мерцает, часть нитей почти погашена
+  const N = lvClamp(Math.round(+p.arcs || 6), 3, 10);
+  const rot = now * 0.000042, span = PL_RAD - 1.2;
+  for (let i = 0; i < N; i++) {
+    if (red && i % 2) continue;
+    const sd = i * 37.7 + 5;
+    const wob = Math.sin(now / 2200 + sd) * 0.1 + Math.sin(now / 4900 + sd * 1.7) * 0.06;
+    const ang = rot + (i / N) * LV_TAU + wob + (lvRnd(sd) - 0.5) * 0.45;
+    const flick = 0.5 + 0.5 * Math.sin(now / (380 + 240 * lvRnd(sd + 1)) + lvRnd(sd + 2) * LV_TAU);
+    const alive = 0.45 * life + 0.55 * flick;
+    const dim = alive < 0.34, hot = burst > 0.25 || alive > 0.86;
+    const ca = Math.cos(ang), sa = Math.sin(ang), steps = Math.round(span);
+    for (let q = 1; q <= steps; q++) {
+      const t = q / steps;
+      const lat = (Math.sin(t * 3.3 + now / 780 + sd) * 2.2 + Math.sin(t * 6.9 - now / 470 + sd * 2) * 0.8) * t;
+      if (dim && (q & 1)) continue;
+      const spark = lvRnd(Math.floor(now / 60) + i * 17.3 + q * 5.7);   // искра бежит по нити
+      let col = t < 0.5 ? (alive > 0.62 ? HOT : A) : (q & 1) ? B : A;
+      if (spark > 0.82 || hot) col = HOT;
+      const x = Math.round(PL_CX + ca * t * span - sa * lat), y = Math.round(PL_CY + sa * t * span + ca * lat);
+      cell(x, y, col);
+      // к ядру нить толще (две клетки), к стеклу — одна: так она читается с расстояния
+      if (!dim && t < 0.62) {
+        const nx = Math.round(-sa) || (Math.abs(sa) > 0.4 ? 0 : 1), ny = Math.round(ca);
+        cell(x + nx, y + ny, col);
+      }
+    }
+    if (!dim) {   // касание стекла — яркое пятно на ободе
+      const ex = Math.round(PL_CX + ca * (PL_RAD - 0.6)), ey = Math.round(PL_CY + sa * (PL_RAD - 0.6));
+      cell(ex, ey, hot ? HOT : A);
+      if (alive > 0.7) cell(ex + Math.round(ca), ey + Math.round(sa), hot ? HOT : A);
+    }
+    if (!dim && !red && alive > 0.55) {   // короткое ответвление
+      const t0 = 0.45 + 0.2 * lvRnd(sd + 3), br = ang + (i % 2 ? 0.8 : -0.8);
+      for (let q = 1; q <= 4; q++) {
+        if ((q & 1) && lvRnd(sd + q) > 0.5) continue;
+        const rr = (t0 + q * 0.07) * span;
+        cell(Math.round(PL_CX + Math.cos(br) * rr - Math.sin(br) * 1.5),
+          Math.round(PL_CY + Math.sin(br) * rr + Math.cos(br) * 1.5), B);
+      }
+    }
+  }
+
+  // ---- пылинки, освещённые разрядом: медленно облетают электрод внутри стекла
+  if (!red) {
+    for (let i = 0; i < 7; i++) {
+      const sd = i * 53 + 11;
+      const ra = 4.5 + lvRnd(sd) * (PL_RAD - 7);
+      const an = now * (0.00016 + 0.00018 * lvRnd(sd + 1)) * (i % 2 ? 1 : -1) + lvRnd(sd + 2) * LV_TAU;
+      const x = Math.round(PL_CX + Math.cos(an) * ra), y = Math.round(PL_CY + Math.sin(an) * ra * 0.92);
+      if (Math.hypot(x - PL_CX, y - PL_CY) > PL_RAD - 1.6) continue;
+      cell(x, y, lvRnd(Math.floor(now / 260) + sd) > 0.4 ? HOT : B);
+    }
+  }
+
+  // ---- блики на стекле: дуга сверху-слева и точка снизу-справа
+  for (let k = 0; k < 56; k++) {
+    const an = -2.52 + (k / 55) * 0.62;
+    const x = Math.round(PL_CX + Math.cos(an) * (PL_RAD - 0.35)), y = Math.round(PL_CY + Math.sin(an) * (PL_RAD - 0.35));
+    if (k % 7 === 3) cell(x, y, HOT);
+    else if (k % 3 === 0) cell(x, y, A);
+  }
+  cell(Math.round(PL_CX + Math.cos(0.8) * (PL_RAD - 1.1)), Math.round(PL_CY + Math.sin(0.8) * (PL_RAD - 1.1)), B);
+
+  // ---- искра, что изредка обегает стекло по ободу (раз в ~5 с)
+  const sparkPh = ((now + 900) % 5200) / 5200;
+  if (!red && sparkPh < 0.1) {
+    const an = (sparkPh / 0.1) * LV_TAU * 1.15 + 0.6;
+    for (let q = 0; q < 5; q++) {
+      const a2 = an - q * 0.1;
+      cell(Math.round(PL_CX + Math.cos(a2) * (PL_RAD - 0.35)), Math.round(PL_CY + Math.sin(a2) * (PL_RAD - 0.35)), q ? (q < 3 ? A : B) : HOT);
+    }
+  }
+
+  // Рамка движения — шар с ореолом, сразу выровненная по плиткам 16×16 (страница выравнивает их и так):
+  // так рамка не «раздувает» область, которую страница нашла бы по изменившимся плиткам. Всё вне её
+  // (стена, стол, реквизит, подставка, свет на столе) не меняется никогда и уходит один раз.
+  const reach = PL_REACH * PL_CELL;
+  const bx0 = Math.floor((b.ox + (PL_CX * PL_CELL - reach) * b.s) / 16) * 16, bx1 = Math.ceil((b.ox + (PL_CX * PL_CELL + reach) * b.s) / 16) * 16;
+  const by0 = Math.floor((b.oy + (PL_CY * PL_CELL - reach) * b.s) / 16) * 16, by1 = Math.ceil((b.oy + (PL_CY * PL_CELL + reach) * b.s) / 16) * 16;
+  const x0 = lvClamp(bx0, 0, W), y0 = lvClamp(by0, 0, H);
+  return lvRet(1000 / fps, { until: Infinity, fps, rect: [x0, y0, Math.min(W, bx1) - x0, Math.min(H, by1) - y0] });
+}
+
 /** Умолчания скина (цвета — из темы): основа настроек, когда сохранённых нет. */
 const lvSkinDefaults = (sk, th) => Object.fromEntries(sk.params.map((d) => [d.key, d.type === "color" ? th[d.theme] : d.def]));
 
@@ -4097,6 +4318,16 @@ const AMBIENT_SKINS = [
       }
       return lvRet(1000 / fps, { until: Infinity, fps, rect: b.r(ZL, 40, 2 * HALF, 200) }, sharp.length ? sharp : null);
     },
+  },
+  {
+    id: "plasma", name: "Плазма",
+    params: [
+      { key: "hue", type: "select", label: "Цвет разряда", options: [["ion", "ион (бирюза)"], ["neon", "неон (пурпур)"], ["amber", "янтарь"], ["mint", "мятный"]], def: "ion" },
+      { key: "arcs", type: "range", label: "Нитей", min: 3, max: 10, def: 6 },
+      { key: "fps", type: "select", label: "Кадров в секунду (потолок)", options: [[20, "20"], [30, "30"], [60, "60"]], def: 30 },
+    ],
+    period: () => 1000,
+    draw: drawPlasma,
   },
   {
     id: "pet", name: "Питомец",

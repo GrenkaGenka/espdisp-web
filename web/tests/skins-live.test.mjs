@@ -56,7 +56,7 @@ const NEW = {
   media: ["aura", "vinyl", "tape", "spectrum", "karaoke"],
   notify: ["pile", "chronicle", "orbs", "urgent"],
   sensors: ["sweep", "gauge"],
-  ambient: ["warp", "fire", "pet"],
+  ambient: ["warp", "fire", "plasma", "pet"],
 };
 
 /** Параметры по схеме: умолчания, цвета из темы, поверх — v. */
