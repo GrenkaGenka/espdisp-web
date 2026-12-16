@@ -123,6 +123,7 @@ PowerShell: `Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8765/api/notif
 | `tests/` | тесты `start_web.py` (разбор данных коллекторов, шина событий, ленты, защита POST): `python -m unittest discover -s tests` |
 | `extension/` | расширение Chrome «espdisp: захват вкладки» — захват, который переживает блокировку экрана |
 | `start_web.py` | локальный сервер страницы + мост WebSocket ↔ UDP для Wi-Fi; страница вшита внутрь |
+| `tools/stand/` | стенд черновиков сцен: оба экрана, модель платы, замер, раскадровка; `check.mjs` — проверка черновика |
 | `tools/embed_web.py` | вшить `web/` в `start_web.py` (после правок страницы) |
 | `tools/build_web_single.py` | собрать страницу в один файл `dist/espdisp_web.html` и разобрать обратно |
 | `reference/proto.h` | копия заголовка протокола из прошивки — эталон для `espd.js` |
@@ -134,6 +135,7 @@ PowerShell: `Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8765/api/notif
 - [docs/protocol.md](docs/protocol.md) — протокол ESPD v2: пакеты, типы, каналы USB и UDP.
 - [docs/architecture.md](docs/architecture.md) — как устроены страница, связь и мост.
 - [docs/development.md](docs/development.md) — правка, тесты, сборка, синхронизация с прошивкой.
+- [DESIGN.md](DESIGN.md) — правила дизайна новых сцен для ИИ-агентов; сравнение моделей — [evaluation/README.md](evaluation/README.md).
 - [docs/scenes.md](docs/scenes.md) — режим «Сцены»: часы, «Сейчас играет», уведомления; скины, темы, план (сенсоры).
 - [docs/fps.md](docs/fps.md) — почему мало fps на ST7789 + C3: где узкое место, что смотреть в отчёте, что править в прошивке.
 - [docs/display-quality.md](docs/display-quality.md) — TN-панель ILI9486: углы обзора, цвет и тон.

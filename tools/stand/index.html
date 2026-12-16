@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Стенд сцен espdisp</title>
+<style>
+  :root { color-scheme: dark; --bg: #15171a; --line: #34383e; --fg: #e9ebee; --muted: #9aa1ab; --acc: #ffb000; --bad: #ff6a5c; --ok: #6fd08c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 15px; margin: 0; }
+  h2 { font-size: 14px; margin: 0 0 8px; }
+  label { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); }
+  select, button, input[type=text], input[type=time] { font: inherit; color: var(--fg); background: #22262b; border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+  input { accent-color: var(--acc); }
+  button { cursor: pointer; }
+  button:disabled { opacity: .5; }
+  main { padding: 16px; display: grid; gap: 22px; }
+  #panels { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+  .screen { position: relative; width: fit-content; background: #000; line-height: 0; }
+  .screen canvas { display: block; image-rendering: pixelated; }
+  .screen canvas.over { position: absolute; inset: 0; pointer-events: none; }
+  pre { margin: 8px 0 0; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--muted); white-space: pre-wrap; max-width: 640px; }
+  #params { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+  #err { color: var(--bad); white-space: pre-wrap; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  #err:empty, #out:empty { display: none; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { border: 1px solid var(--line); padding: 4px 10px; text-align: left; font-weight: 400; }
+  th { color: var(--muted); }
+  .no { color: var(--bad); } .yes { color: var(--ok); }
+  #film canvas { display: block; max-width: 100%; margin-bottom: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Стенд сцен</h1>
+  <label>Сцена <select id="skin"></select></label>
+  <label>Тема <select id="theme"></select></label>
+  <label>Время <input id="at" type="time" step="1"></label>
+  <label>Ход <select id="speed"><option value="0">стоп</option><option value="1" selected>×1</option><option value="10">×10</option><option value="60">×60</option></select></label>
+  <label>Размер <select id="zoom"><option value="1" selected>1:1</option><option value="2">×2</option><option value="3">×3</option><option value="mm">как в жизни</option></select></label>
+  <label><input type="checkbox" id="grid"> движение</label>
+  <label><input type="checkbox" id="risk"> риск TN</label>
+  <button id="measure">Замер</button>
+  <button id="film1">Раскадровка: минута</button>
+  <button id="film2">Раскадровка: покой</button>
+</header>
+<main>
+  <div id="err" role="alert"></div>
+  <div id="panels"></div>
+  <form id="params"></form>
+  <section id="out"></section>
+  <section id="film"></section>
+</main>
+<script type="module" src="/stand/stand.js"></script>
+</body>
+</html>
