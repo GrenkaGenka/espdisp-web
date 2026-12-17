@@ -4425,7 +4425,8 @@ function ftDraw(c, st, p, th, W, H, mem) {
 
   // ---- звезда и лучи: гаснут к краю рамки
   if (star > 0) {
-    const sx = L.cx, sy = L.star, R0 = Math.min(sy - fy, 30 * k * zv) * (0.86 + 0.06 * Math.sin(now / 700)) * star, R1 = Math.min(fw / 2 - 6, 64 * k * zv) * star * (0.8 + 0.2 * flash);
+    const sx = L.cx, sy = L.star, R0 = Math.min(sy - fy, 30 * k * zv) * (0.86 + 0.06 * Math.sin(now / 700)) * star;
+    const R1 = tn ? R0 : Math.min(fw / 2 - 6, 64 * k * zv) * star * (0.8 + 0.2 * flash);   // вбок: на IPS — мягкий длинный блик, на TN он читался бы палкой — все лучи равны
     const rays = tn ? 8 : 14;
     c.lineCap = "round";
     for (let i = 0; i < rays; i++) {
