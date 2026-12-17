@@ -56,7 +56,7 @@ const NEW = {
   media: ["aura", "vinyl", "tape", "spectrum", "karaoke"],
   notify: ["pile", "chronicle", "orbs", "urgent"],
   sensors: ["sweep", "gauge"],
-  ambient: ["warp", "fire", "plasma", "pet", "firtree"],
+  ambient: ["warp", "fire", "plasma", "pet", "firtree", "star"],
 };
 
 /** Параметры по схеме: умолчания, цвета из темы, поверх — v. */
@@ -402,6 +402,41 @@ test("состояния живых источников: нет данных �
   assert.equal(st("sensors", { cpu: 150, ram: 5, time: nowT }).cpu, 100);
   assert.equal(st("sensors", { cpu: 5, ram: 5, time: nowT }).gpu, null, "необязательного нет — null");
   assert.equal(sc.SOURCES.find((x) => x.id === "ambient").live, undefined, "заставки — без данных");
+});
+
+test("Солнце: настоящий рендер — диск не пуст, кадр зависит только от времени; весь экран уходит лишь на шаг неба и падающую звезду", () => {
+  const src = sc.SOURCES.find((s) => s.id === "ambient"), skin = src.skins.find((k) => k.id === "star"), had = globalThis.OffscreenCanvas;
+  globalThis.OffscreenCanvas = class {  // помнит последний putImageData: по нему видно, что нарисовано солнце
+    constructor(w, h) { this.width = w; this.height = h; this._c = { ...ctx(), putImageData: (im) => { this.im = im.data.slice(); } }; }
+    getContext() { return this._c; }
+  };
+  try {
+    const draw = (v, now, W, H, mem = {}) => {
+      const c = ctx(), p = { ...paramsOf(skin, v), $share: 1 };
+      c.save(); const r = skin.draw(c, src.state(now), p, TH, W, H, mem); c.restore();
+      checkRet(r, `star ${W}x${H} ${JSON.stringify(v)}`, now, W, H);
+      return { r, px: c.calls.images.at(-1).im };
+    };
+    for (const [W, H] of SIZES) for (const v of [{}, { size: 50 }, { size: 250, flares: 300, loops: 8, every: 5 }, { hue: "own", bright: 10 }, { area: "all", planet: "moon", psize: 300 }, { sky: "turn", bright: 200 }, { bgspeed: 0, flares: 0, spots: 200, tilt: 60 }]) {
+      const { r, px } = draw(v, nowT, W, H);
+      assert.ok(r.motion.steady, "фон вокруг рамки неподвижен");
+      let lit = 0;
+      for (let i = 0; i < px.length; i += 4) lit += Math.max(px[i], px[i + 1], px[i + 2]) > 40;
+      assert.ok(lit > 0.12 * (px.length / 4), `${W}x${H} ${JSON.stringify(v)}: солнца не видно (${lit} px)`);
+    }
+    assert.deepEqual(draw({}, nowT, 240, 240).px, draw({}, nowT, 240, 240).px, "одно время — один кадр");
+    assert.notDeepEqual(draw({}, nowT, 240, 240).px, draw({}, nowT + 1000, 240, 240).px, "солнце движется");
+    // сколько подряд уходит весь экран: шаг неба — один кадр, звезда — не дольше 1,5 с; без звезды — только шаги
+    for (const [W, H] of [[240, 240], [480, 320]]) for (const meteor of [true, false]) {
+      let run = 0, top = 0, full = 0, n = 0;
+      for (let now = nowT, mem = {}; now < nowT + 21000; n++) {
+        const { motion: m, next } = draw({ meteor, mevery: 10, size: 50 }, now, W, H, mem).r, all = m.rect[2] === W && m.rect[3] === H;
+        run = all ? run + next : 0; top = Math.max(top, run); full += all; now += next;
+      }
+      assert.ok(meteor ? top > 600 && top <= 1500 : top <= 110, `${W}x${H}, звёзды ${meteor}: весь экран ${top} мс подряд`);
+      assert.ok(meteor || full / n < 0.2, `${W}x${H}: полных кадров ${full} из ${n}`);
+    }
+  } finally { if (had) globalThis.OffscreenCanvas = had; else delete globalThis.OffscreenCanvas; }
 });
 
 test("Scene: новые источники выбираются, скин по умолчанию — первый; исчезнувших источников нет", () => {

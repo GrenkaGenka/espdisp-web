@@ -4661,6 +4661,353 @@ function ftDraw(c, st, p, th, W, H, mem) {
 /** Умолчания скина (цвета — из темы): основа настроек, когда сохранённых нет. */
 const lvSkinDefaults = (sk, th) => Object.fromEntries(sk.params.map((d) => [d.key, d.type === "color" ? th[d.theme] : d.def]));
 
+// ---------- «Солнце» ----------
+// Шар плазмы на большую часть экрана. Поверхность — трёхмерный шум, по которому едет сфера: рисунок и кипит, и
+// вращается, без швов и полюсов. Имена — с приставкой su.
+const SU_N = 64, SU_M = 63;           // объём шума 64³, замкнут по всем осям
+const SU_FALL = 1100;                 // падающая звезда, мс: весь экран в движении — не дольше 1,5 с
+let suVol = null;
+
+/** Объём фрактального шума 0…1 (четыре октавы, замкнут). Строится один раз, ~30 мс. */
+function suNoise() {
+  if (suVol) return suVol;
+  const N = SU_N, acc = new Float32Array(N * N * N);
+  [[4, 1], [8, 0.6], [16, 0.38], [32, 0.24]].forEach(([n, amp], o) => {
+    const g = new Float32Array(n * n * n), s = N / n, m = n - 1;
+    for (let i = 0; i < g.length; i++) g[i] = hash01(i * 7 + o * 100003 + 11);
+    const I = new Int32Array(N), F = new Float32Array(N);
+    for (let i = 0; i < N; i++) { const x = i / s, f = x - Math.floor(x); I[i] = Math.floor(x); F[i] = f * f * (3 - 2 * f); }
+    for (let z = 0, at = 0; z < N; z++) {
+      const z0 = I[z] * n * n, z1 = ((I[z] + 1) & m) * n * n, fz = F[z];
+      for (let y = 0; y < N; y++) {
+        const y0 = I[y] * n, y1 = ((I[y] + 1) & m) * n, fy = F[y], a = z0 + y0, b = z0 + y1, c = z1 + y0, d = z1 + y1;
+        for (let x = 0; x < N; x++, at++) {
+          const x0 = I[x], x1 = (x0 + 1) & m, fx = F[x];
+          const p = g[a + x0] + (g[a + x1] - g[a + x0]) * fx, q = g[b + x0] + (g[b + x1] - g[b + x0]) * fx;
+          const r = g[c + x0] + (g[c + x1] - g[c + x0]) * fx, t = g[d + x0] + (g[d + x1] - g[d + x0]) * fx;
+          const u = p + (q - p) * fy, v = r + (t - r) * fy;
+          acc[at] += amp * (u + (v - u) * fz);
+        }
+      }
+    }
+  });
+  let sum = 0, sq = 0;
+  for (const v of acc) { sum += v; sq += v * v; }
+  const mean = sum / acc.length, dev = Math.sqrt(sq / acc.length - mean * mean);
+  for (let i = 0; i < acc.length; i++) acc[i] = Math.max(0, Math.min(1, 0.5 + ((acc[i] - mean) / dev) * 0.21));
+  return (suVol = acc);
+}
+/** Шум в точке: координаты в клетках объёма, любые больше −4096. */
+function suV(v, x, y, z) {
+  x += 4096; y += 4096; z += 4096;
+  const xi = x | 0, yi = y | 0, zi = z | 0, fx = x - xi, fy = y - yi, fz = z - zi;
+  const x0 = xi & SU_M, x1 = (xi + 1) & SU_M, y0 = (yi & SU_M) << 6, y1 = ((yi + 1) & SU_M) << 6, z0 = (zi & SU_M) << 12, z1 = ((zi + 1) & SU_M) << 12;
+  const a = v[z0 + y0 + x0], b = v[z0 + y1 + x0], c = v[z1 + y0 + x0], d = v[z1 + y1 + x0];
+  const p = a + (v[z0 + y0 + x1] - a) * fx, q = b + (v[z0 + y1 + x1] - b) * fx, r = c + (v[z1 + y0 + x1] - c) * fx, t = d + (v[z1 + y1 + x1] - d) * fx;
+  const u = p + (q - p) * fy, w = r + (t - r) * fy;
+  return u + (w - u) * fz;
+}
+const suStep = (a, b, x) => { const t = x <= a ? 0 : x >= b ? 1 : (x - a) / (b - a); return t * t * (3 - 2 * t); };
+
+// ---------- цвет ----------
+const SU_HUES = {
+  gold: [[0, "#360700"], [0.16, "#7c1a00"], [0.32, "#c43e06"], [0.48, "#f58a1c"], [0.64, "#ffc654"], [0.8, "#ffeea0"], [1, "#fffdf0"]],
+  amber: [[0, "#000000"], [0.16, "#2c0e00"], [0.34, "#8a3c00"], [0.52, "#d87808"], [0.7, "#ffab38"], [0.86, "#ffe4b0"], [1, "#ffffff"]],
+  lava: [[0, "#120000"], [0.18, "#5a0400"], [0.38, "#b81400"], [0.58, "#f54808"], [0.76, "#ff9428"], [0.9, "#ffd878"], [1, "#fff6d8"]],
+  blue: [[0, "#00041c"], [0.18, "#06206a"], [0.36, "#0c4cc8"], [0.54, "#2c8cff"], [0.72, "#86c8ff"], [0.88, "#d4eeff"], [1, "#ffffff"]],
+};
+function suStops(p) {
+  if (p.hue !== "own") return SU_HUES[p.hue] ?? SU_HUES.gold;
+  const v = vivid(p.color);
+  return [[0, mix("#000000", v, 0.07)], [0.2, mix("#000000", v, 0.36)], [0.5, mix("#000000", v, 0.85)], [0.68, v], [0.86, mix(v, "#ffffff", 0.6)], [1, "#ffffff"]];
+}
+/** Таблицы 256 цветов: disc — поверхность, glow — плазма вокруг (0 — чёрный, ложится сложением света).
+ *  TN: на поверхности один канал всегда 255, плазма — четырьмя плоскими ступенями по форме языков. */
+function suTables(p, tn) {
+  const stops = suStops(p), b = Math.max(0.1, Math.min(2, (p.bright ?? 100) / 100)), low = Math.min(1, b), dim = low ** 0.45, cool = Math.max(0.34, low ** 0.75), up = Math.max(0, b - 1);   // тусклое солнце остывает в оранжевый, а не сереет
+  const at = (h) => { let i = 1; while (i < stops.length - 1 && h > stops[i][0]) i++; const [x, a] = stops[i - 1], [y, c] = stops[i]; return mix(a, c, clamp((h - x) / (y - x))); };
+  const disc = new Uint8Array(1024), glow = new Uint8Array(1024);
+  const put = (t, i, col, k) => { const [r, g, u] = rgb(col); t[i * 4] = r * k; t[i * 4 + 1] = g * k; t[i * 4 + 2] = u * k; };
+  for (let i = 0; i < 256; i++) {
+    const h = i / 255, s = Math.min(1, h * cool + up * 0.3);
+    let d = at(s);
+    if (tn) d = mix(d, vivid(d), suStep(0.02, 0.2, s));
+    put(disc, i, d, dim);
+    let g = Math.min(1, h * (1 + up * 0.7) * cool);
+    if (tn) { const q = g < 0.24 ? 0 : g < 0.42 ? 0.34 : g < 0.62 ? 0.5 : g < 0.84 ? 0.68 : 1; put(glow, i, q ? vivid(at(q)) : "#000000", dim); }
+    else put(glow, i, at(0.2 + 0.8 * g), dim * suStep(0, 0.5, g));
+  }
+  return { disc, glow };
+}
+
+// ---------- раскладка, рамка, частота ----------
+const suMs = (px) => 1.5 + px * 0.00085;                                  // кадр на плате, мс (DESIGN.md, раздел 3)
+/** Где солнце и что движется. Диск по центру, пока вокруг есть место; ближе — уходит вниз, и над краем остаётся небо. */
+function suLayout(W, H, p) {
+  const m = Math.min(W, H), k = m / 240, z = Math.max(0.5, Math.min(2.5, (p.size ?? 100) / 100)), f = Math.max(0, Math.min(3, (p.flares ?? 100) / 100));
+  const R = Math.round(0.325 * m * z), wide = W > H * 1.2, gap = m * (0.09 + 0.12 * clamp((z - 1.25) / 0.75));
+  let cx = wide && p.place === "left" ? Math.round(Math.max(W * 0.34, Math.min(R + 0.12 * m, W * 0.42))) : W / 2, cy = Math.max(H / 2, Math.round(R + gap));
+  const ext = R + (0.06 + 0.24 * Math.max(0.35, f)) * Math.min(R, 0.4 * m) + 6 * k, near = (v, hi) => Math.max(0, Math.min(hi, Math.round(v / 16) * 16));
+  let x0 = near(cx - ext, W), x1 = near(cx + ext, W), y0 = near(cy - ext, H), y1 = near(cy + ext, H);
+  const share = p.$share > 0 ? p.$share : 1, ok = (a, b) => (x1 - x0) * (b - a) <= Math.min(0.7 * W * H, 70000);
+  if (!ok(y0, y1) && y1 < H) {                                             // чуть выше рамкой — уже весь экран или меньше 10 кадров/с: подрезать по сетке
+    if (ok(y0, y1 - 16) && y1 - 16 - cy + 4 > R + 5 * k) { y1 -= 16; cy -= 4; }
+    else if ((x1 - x0) * (y1 - y0 - 32) <= 80000 && cy - y0 - 16 > R + 10 * k) {
+      y0 += 16; y1 -= 16;
+      if (!ok(y0, y1) && cx - x0 - 16 > R + 10 * k) { x0 += 16; x1 -= 16; }   // TN: время платы нужнее небу, чем бокам рамки
+    }
+  }
+  const all = p.area === "all" || (x1 - x0) * (y1 - y0) > 0.7 * W * H;
+  if (all) { x0 = y0 = 0; x1 = W; y1 = H; }
+  const px = (x1 - x0) * (y1 - y0) * share, one = suMs(px), red = reduced(p), own = +p.fps || 0;
+  let fps = own || [20, 15, 10].find((v) => v * one <= 645) || Math.max(2, Math.floor(680 / one));
+  if (!own && !all && fps > 10 && suMs(W * H * share) * fps > 1400) fps = 10;   // полный кадр неба не должен съедать два кадра солнца
+  if (red) fps = Math.max(2, Math.round(fps / 2));
+  // небо вне рамки: редкими полными кадрами — на них остаётся то, что не съела рамка
+  const spare = Math.max(0.015, 0.685 - (fps * one) / 1000), extra = suMs(W * H * share) - one + (W * H * share - px) * 0.0006;   // полный кадр и досылка фона без потерь
+  const tick = all ? 0 : Math.max(400, 6500 / fps, Math.min(4000, extra / spare)) * (red ? 2 : 1);
+  return { R, cx, cy, k, z, f, wide, all, tn: m >= 320, fps, tick, rect: [x0, y0, x1 - x0, y1 - y0], edge: [x0 > 0, y0 > 0, x1 < W, y1 < H] };
+}
+
+/** Постоянное для каждого пикселя рамки: нормаль сферы внутри диска, высота и направление снаружи. */
+function suGeo(L, tilt) {
+  const [X, Y, w, h] = L.rect, n = w * h, a = new Float32Array(n), b = new Float32Array(n), d = new Float32Array(n), e = new Float32Array(n), g = new Float32Array(n);
+  const ct = Math.cos(tilt), st = Math.sin(tilt), fade = 11 * L.k;
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+    const dx = (X + x + 0.5 - L.cx) / L.R, dy = (Y + y + 0.5 - L.cy) / L.R, r = Math.hypot(dx, dy);
+    if (r <= 1) { a[i] = dx * ct + dy * st; b[i] = dy * ct - dx * st; d[i] = Math.sqrt(1 - r * r); e[i] = -r; continue; }
+    const q = Math.min(L.edge[0] ? x + 1 : 1e9, L.edge[1] ? y + 1 : 1e9, L.edge[2] ? w - x : 1e9, L.edge[3] ? h - y : 1e9);
+    const ux = dx / r, uy = dy / r;
+    const rx = ux > 0 ? (L.edge[2] ? (X + w - L.cx) / L.R / ux : 1e9) : ux < 0 && L.edge[0] ? (X - L.cx) / L.R / ux : 1e9, ry = uy > 0 ? (L.edge[3] ? (Y + h - L.cy) / L.R / uy : 1e9) : uy < 0 && L.edge[1] ? (Y - L.cy) / L.R / uy : 1e9;
+    a[i] = ux; b[i] = uy; d[i] = r - 1; e[i] = suStep(0, fade, q);         // e > 0 — снаружи: у края рамки плазма гаснет плавно
+    g[i] = Math.max(0.02, Math.min(rx, ry) - 1);                          // место до края рамки: языки там ниже, а не срезаны
+  }
+  return { a, b, d, e, g };
+}
+
+// ---------- протуберанцы ----------
+/** Сколько места (в радиусах) над краем диска в направлении t до края рамки; −1 — край диска не виден. */
+function suRoom(L, t) {
+  const c = Math.cos(t), s = Math.sin(t), [X, Y, w, h] = L.rect, x = L.cx + c * L.R, y = L.cy + s * L.R;
+  if (x < X + 4 || y < Y + 4 || x > X + w - 4 || y > Y + h - 4) return -1;
+  const tx = c > 0 ? (X + w - x) / c : c < 0 ? (X - x) / c : 1e9, ty = s > 0 ? (Y + h - y) / s : s < 0 ? (Y - y) / s : 1e9;
+  return Math.min(tx, ty) / L.R;
+}
+/** Место вспышки шириной ±w: из tries случайных — где больше простора (в углах рамки). */
+function suPlace(L, seed, tries, w) {
+  let best = -2, at = 0;
+  for (let i = 0; i < tries; i++) { const t = hash01(seed + i * 131) * Math.PI * 2, r = Math.min(suRoom(L, t), suRoom(L, t - w), suRoom(L, t + w)); if (r > best) { best = r; at = t; } }
+  return { at, room: best };
+}
+/** Что сейчас поднято над краем: петли (малые, по очереди в пяти местах) и большая вспышка раз в every секунд. */
+function suEvents(L, p, now, speed) {
+  const out = [], f = L.f, unit = Math.min(1, (0.4 * Math.min(L.rect[2], L.rect[3])) / L.R);
+  if (f <= 0) return out;
+  const n = Math.max(0, Math.min(8, +(p.loops ?? 4))), P = 15000 / speed;
+  for (let i = 0; i < n; i++) {
+    const c = Math.floor(now / P + i / n), t = now / P + i / n - c, s = (c % 1e6) * 17 + i * 7919 + 5, { at, room } = suPlace(L, s, 4, 0.12 * unit);
+    if (room <= 0) continue;
+    const hh = Math.min(room * 0.92, (0.16 + 0.2 * hash01(s + 3)) * f * unit);
+    out.push({ kind: 0, at: at + (hash01(s + 4) - 0.5) * 0.2 * t, w: (0.09 + 0.13 * hash01(s + 5)) * unit * Math.min(1.5, 0.6 + 0.4 * f), h: hh * (0.35 + 0.65 * suStep(0, 0.4, t)) * (1 + 0.25 * suStep(0.6, 1, t)),
+      amp: suStep(0, 0.16, t) * (1 - suStep(0.66, 1, t)) * 0.95, age: t, s });
+  }
+  const every = Math.max(5, +(p.every ?? 18)) * 1000;
+  if (p.big !== false) {
+    const dur = Math.min(every * 0.92, Math.max(3000, 8000 / speed)), c = Math.floor(now / every), t = (now - c * every) / dur, s = (c % 1e6) * 31 + 900001;
+    if (t < 1) {
+      const { at, room } = suPlace(L, s, 9, 0.2 * unit), hh = Math.min(room * 0.95, 0.62 * f * unit);
+      if (room > 0) out.push({ kind: 1, at, w: 0.3 * unit * Math.min(1.6, 0.5 + 0.5 * f), h: hh, amp: suStep(0, 0.1, t) * (1 - suStep(0.55, 1, t)) * 1.25, age: t, s });
+    }
+  }
+  return out;
+}
+
+// ---------- солнце: рамка целиком, попиксельно ----------
+function suSun(img, L, G, T, p, now) {
+  const v = suNoise(), { a, b, d, e, g: room } = G, out = img.data, { disc, glow } = T, n = a.length;
+  const speed = Math.max(0.05, (p.speed ?? 100) / 100), s = (now / 1000) * speed, per = (q) => (s * q) % SU_N;
+  const turn = ((s * (p.spin ?? 100)) / 100 / 95) * Math.PI * 2, ct = Math.cos(turn), st = Math.sin(turn);
+  const Rv = (24 * Math.sqrt(Math.max(1, L.z))) / Math.max(0.4, (p.grain ?? 100) / 100), spots = (p.spots ?? 100) / 100, rim = Math.min(1.25, (p.rim ?? 100) / 100), cor = (p.glow ?? 100) / 100;
+  const t1 = per(0.9), t2 = per(0.62), t3 = per(1.5), t4 = per(0.16), t5 = per(3.4), t6 = per(0.8), f = L.f, ev = suEvents(L, p, now, speed), ne = ev.length;
+  const soft = L.tn ? 0.16 : 0.34, burst = L.tn ? 0.72 : 1;                  // TN: меньше ровного сияния, чтобы ступени шли по языкам, а не кольцом
+  const near = Math.min(1, (0.4 * Math.min(L.rect[2], L.rect[3])) / L.R), Hf = 0.2 * f * near, A = 26.5 / near, B = 24 / near, r0 = 1 - 0.12 * near, r1 = 1 - 0.015 * near, g1 = 0.018 * near, g2 = 0.085 * near;
+  for (let i = 0, o = 0; i < n; i++, o += 4) {
+    const k = e[i];
+    let h, t = disc;
+    if (k <= 0) {                                                           // поверхность
+      const r = -k, x0 = a[i], z0 = d[i], x = (x0 * ct + z0 * st) * Rv, y = b[i] * Rv, z = (z0 * ct - x0 * st) * Rv;
+      const w1 = suV(v, x * 0.8 + t1, y * 0.8, z * 0.8) - 0.5, w2 = suV(v, x * 0.8 + 19, y * 0.8 - t1, z * 0.8 + 7) - 0.5;
+      const m1 = suV(v, x * 1.25 + w1 * 9, y * 1.25 + w2 * 9 + t2, z * 1.25), m2 = suV(v, x * 3.4 + w2 * 20 + 5, y * 3.4 + w1 * 20, z * 3.4 - t3);
+      const m3 = suV(v, x * 7.3 + w1 * 26, y * 7.3 + 31 + t3, z * 7.3 + w2 * 26), cl = suV(v, x * 0.36 + 40, y * 0.5 + w1 * 2 + 9, z * 0.36 + t4), vein = 1 - Math.abs(2 * m2 - 1);
+      h = 0.65 + 0.42 * (m1 - 0.5) + 0.62 * (m2 - 0.5) + 0.46 * (m3 - 0.5) + 0.1 * (1 - r * r) + 0.1 * vein * vein * m1;
+      h -= spots * suStep(0.36, 0.7, cl) * (0.1 + 0.46 * suStep(0.46, 0.76, 1 - m1 * 0.25 - m2 * 0.45 - m3 * 0.3)) * (0.75 + 0.35 * suStep(0.2, 0.7, r));
+      if (h < 0.22) h = 0.22 - (0.22 - h) * 0.5;                            // тень пятна не проваливается в ровную заливку
+      const l = suStep(r0, r1, r) * rim;
+      h += (1.02 - h) * (l > 1 ? 1 : l);
+    } else {                                                                // плазма над краем
+      t = glow;
+      const q0 = d[i], ux = a[i], uy = b[i], q = q0 * Math.max(1, (Hf * 1.45) / room[i]);
+      const w = suV(v, ux * A * 0.5 + 3, uy * A * 0.5, q * B - t6) - 0.5, lean = w * (5 + q * 60), m = suV(v, ux * A - uy * lean, uy * A + ux * lean, q * B - t5), vein = 1 - Math.abs(2 * m - 1);
+      h = cor * (0.64 * Math.exp(-q / g1) + soft * Math.exp(-q / g2));
+      if (Hf > 0) {
+        const top = Hf * (0.35 + 1.5 * suV(v, ux * 5 + 11, uy * 5, t6)), u = q / top;
+        if (u < 2.1) h += (u < 1 ? (1 - u) * (0.1 + 0.95 * vein * vein * vein) : 0) * (0.5 + 0.5 * cor) + 0.5 * vein ** 5 * suStep(2.1, 0.5, u) * suStep(0.42, 0.7, m);
+      }
+      for (let j = 0; j < ne; j++) {
+        const E = ev[j];
+        if (q0 > E.h * 1.7) continue;
+        let da = Math.atan2(uy, ux) - E.at; da -= Math.round(da / 6.283185307) * 6.283185307;
+        let u = da * (1 + q0);
+        if (u > E.w * 2.6 || u < -E.w * 2.6) continue;
+        u += w * E.w * 0.75;
+        const y = q0 + (m - 0.5) * E.h * 0.28;
+        if (E.kind === 0) {                                                 // петля магнитного поля: два вложенных свода
+          const c = Math.sqrt((u * u) / (E.w * E.w) + (y * y) / (E.h * E.h)) + w * 0.22, c1 = (c - 0.95) / 0.1, c2 = (c - 0.72) / 0.07, c3 = (c - 0.5) / 0.08;
+          h += E.amp * (0.8 * Math.exp(-c1 * c1) + 0.5 * Math.exp(-c2 * c2) + 0.4 * Math.exp(-c3 * c3) + (c < 1 ? 0.12 : 0)) * (0.16 + 0.95 * vein * vein);
+        } else {                                                            // выброс: облако отрывается от края и рвётся
+          const g = E.age, up = E.h * (0.12 + 0.62 * Math.sqrt(g)), sx = E.w * (0.45 + 0.75 * g), sy = E.h * (0.2 + 0.24 * g), dy = (y - up) / sy, dx = u / sx;
+          const body = Math.exp(-(dx * dx + dy * dy) * 0.9), torn = 0.3 + 1.25 * vein * m - 0.5 * g * (1 - m);
+          const leg = Math.abs(u) / E.w - 0.42 * (1 - q0 / (E.h * 1.1)), stem = Math.exp(-leg * leg * 40) * (1 - 0.75 * g) * (1 - suStep(up * 0.55, up * 1.15, y));
+          h += burst * E.amp * (Math.max(0, body * torn * 1.25) + stem * (0.22 + 0.7 * vein)) * (1 - suStep(E.h * 1.25, E.h * 1.65, q0));
+        }
+      }
+      h *= k;
+    }
+    const c = h <= 0 ? 0 : h >= 1 ? 1020 : ((h * 255) | 0) << 2;
+    out[o] = t[c]; out[o + 1] = t[c + 1]; out[o + 2] = t[c + 2]; out[o + 3] = 255;
+  }
+}
+
+// ---------- небо ----------
+/** Звёзды — в квадрате со стороной S с замкнутыми краями, в центре которого солнце: годится и для дрейфа, и для поворота. */
+function suStars(count, W, H, S) {
+  const list = [], n = Math.round((count * S * S) / (W * H)), dust = Math.round(n * (Math.min(W, H) >= 320 ? 6 : 2.4));
+  for (let i = 0; i < n + dust; i++) {
+    const h = (j) => hash01(i * 13 + j * 4001 + 77), tiny = i >= n, band = h(1) < (tiny ? 0.8 : 0.3);
+    let x = h(2), y = h(3);
+    if (band) { const g = (h(4) + h(5) + h(6) - 1.5) * 0.2; y = x + g; }     // Млечный путь: диагональ квадрата
+    list.push({ x, y: y - Math.floor(y), tiny, big: !tiny && h(7) > 0.965, deep: tiny ? 0.22 : 0.3 + 0.7 * h(8) ** 2, col: h(9), ph: h(10), hz: 0.12 + 0.5 * h(11) });
+  }
+  return list;
+}
+function suSky(c, W, H, L, p, t, tn, mem) {
+  const bb = Math.max(0, Math.min(2, (p.bgbright ?? 100) / 100)), dust = (p.dust ?? 100) / 100, S = Math.ceil(2 * Math.hypot(Math.max(L.cx, W - L.cx), Math.max(L.cy, H - L.cy)));
+  const key = `${p.stars}/${W}/${H}/${S}`, k = L.k, turn = p.sky === "turn", still = p.sky === "still";
+  if (mem.suSk !== key) { mem.suSk = key; mem.suSt = suStars(Math.max(0, +(p.stars ?? 130)), W, H, S); }
+  c.globalAlpha = 1; c.globalCompositeOperation = "source-over";
+  c.fillStyle = "#000000"; c.fillRect(0, 0, W, H);
+  if (bb <= 0) return;
+  const ang = turn ? (t / 900) * Math.PI * 2 : 0, ca = Math.cos(ang), sa = Math.sin(ang), dr = turn || still ? 0 : t * k;
+  // туманность Млечного пути: мягкая на IPS; на TN тёмное не читается — там её рисует только звёздная пыль
+  if (!tn && dust > 0 && c.createImageData) {
+    const q = 3, w = Math.ceil(W / q), h = Math.ceil(H / q), im = (mem.suNb ??= {}), v = suNoise();
+    if (im.w !== w || im.h !== h) { im.w = w; im.h = h; im.cv = new OffscreenCanvas(w, h); im.c = im.cv.getContext("2d"); im.d = im.c.createImageData(w, h); }
+    const D = im.d.data, u = 128 / S, sh = dr * 0.22;
+    for (let y = 0, o = 0; y < h; y++) for (let x = 0; x < w; x++, o += 4) {
+      const X = x * q - L.cx, Y = y * q - L.cy, wx = X * ca + Y * sa + S / 2 + sh, wy = Y * ca - X * sa + S / 2 + sh * 0.3;
+      const n1 = suV(v, wx * u, wy * u, 8), n2 = suV(v, wx * u * 2 + 17, wy * u * 2, 33);
+      let g = (wy - wx) / S; g -= Math.round(g);
+      const l = Math.exp(-(g * g) / 0.011) * (0.2 + 1.5 * n1 * n2) * (1 - 0.75 * Math.exp(-((g + (n1 - 0.5) * 0.14) ** 2) / 0.0006)) * dust * bb;
+      D[o] = 46 * l + 46 * l * n2; D[o + 1] = 58 * l; D[o + 2] = 128 * l; D[o + 3] = 255;
+    }
+    im.c.putImageData(im.d, 0, 0);
+    c.imageSmoothingEnabled = true; c.drawImage(im.cv, 0, 0, w, h, 0, 0, w * q, h * q);
+  }
+  c.fillStyle = "#000000"; lvCircle(c, L.cx, L.cy, L.R + 0.5); c.fill();   // диск непрозрачен: сквозь пятна небо не видно
+  const R2 = (L.R + 1) ** 2;
+  for (const s of mem.suSt) {
+    let x = s.x * S, y = s.y * S;
+    if (turn) { const X = x - S / 2, Y = y - S / 2, e = ang * (s.tiny ? 1 : 0.7 + s.deep); x = X * Math.cos(e) - Y * Math.sin(e) + L.cx; y = X * Math.sin(e) + Y * Math.cos(e) + L.cy; }
+    else { x = (((x + dr * -s.deep) % S) + S) % S + L.cx - S / 2; y = (((y - dr * 0.3 * s.deep) % S) + S) % S + L.cy - S / 2; }
+    if (x < -4 || y < -4 || x > W + 4 || y > H + 4 || (x - L.cx) ** 2 + (y - L.cy) ** 2 < R2) continue;
+    const tw = 0.5 + 0.5 * Math.sin(Math.PI * 2 * (s.ph + t * s.hz * 0.5));      // мерцание: у каждой звезды своё
+    if (s.tiny) {
+      const al = (tn ? 0.9 : 0.5) * Math.min(1, dust) * bb * (0.45 + 0.55 * s.ph);
+      if (al <= 0.03 || s.col > 0.5 + 0.25 * dust) continue;
+      c.globalAlpha = Math.min(1, al); c.fillStyle = tn ? (s.col < 0.3 ? "#4c7cff" : "#8cb4ff") : s.col < 0.35 ? "#8ea6ff" : "#c8d4ff";
+      const z = tn && s.hz < 0.27 ? 2 : 1;                                  // на TN пыль рисует Млечный путь одна, без туманности
+      c.fillRect(Math.round(x), Math.round(y), z, z);
+      continue;
+    }
+    const base = s.col < 0.6 ? "#ffffff" : s.col < 0.86 ? (tn ? "#4cc2ff" : "#9ccaff") : tn ? "#ffb000" : "#ffd29a", al = bb * (tn ? 0.75 + 0.5 * tw : (0.35 + 0.65 * s.deep) * (0.45 + 0.55 * tw));
+    c.globalAlpha = Math.min(1, al); c.fillStyle = base;
+    const sz = (tn ? 1.5 : 1) + (s.deep > 0.75 ? 1 : 0.35) * Math.max(0.8, k * 0.9) * (bb > 1 ? 1 + 0.35 * (bb - 1) : 1);
+    if (tn) c.fillRect(Math.round(x), Math.round(y), Math.round(sz), Math.round(sz)); else { lvCircle(c, x, y, sz * 0.62); c.fill(); }
+    if (s.big) {                                                            // несколько ярких — с крестом, он дышит
+      const l = (4 + 3.5 * tw) * k, t2 = tn ? 2 : 1;
+      c.globalAlpha = Math.min(1, al * (tn ? 1 : 0.75));
+      c.fillStyle = tn ? "#4cc2ff" : "#a8ccff";
+      c.fillRect(Math.round(x - l), Math.round(y), Math.round(l * 2), t2); c.fillRect(Math.round(x), Math.round(y - l), t2, Math.round(l * 2));
+      c.globalAlpha = Math.min(1, al * 1.4); c.fillStyle = "#ffffff"; c.fillRect(Math.round(x) - 1, Math.round(y) - 1, tn ? 4 : 3, tn ? 4 : 3);
+    }
+  }
+  c.globalAlpha = 1;
+}
+
+// ---------- гости: планета перед диском и падающая звезда ----------
+/** Планета: раз в pevery секунд проходит по своей хорде. Движется только внутри рамки солнца, поэтому ничего не стоит плате. */
+function suPlanet(c, L, p, now, tn) {
+  if (p.planet === "no") return;
+  const every = Math.max(20, +(p.pevery ?? 90)) * 1000, dur = Math.min(every * 0.9, Math.max(4, +(p.pdur ?? 24)) * 1000), n = Math.floor(now / every), s = (n % 1e6) * 53 + 400009;
+  const t = (now - n * every - hash01(s) * (every - dur)) / dur;
+  if (t <= 0 || t >= 1) return;
+  const [X, Y, w, h] = L.rect, r = Math.max(4 * L.k, (0.085 * L.R * (p.psize ?? 100)) / 100), dir = hash01(s + 1) < 0.5 ? -1 : 1, a = (hash01(s + 2) - 0.5) * 0.7;
+  const lo = Math.max(Y + 2 * r, L.cy - 0.55 * L.R), hi = Math.max(lo, Math.min(Y + h - 2 * r, L.cy + 0.55 * L.R)), y0 = lo + (hi - lo) * hash01(s + 3), half = w / 2 + r, mx = X + w / 2;
+  const x = mx + dir * (2 * t - 1) * half, y = y0 + dir * (2 * t - 1) * half * Math.tan(a) * 0.6;
+  c.save();
+  c.beginPath(); c.rect(X, Y, w, h); c.clip();
+  const side = Math.min(L.edge[0] ? x - X : 1e9, L.edge[2] ? X + w - x : 1e9, L.edge[1] ? y - Y : 1e9, L.edge[3] ? Y + h - y : 1e9);
+  c.globalAlpha = suStep(0, r * 1.6, side);
+  const body = (bx, by, br) => {
+    const dx = L.cx - bx, dy = L.cy - by, out = suStep(0.92, 1.12, Math.hypot(dx, dy) / L.R), to = Math.atan2(dy, dx);   // out: 0 — на фоне диска, 1 — на фоне неба
+    c.fillStyle = tn ? "#000000" : lvRadial(c, bx - br * 0.2, by - br * 0.3, br * 1.2, [[0, "#1d2634"], [1, "#04060a"]], "#04060a");
+    lvCircle(c, bx, by, br); c.fill();
+    c.lineWidth = Math.min(tn ? 3 : 1.6 * L.k, Math.max(tn ? 2 : 1, br * 0.1));
+    c.strokeStyle = tn ? "#4cc2ff" : `rgba(120,184,255,${(0.6 - 0.4 * out).toFixed(2)})`;                           // воздух планеты
+    if (!tn || out < 0.5) { lvCircle(c, bx, by, br - c.lineWidth / 2); c.stroke(); }
+    if (out > 0.05) {                                                       // над небом её выдаёт серп, освещённый солнцем
+      c.strokeStyle = tn ? "#ffffff" : `rgba(255,240,214,${out.toFixed(2)})`; c.lineWidth *= 1.5;
+      c.beginPath(); c.arc(bx, by, br - c.lineWidth / 2, to - 1.1, to + 1.1); c.stroke();
+    }
+  };
+  const ma = t * Math.PI * 3 + hash01(s + 4) * 6.28, mx1 = x + Math.cos(ma) * r * 2.3, my1 = y + Math.sin(ma) * r * 0.7, mr = Math.max(tn ? 3 : 1.8, r * 0.27), moon = p.planet === "moon";
+  const tiny = () => { c.fillStyle = tn ? "#000000" : "#0a0d14"; lvCircle(c, mx1, my1, mr); c.fill(); };
+  if (moon && Math.sin(ma) < 0) tiny();                                   // луна то за планетой, то перед ней
+  body(x, y, r);
+  if (moon && Math.sin(ma) >= 0) tiny();
+  c.restore();
+}
+/** Падающая звезда: доля пути 0…1 и отрезок, или null. Из двадцати путей — тот, что дольше виден мимо солнца. */
+function suMeteor(W, H, L, p, now) {
+  if (p.meteor === false || (p.bgbright ?? 100) <= 0) return null;
+  const every = Math.max(8, +(p.mevery ?? 45)) * 1000, n = Math.floor(now / every), s = (n % 1e6) * 71 + 700001, t = (now - n * every - hash01(s) * (every - SU_FALL)) / SU_FALL;
+  if (t <= 0 || t >= 1) return null;
+  let best = null, top = -1;
+  for (let i = 0; i < 20; i++) {
+    const q = s + 10 + i * 5, d = hash01(q) < 0.5 ? -1 : 1, a = 0.3 + 0.55 * hash01(q + 1), len = (0.5 + 0.25 * hash01(q + 2)) * Math.min(W, H) * 1.15, x = W * (0.02 + 0.96 * hash01(q + 3)), y = H * (0.02 + 0.5 * hash01(q + 4));
+    const dx = d * Math.cos(a) * len, dy = Math.sin(a) * len;
+    let see = 0;
+    for (let j = 0; j <= 10; j++) { const X = x + (dx * j) / 10, Y = y + (dy * j) / 10; if (X > 4 && X < W - 4 && Y > 4 && Y < H - 4 && Math.hypot(X - L.cx, Y - L.cy) > L.R * 1.12) see++; }
+    if (see > top) { top = see; best = { t, x, y, dx, dy, len }; }
+  }
+  return best;
+}
+function suFall(c, L, m, p, tn) {
+  const b = Math.min(1, Math.sqrt((p.bgbright ?? 100) / 100)), k = L.k, u = 1 - (1 - m.t) ** 1.6, al = suStep(0, 0.12, m.t) * (1 - suStep(0.72, 1, m.t)) * b, tail = (0.5 * (p.mlen ?? 100)) / 100;
+  const at = (q) => [m.x + m.dx * q, m.y + m.dy * q], from = Math.max(0, u - tail), [hx, hy] = at(u), [tx, ty] = at(from);
+  c.save(); c.lineCap = "round"; c.globalAlpha = al;
+  const line = (a, z, col, w) => { const [x0, y0] = at(a), [x1, y1] = at(z); c.strokeStyle = col; c.lineWidth = w; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); };
+  if (tn) {                                                                 // три плоские ступени полного цвета
+    c.globalAlpha = al > 0.15 ? 1 : 0;
+    line(from, u, "#4c7cff", 2); line(from + (u - from) * 0.4, u, "#4cc2ff", 3); line(from + (u - from) * 0.78, u, "#ffffff", 4);
+  } else {
+    line(from, u, lvLinear(c, tx, ty, hx, hy, [[0, "rgba(90,130,255,0)"], [0.5, "rgba(140,186,255,0.6)"], [1, "rgba(255,255,255,1)"]], "#ffffff"), 2.5 * k);
+    c.fillStyle = lvRadial(c, hx, hy, 7 * k, [[0, "rgba(255,255,255,1)"], [0.25, "rgba(200,225,255,0.7)"], [1, "rgba(120,170,255,0)"]], "#ffffff"); lvCircle(c, hx, hy, 7 * k); c.fill();
+  }
+  c.globalAlpha = 1; c.fillStyle = "#000000"; lvCircle(c, L.cx, L.cy, L.R + 0.5); c.fill();   // летит позади солнца
+  c.restore();
+}
+
 const AMBIENT_SKINS = [
   {
     id: "warp", name: "Варп",
@@ -4983,6 +5330,77 @@ const AMBIENT_SKINS = [
     ],
     period: () => 1000,
     draw: ftDraw,
+  },
+  {
+    id: "star", name: "Солнце",
+    params: [
+      { key: "hue", type: "select", label: "Цвет солнца", options: [["gold", "золото (как в образце)"], ["amber", "янтарь, чёрные пятна"], ["lava", "красный карлик"], ["blue", "голубой гигант"], ["own", "свой цвет"]], def: "gold" },
+      { key: "color", type: "color", label: "Свой цвет солнца", theme: "accent" },
+      { key: "size", type: "range", label: "Приближение солнца, %", min: 50, max: 250, step: 5, def: 100 },
+      { key: "speed", type: "range", label: "Скорость солнца, %", min: 5, max: 300, step: 5, def: 100 },
+      { key: "bright", type: "range", label: "Яркость солнца, %", min: 10, max: 200, step: 5, def: 100 },
+      { key: "flares", type: "range", label: "Размер вспышек и протуберанцев, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "loops", type: "range", label: "Протуберанцев сразу", min: 0, max: 8, step: 1, def: 4 },
+      { key: "big", type: "bool", label: "Большие вспышки", def: true },
+      { key: "every", type: "range", label: "Большая вспышка раз в, с", min: 5, max: 60, step: 1, def: 18 },
+      { key: "spots", type: "range", label: "Тёмные пятна, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "grain", type: "range", label: "Крупность рисунка, %", min: 50, max: 250, step: 10, def: 100 },
+      { key: "spin", type: "range", label: "Вращение солнца, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "tilt", type: "range", label: "Наклон оси, °", min: -60, max: 60, step: 5, def: 15 },
+      { key: "rim", type: "range", label: "Белый край диска, %", min: 0, max: 120, step: 10, def: 100 },
+      { key: "glow", type: "range", label: "Сияние у края, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "planet", type: "select", label: "Планета перед солнцем", options: [["one", "проходит"], ["moon", "проходит с луной"], ["no", "нет"]], def: "one" },
+      { key: "psize", type: "range", label: "Размер планеты, %", min: 50, max: 300, step: 10, def: 100 },
+      { key: "pevery", type: "range", label: "Планета проходит раз в, с", min: 30, max: 600, step: 10, def: 90 },
+      { key: "pdur", type: "range", label: "Проход планеты длится, с", min: 6, max: 60, step: 2, def: 24 },
+      { key: "sky", type: "select", label: "Движение неба", options: [["drift", "плывёт мимо"], ["turn", "вращается вокруг солнца"], ["still", "только мерцает"]], def: "drift" },
+      { key: "bgspeed", type: "range", label: "Скорость фона, %", min: 0, max: 300, step: 5, def: 100 },
+      { key: "bgbright", type: "range", label: "Яркость фона, %", min: 0, max: 200, step: 5, def: 100 },
+      { key: "stars", type: "range", label: "Звёзд", min: 0, max: 400, step: 10, def: 130 },
+      { key: "dust", type: "range", label: "Млечный путь, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "meteor", type: "bool", label: "Падающие звёзды", def: true },
+      { key: "mevery", type: "range", label: "Падающая звезда раз в, с", min: 10, max: 300, step: 5, def: 45 },
+      { key: "mlen", type: "range", label: "След падающей звезды, %", min: 30, max: 200, step: 10, def: 100 },
+      { key: "place", type: "select", label: "На широком экране", options: [["center", "солнце по центру"], ["left", "солнце левее"]], def: "center" },
+      { key: "area", type: "select", label: "Небо движется", options: [["step", "шагами, солнце плавнее"], ["all", "плавно, но кадров меньше"]], def: "step" },
+      { key: "fps", type: "select", label: "Кадров в секунду (не больше, чем успевает плата)", options: [["auto", "авто (под плату)"], [10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: "auto" },
+    ],
+    period: () => 1000,
+    draw(c, st, p, th, W, H, mem) {
+      const now = st.now, L = suLayout(W, H, p), tn = Math.min(W, H) >= 320, [X, Y, w, h] = L.rect;
+      const fall = suMeteor(W, H, L, p, now), share = p.$share > 0 ? p.$share : 1, erase = !!mem.suFl;
+      mem.suFl = !!fall;
+      // пока летит звезда, уходит весь экран: частота — сколько успевает плата
+      const fps = L.all || (!fall && !erase) ? L.fps : Math.min(L.fps, [15, 10].find((v) => v * suMs(W * H * share) <= 770) || Math.max(2, Math.floor(700 / suMs(W * H * share))));
+      const out = (full) => lvRet(1000 / fps, { until: Infinity, fps, rect: full ? [0, 0, W, H] : L.rect, steady: true });
+      if (typeof OffscreenCanvas === "undefined") {                            // без холстов (тесты) — простой диск
+        c.fillStyle = "#000000"; c.fillRect(0, 0, W, H);
+        c.fillStyle = suStops(p)[4][1]; lvCircle(c, L.cx, L.cy, L.R); c.fill();
+        return out(L.all);
+      }
+      // небо: свой холст, перерисовывается на шаге tick; между шагами меняется только рамка солнца
+      const bs = Math.max(0, (p.bgspeed ?? 100) / 100), step = L.all ? now : Math.floor(now / L.tick) * L.tick, skyKey = [bs ? step : 0, bs, p.bgbright, p.stars, p.dust, p.sky, L.cx, L.cy, L.R, W, H].join();
+      if (mem.suW !== W || mem.suH !== H) { mem.suW = W; mem.suH = H; mem.suBg = new OffscreenCanvas(W, H); mem.suKey = null; }
+      const moved = mem.suKey !== skyKey;
+      if (moved) { mem.suKey = skyKey; suSky(mem.suBg.getContext("2d"), W, H, L, p, (step / 1000) * bs, tn, mem); }
+      // солнце
+      const geo = [X, Y, w, h, L.cx, L.cy, L.R, p.tilt].join(), lut = [p.hue, p.color, p.bright, tn].join();
+      if (mem.suGk !== geo) {
+        mem.suGk = geo; mem.suG = suGeo(L, (-(p.tilt ?? 15) * Math.PI) / 180);
+        mem.suCv = new OffscreenCanvas(w, h); mem.suCx = mem.suCv.getContext("2d"); mem.suIm = mem.suCx.createImageData(w, h);
+      }
+      if (mem.suLk !== lut) { mem.suLk = lut; mem.suT = suTables(p, tn); }
+      suSun(mem.suIm, L, mem.suG, mem.suT, p, now);
+      mem.suCx.putImageData(mem.suIm, 0, 0);
+      c.save();
+      c.drawImage(mem.suBg, 0, 0);
+      if (fall) suFall(c, L, fall, p, tn);
+      c.globalCompositeOperation = "lighter";                                  // звёзды просвечивают сквозь плазму, диск их закрывает
+      c.drawImage(mem.suCv, X, Y);
+      c.restore();
+      suPlanet(c, L, p, now, tn);
+      return out(L.all || moved || !!fall || erase);
+    },
   },
 ];
 
