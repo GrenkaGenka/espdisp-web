@@ -4191,7 +4191,7 @@ function plDraw(c, st, p, th, W, H, mem) {
 }
 
 // «Ёлка» — рой огней кружится, собирается в ёлку, на макушке загорается звезда; дальше ёлка медленно вращается.
-// Движется одна рамка (огни, звезда, падающий снег у ёлки). Сияние, снежное поле и ёлочки вдали — статика, уходят один раз.
+// Движется одна рамка (огни, звезда, падающий снег у ёлки). Свет за ёлкой, снежное поле и ёлочки вдали — статика: уходят один раз, свет — ещё и когда переходит от роя к ёлке и обратно.
 // IPS: мягкие боке, сложение света, градиенты. TN: плоские ступени сияния, огни полным цветом от 3 px.
 const FT_HUES = {
   // near — ближние огни, mid — основные, far — дальняя сторона; halo — сияние от центра к краю; odd — редкие огни
@@ -4212,7 +4212,7 @@ function ftLum(hex, f) {
 }
 
 /** Сияние: {stops — от центра к краю или null, glow — свет самой ёлки (null — из цвета огней), f — его сила}. Светлый цвет
- *  гасится сильнее, чтобы огни не тонули. Ползунок «Яркость сияния» (power) умножает и фон, и свет самой ёлки. */
+ *  гасится сильнее, чтобы огни не тонули. Ползунок «Яркость света» (power) умножает и фон, и свет самой ёлки. Для света «круг» и без света; остальное — ftlTone. */
 function ftHalo(p, hue) {
   const kind = p.halo ?? "auto", f = clamp((Number.isFinite(+p.power) ? +p.power : 100) / 100, 0, 2);
   if (kind === "no") return { stops: null, glow: hue.glow ?? null, f: 1 };
@@ -4336,6 +4336,177 @@ function ftFar(c, f, hue, tn, seed, z) {
   c.fillStyle = "#ffffff"; c.fillRect(Math.round(x) - 1, Math.round(y - h) - 4, 3, 3);
 }
 
+// Свет ёлки (настройка «Свет»): откуда он идёт и на что падает. Всё считается от точек раскладки L — звезда, горизонт, основание.
+// a — цвет у источника, b — глубина; у сияния свои пары, чтобы спорило с огнями, а не повторяло их
+const FTL_TONE = {
+  ice: { a: "#1f7bff", b: "#1226b4", sky: ["#16ffa8", "#6a35ff"] },
+  gold: { a: "#ff8a1c", b: "#a02800", sky: ["#14f0b4", "#1c5cff"] },
+  green: { a: "#14d878", b: "#005c50", sky: ["#4cff6a", "#0a7cff"] },
+  party: { a: "#4a6cff", b: "#5a1cc8", sky: ["#1cffb0", "#e02cff"] },
+};
+/** Цвета света: под цвет огней или свой; f — яркость 0…2. */
+function ftlTone(p, hue) {
+  const t = FTL_TONE[p.hue] ?? FTL_TONE.ice, own = p.halo === "theme" ? p.color : FT_HALO[p.halo];
+  const f = p.halo === "no" ? 1 : clamp((Number.isFinite(+p.power) ? +p.power : 100) / 100, 0, 2);
+  if (!own) return { ...t, f };
+  const [r, g, b] = rgb(own), lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255, a = mix("#000000", own, Math.min(1, 0.62 / Math.max(0.01, lum)));
+  return { a, b: mix("#000000", a, 0.5), sky: [a, mix(a, "#3a20ff", 0.6)], f };
+}
+/** Спад света от 1 к 0 со степенью e. IPS — плавный, TN — n плоских ступеней с резкой границей. col(u) — цвет на расстоянии u. */
+function ftlFade(tn, n, amp, col, e = 2) {
+  const v = (u) => (1 - u) ** e * amp, out = [];
+  if (!tn) { for (let i = 0; i <= 8; i++) out.push([i / 8, rgba(col(i / 8), Math.min(1, v(i / 8)))]); return out; }
+  for (let i = 0; i < n; i++) { const s = rgba(col((i + 0.5) / n), Math.min(1, v((i + 0.35) / n))); out.push([i / n, s], [(i + 0.999) / n, s]); }
+  return out.concat([[1, rgba(col(1), 0)]]);
+}
+/** Пятно света на снегу: сплюснуто перспективой и обрезано горизонтом. */
+function ftlPool(c, g, rx, ry, amp) {
+  const { W, H, L, tn, a, b } = g, y = L.base;
+  if (L.hor >= H) return;
+  c.save(); c.beginPath(); c.rect(0, Math.round(L.hor), W, H - Math.round(L.hor)); c.clip();
+  c.translate(L.cx, y); c.scale(1, ry / rx);
+  c.fillStyle = lvRadial(c, 0, 0, rx, ftlFade(tn, 4, amp, (u) => mix(a, b, u)), "rgba(0,0,0,0)");
+  c.fillRect(-rx, -rx * 3, rx * 2, rx * 6); c.restore();
+}
+/** Отсвет от нижнего края экрана — когда сам пол уже не виден. */
+function ftlLow(c, g, amp) {
+  const { W, H, L, tn, a, b } = g, rx = W * 0.85;
+  c.save(); c.translate(L.cx, H); c.scale(1, (H * 0.5) / rx);
+  c.fillStyle = lvRadial(c, 0, 0, rx, ftlFade(tn, 5, amp, (u) => mix(a, b, u), 1.5), "rgba(0,0,0,0)"); c.fillRect(-rx, -rx, rx * 2, rx); c.restore();
+}
+/** Силуэт ели ярусами; o — на сколько он шире самой ёлки. */
+function ftlFir(c, x, top, base, R, tiers, o = 0) {
+  const pts = [[0, top - o * 1.5]], h = base - top;
+  for (let i = 1; i <= tiers; i++) {
+    const t = i / tiers, r = R * Math.pow(t, 0.95) + o, y = top + h * t + (i === tiers ? 0 : o * 0.25);
+    pts.push([r, y]); if (i < tiers) pts.push([r * 0.66, y - h * 0.018]);
+  }
+  c.beginPath(); c.moveTo(x, pts[0][1]);
+  for (const [px, y] of pts.slice(1)) c.lineTo(x + px, y);
+  for (const [px, y] of pts.slice(1).reverse()) c.lineTo(x - px, y);
+  c.closePath(); c.fill();
+}
+
+/** Ореол вокруг конуса ёлки: одинаковой толщины по всему контуру, углы скруглены. */
+function ftlCone(c, x, top, base, R, o) {
+  c.lineJoin = "round"; c.lineWidth = Math.max(0.1, o * 2);
+  c.beginPath(); c.moveTo(x, top); c.lineTo(x + R, base); c.lineTo(x - R, base); c.closePath(); c.fill(); c.stroke();
+}
+
+const FTL = {
+  /** Источник — звезда: лучи расходятся от неё шатром и гаснут вдали, на снегу лежит отсвет. Пока звезды нет — светит сам рой. */
+  star(c, g) {
+    const { W, H, L, k, tn, a, b, f, lv, swarm } = g, x = L.cx, y = swarm ? L.vis : L.star, hor = Math.min(H, Math.round(L.hor)), far = Math.hypot(Math.max(x, W - x), hor - y) * 1.1, n = tn ? 26 : 21;
+    c.save(); c.beginPath(); c.rect(0, 0, W, hor); c.clip();
+    if (!tn) { const r = far * 0.8; c.fillStyle = lvRadial(c, x, y, r, ftlFade(false, 4, (swarm ? 0.2 : 0.42) * f * lv, (u) => mix(a, b, u), 2.4), "rgba(0,0,0,0)"); c.fillRect(0, 0, W, hor); }
+    for (let i = 0; i < n; i++) {
+      const an = ((i + 0.5 + (lvRnd(i + 310) - 0.5) * 0.5) / n) * Math.PI * 2 + Math.PI / 2, dn = swarm ? (tn ? 0.72 : 1) : 0.5 + 0.5 * Math.sin(an), half = (tn ? 0.05 : 0.045) + 0.07 * lvRnd(i + 350);
+      const len = far * (0.42 + 0.58 * dn) * (0.7 + 0.3 * lvRnd(i + 390)), amp = (0.2 + 0.5 * dn) * (0.55 + 0.45 * lvRnd(i + 430)) * f * lv;
+      const wedge = (w, l) => { c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(an - w) * l, y + Math.sin(an - w) * l); c.lineTo(x + Math.cos(an + w) * l, y + Math.sin(an + w) * l); c.closePath(); c.fill(); };
+      if (tn && !swarm && dn > 0.977) continue;                                      // плоский луч прямо за ёлкой резал бы её полосами
+      if (tn) {                                                            // на TN луч — игла из трёх вложенных плоских ступеней: сходит на нет, кругов и обрубков нет
+        for (const [l, w, m, u] of [[1, 1, 0.22, 1], [0.7, 0.66, 0.2, 0.6], [0.42, 0.4, 0.3, 0.1]]) {
+          const q = len * l * (i % 2 ? 0.66 : 1.05), h = half * 0.95 * w, r = q * 0.46;
+          c.fillStyle = rgba(mix(a, b, u), Math.min(1, m * (0.45 + 0.75 * dn) * f * lv));
+          c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(an - h) * r, y + Math.sin(an - h) * r); c.lineTo(x + Math.cos(an) * q, y + Math.sin(an) * q); c.lineTo(x + Math.cos(an + h) * r, y + Math.sin(an + h) * r); c.closePath(); c.fill();
+        }
+      } else for (let j = 1; j <= 5; j++) {
+        const u0 = Math.min(0.6, (L.sh * 0.95) / len), at = (u, v) => [u, rgba(mix(a, b, u), Math.min(1, (amp * v) / 1.9))];   // лучи роя выходят из-за шара: внутри него приглушены, иначе в середине узел
+        c.fillStyle = lvRadial(c, x, y, len, swarm ? [at(0, 0), at(u0 * 0.5, 0.14), at(u0, 0.75), at((1 + u0) / 2, 0.3), at(1, 0)] : ftlFade(false, 4, amp / 2.6, (u) => mix(a, b, u), 1.35), "rgba(0,0,0,0)");
+        wedge((half * 1.5 * j) / 5, len * 1.1);
+      }
+    }
+    c.restore();
+    ftlPool(c, g, W * 0.5, 36 * k * L.z, 0.7 * f * lv);
+  },
+  /** Источник — за горизонтом: зарево над дальним лесом, лес — чёрным силуэтом, по снегу стелется отсвет. */
+  dawn(c, g) {
+    const { W, H, L, k, tn, a, b, f, lv } = g, x = L.cx, hor = Math.min(Math.round(L.hor), H), z = Math.min(L.z, 1.4);   // пол за экраном — лес встаёт на нижний край
+    c.save(); c.beginPath(); c.rect(0, 0, W, Math.min(H, hor)); c.clip();
+    for (const [rx, ry, amp, n, e] of tn ? [[W * 1.15, H * 0.5, 0.72, 6, 1.5]] : [[W * 1.05, H * 0.74, 0.62, 6, 1.5], [W * 0.75, H * 0.26, 0.6, 3, 1.5]]) {
+      c.save(); c.translate(x, hor); c.scale(1, ry / rx);
+      c.fillStyle = lvRadial(c, 0, 0, rx, ftlFade(tn, n, amp * f * lv, (u) => mix(a, b, Math.min(1, u * 1.5)), e), "rgba(0,0,0,0)"); c.fillRect(-rx, -rx, rx * 2, rx); c.restore();
+    }
+    c.globalCompositeOperation = "source-over";
+    for (const [layer, step, hh, col] of [[0, 12, 46, mix("#000000", b, 0.42 * Math.min(1, f) * lv)], [1, 15, 30, "#000000"]]) {
+      c.fillStyle = tn ? exact565(col) : col;
+      for (let i = 0, n = Math.ceil(W / (step * k * z)) + 2; i < n; i++) {
+        const fx = (i - 0.5 + 0.7 * lvRnd(i + 510 + layer * 90)) * step * k * z, d = Math.min(1, Math.abs(fx - x) / (W * 0.5)), h = hh * k * z * (0.3 + 0.7 * d) * (0.6 + 0.6 * lvRnd(i + 550 + layer * 90));
+        ftlFir(c, fx, hor - h, hor + 1, h * 0.25 + 1.5 * k, 4);
+      }
+      c.fillRect(0, hor - Math.round((layer ? 2 : 5) * k * z), W, 8 * k * z);
+    }
+    c.restore();
+    ftlPool(c, g, W * 0.75, 34 * k * z, 0.55 * f * lv);
+  },
+  /** Полярное сияние: складчатые занавеси через всё небо, ёлка — перед ними. Новый рисунок — каждый цикл. */
+  aurora(c, g) {
+    const { W, H, L, k, tn, sky, f, lv, cyc } = g, hor = Math.min(H, Math.round(L.hor)), [lo, hi] = sky;
+    c.save(); c.beginPath(); c.rect(0, 0, W, hor); c.clip();
+    for (let s = 0; s < 2; s++) {
+      const r = (i) => lvRnd((cyc % 1000) * 17 + s * 101 + i + 700), n = Math.round(tn ? W / 5 : W / 1.5), y0 = hor * (s ? 0.5 : 0.74), A0 = hor * (s ? 0.1 : 0.13), ph = r(1) * 6.28, ph2 = r(2) * 6.28, dir = r(3) > 0.5 ? 1 : -1;
+      for (let i = 0; i <= n; i++) {
+        const u = i / n, v = dir > 0 ? u : 1 - u, fold = tn ? 0 : Math.sin(v * 15 + ph2) * W * 0.035 + Math.sin(v * 31 + ph) * W * 0.012;
+        const x = (u * 1.16 - 0.08) * W + fold, y = y0 + Math.sin(v * 4.6 + ph) * A0 + Math.sin(v * 11 + ph2) * A0 * 0.35 - v * hor * 0.16;
+        const ray = 0.5 + 0.28 * Math.sin(v * 47 + ph) + 0.22 * Math.sin(v * 83 + ph2 * 2), env = Math.sin(Math.PI * clamp(u * 0.9 + 0.05)) ** 0.5 * (0.74 + 0.26 * Math.sin(v * 7 + ph2));
+        const h = hor * (s ? 0.34 : 0.5) * (0.55 + 0.45 * ray), amp = (s ? 0.5 : 0.85) * env * (0.45 + 0.55 * ray) * f * lv;
+        if (amp < 0.03) continue;
+        if (tn) {                                                          // на TN — плоские полосы: низ полным цветом, выше — темнее и тоньше
+          const X = Math.round(i * 5), B = Math.round(y / 2) * 2, q = Math.min(1, amp * 1.5);
+          for (const [p0, p1, col, m] of [[0.3, 1, hi, 0.28], [0.1, 0.5, mix(lo, hi, 0.5), 0.45], [0, 0.16, lo, 0.8]]) { c.fillStyle = exact565(mix("#000000", col, m * q)); c.fillRect(X, Math.round(B - h * p1), 4, Math.round(h * (p1 - p0))); }
+        } else {
+          const w = 3.4 * k, m = amp * 0.72;
+          c.fillStyle = lvLinear(c, 0, y + 7 * k, 0, y - h, [[0, rgba(lo, 0)], [0.1, rgba(lo, Math.min(1, m))], [0.3, rgba(mix(lo, hi, 0.3), m * 0.55)], [0.62, rgba(hi, m * 0.36)], [1, rgba(hi, 0)]], "rgba(0,0,0,0)");
+          c.fillRect(x - w / 2, y - h, w, h + 7 * k);
+        }
+      }
+    }
+    c.restore();
+    ftlPool(c, { ...g, a: lo, b: hi }, W * 0.7, 30 * k * L.z, 0.24 * f * lv);
+  },
+  /** Свет падает на лёд: небо чёрное, под ёлкой — пятно и вытянутое отражение её огней. */
+  ice(c, g) {
+    const { W, H, L, k, tn, a, f, lv, hue, swarm } = g, z = L.z, y0 = L.base, D = H - y0, n = tn ? 90 : 120;
+    if (D < 20 * k) return ftlLow(c, g, 0.6 * f * lv);                         // крупная ёлка: льда не видно — только его отсвет снизу
+    ftlPool(c, g, W * 0.56, 50 * k * z, 0.8 * f * lv);
+    for (let i = 0; i < n; i++) {                                           // огонь на высоте t отражается на глубине t; чем дальше от ёлки, тем длиннее и бледнее
+      const t = 1 - Math.sqrt((i + 0.5) / n), u = lvRnd(i + 610) * 2 - 1, w0 = swarm ? L.sh * Math.sqrt(1 - (1.7 * t - 0.85) ** 2) : L.R * (1 - t * 0.9), x = L.cx + u * w0, y = y0 + 3 * k * z + t * D * 1.02 + (1 - Math.abs(u)) * 4 * k, fade = (1 - t) ** 1.1;
+      const col = lvRnd(i + 660) > 0.88 ? "#ffffff" : hue.mid[i % hue.mid.length], m = Math.min(1, fade * f * lv);
+      if (tn) { c.fillStyle = exact565(mix("#000000", col, Math.min(1, 0.35 + 0.65 * fade) * Math.min(1, f * lv))); const w = 3 + Math.round(t * 9); c.fillRect(Math.round(x - w / 2), Math.round(y / 3) * 3, w, 2); }
+      else { const h = (9 + 16 * t) * k, w = (1.8 + 1.8 * lvRnd(i + 690)) * k; c.fillStyle = lvLinear(c, 0, y - h * 0.3, 0, y + h, [[0, rgba(col, 0)], [0.25, rgba(col, m * 0.85)], [1, rgba(a, 0)]], "rgba(0,0,0,0)"); c.fillRect(x - w / 2, y - h * 0.3, w, h * 1.3); }
+    }
+  },
+  /** Свет идёт от всего контура ёлки (или роя): ореол одной толщины вокруг огней, а не от точки. */
+  shape(c, g) {
+    const { W, H, L, k, tn, a, b, f, lv, swarm } = g, z = L.z, n = tn ? 5 : 26, max = 58 * k * Math.min(1.4, z);
+    c.save(); c.beginPath(); c.rect(0, 0, W, Math.min(H, Math.round(L.hor))); c.clip();
+    for (let i = 0; i < n; i++) {
+      const u = 1 - (i + 0.5) / n;
+      c.fillStyle = c.strokeStyle = exact565(mix("#000000", mix(a, b, u), Math.min(1, 0.62 * f * lv * (1 - u) ** 1.5)));
+      c.globalCompositeOperation = "lighten";                               // слои вложены: виден самый светлый, ореолы роя и ёлки не спорят
+      if (swarm) { c.save(); c.translate(L.cx, L.vis); c.scale(1, (L.sv / 2 + max * u) / (L.sh + max * u)); ftDot(c, 0, 0, L.sh + max * u, false); c.restore(); }
+      else ftlCone(c, L.cx, L.top + 8 * k, L.base, L.R * 0.8, max * u + 1);
+    }
+    c.restore();
+    ftlPool(c, g, L.R + max * 1.3, 30 * k * z, 0.8 * f * lv);
+  },
+};
+const FTL_MIX = ["star", "aurora", "dawn", "ice", "shape"];                // «каждый раз другой»: по кругу, смена — когда ёлка рассыпается
+const FTL_MS = 900;                                                      // один свет перетекает в другой
+
+/** Что светит в момент t цикла n: [[вид, рой ли, номер рисунка, доля], …] и ключ — сменился ключ, значит, уходит весь экран.
+ *  Свет горит всегда. Лучи, отражение и ореол у роя свои: лучи переходят к звезде, когда она загорается, остальное — на
+ *  полпути сборки. Полярное сияние меняет рисунок раз в цикл, зарево неподвижно. steps — за сколько кадров перетекает. */
+function ftlPlan(p, n, t, show, steps) {
+  const kind = (i) => (p.light === "mix" ? FTL_MIX[((i % 5) + 5) % 5] : FTL[p.light] ? p.light : "star");
+  const was = kind(n - 1), now = kind(n), in0 = now === "star" ? show : show - 3250, up = t >= in0;
+  const x = clamp((t - (up ? in0 : was === "star" ? 0 : 750)) / FTL_MS), q = Math.ceil(x * steps) / steps;
+  const a = up ? [now, true, n] : [was, false, n - 1], b = up ? [now, false, n] : [now, true, n];
+  const id = ([v, swarm, i]) => v + (v === "aurora" ? i : v !== "dawn" && swarm ? "~" : "");
+  const list = id(a) === id(b) || q >= 1 ? [[...b, 1]] : q <= 0 ? [[...a, 1]] : [[...a, 1 - q], [...b, q]].sort((m, o) => (o[0] === "dawn") - (m[0] === "dawn"));   // лес зарева чёрный — он ложится первым
+  return { list, key: list.map((v) => `${id(v)} ${v[3].toFixed(2)}`).join() };
+}
+
 function ftDraw(c, st, p, th, W, H, mem) {
   const now = st.now, z = Math.max(0.5, Math.min(2.5, (+p.size || 100) / 100)), L = ftLayout(W, H, p.place === "center", z, +p.fps >= 30);
   const tn = Math.min(W, H) >= 320, k = Math.min(W, H) / 240, red = reduced(p), [fx, fy, fw, fh] = L.rect, all = !red && FT_ALL[p.snow] ? p.snow : null;
@@ -4362,12 +4533,18 @@ function ftDraw(c, st, p, th, W, H, mem) {
 
   // ---- статика: сияние, дальние ёлочки, снег
   c.fillStyle = "#000000"; c.fillRect(0, 0, W, H);
-  const [hx, hy, hw, hh] = L.halo;
-  if (stops) {
+  // свет горит весь цикл. Ступенями: весь экран уходит пять раз, между ними — обычная рамка. На большом экране весь кадр
+  // стоит плате 130 мс, поэтому ступень одна
+  const round = p.light === "round", g = { W, H, L, k, tn, hue, ...ftlTone(p, hue) }, shine = !round && p.halo !== "no" && g.f > 0;
+  const plan = shine ? ftlPlan(p, Math.floor(now / C), t, show, tn || red ? 1 : 5) : { list: [], key: "" }, flare = shine && mem.ftl !== undefined && mem.ftl !== plan.key;
+  mem.ftl = plan.key;
+  if (round && stops) {
+    const [hx, hy, hw, hh] = L.halo;
     c.save(); c.translate(hx, hy); c.scale(1, hh / hw);                     // на TN ложится ступенями по 8 — это фон, не смысл
     c.fillStyle = lvRadial(c, 0, 0, hw, [[0, stops[0]], [0.35, stops[1]], [0.7, stops[2]], [1, "#000000"]], stops[2]);
     c.fillRect(-hw, -hw, hw * 2, hw * 2); c.restore();
   }
+  for (const [kind, swarm, cyc, lv] of plan.list) { c.save(); c.globalCompositeOperation = "lighter"; FTL[kind](c, { ...g, swarm, cyc, lv }); c.restore(); }
   for (let i = 0; i < L.far.length; i++) ftFar(c, L.far[i], hue, tn, i * 3 + 1, z);
   ftSnow(c, W, H, L, k, tn, hue);
   if (all) ftFallAll(c, W, H, now, all, 0, tn, hue, z);
@@ -4382,14 +4559,25 @@ function ftDraw(c, st, p, th, W, H, mem) {
   c.save(); c.beginPath(); c.rect(fx, fy, fw, fh); c.clip();
   c.globalCompositeOperation = "lighter";
   const treeH = L.base - L.top, yS = L.vis + L.sv / 2 + 2 * k;
-  {                                                                         // свет самой ёлки; к краю рамки — ноль
+  if (round) {                                                                         // свет самой ёлки; к краю рамки — ноль
     const gy = L.vis + (L.end - L.star) * 0.05, gr = fw / 2, low = L.base > H ? Infinity : (fy + fh - gy) / gr;   // пол за экраном — свет идёт до низа
     const gb = z > 1 && !tn ? 0.8 : body;                                   // крупная ёлка на квадрате: свет ровный, иначе меняется больше половины плиток
     c.save(); c.translate(L.cx, gy); c.scale(1, Math.min(1.12, low, (gy - fy) / gr));
     c.fillStyle = lvRadial(c, 0, 0, gr, [[0, rgba(glow ?? hue.mid[0], Math.min(1, (0.2 + 0.28 * gb) * gf))], [0.45, rgba(glow ?? hue.far, Math.min(1, (0.1 + 0.14 * gb) * gf))], [1, rgba(glow ?? hue.far, 0)]], "rgba(0,0,0,0)");
     c.fillRect(-gr, -gr, gr * 2, gr * 2); c.restore();
+  } else if (g.f > 0) {                                                      // то же для нового света: по силуэту ёлки, у роя — по его шару
+    if (body < 1) {
+      const ry = L.sv / 2, lit = (1 - body) * g.f;
+      c.save(); c.translate(L.cx, L.vis); c.scale(1, ry / L.sh);
+      c.fillStyle = lvRadial(c, 0, 0, L.sh, tn ? ftlFade(true, 3, 0.4 * lit, (u) => mix(g.a, g.b, u), 1) : [[0, rgba(g.a, Math.min(1, 0.3 * lit))], [0.6, rgba(g.a, Math.min(1, 0.2 * lit))], [1, rgba(g.b, 0)]], "rgba(0,0,0,0)");
+      c.fillRect(-L.sh, -L.sh, L.sh * 2, L.sh * 2); c.restore();
+    }
+    const m = tn ? 3 : 9, bot = Math.min(L.base, fy + fh), o1 = Math.max(0, Math.min(fw / 2 - L.R - 1, 16 * k));
+    c.save(); c.beginPath(); c.rect(fx, fy, fw, bot - fy); c.clip();
+    for (let i = 0; i < m; i++) { const u = 1 - (i + 0.5) / m; c.fillStyle = rgba(mix(g.a, g.b, u * 0.8), Math.min(1, (tn ? 0.11 : 0.036) * g.f * body)); ftlFir(c, L.cx, L.top + 10 * k * (1 - u), L.base, L.R * (0.45 + 0.55 * u), 5, o1 * Math.max(0, u - 0.4)); }
+    c.restore();
   }
-  if (tn || glow) c.globalCompositeOperation = "source-over";               // огни на TN и поверх чужого цвета — без сложения
+  if (tn || (round && glow)) c.globalCompositeOperation = "source-over";               // огни на TN и поверх чужого цвета — без сложения
 
   const calm = clamp(body * 2.5 - 1.5), flakes = red ? 0 : { few: 14, many: 34 }[p.snow] ?? 0;
   ftFall(c, L, now, flakes, 0, tn, hue, calm);                                    // половина снега — за ёлкой, половина — перед ней
@@ -4446,7 +4634,7 @@ function ftDraw(c, st, p, th, W, H, mem) {
   }
   c.restore();
   if (all) ftFallAll(c, W, H, now, all, 1, tn, hue, z);
-  return lvRet(1000 / fps, { until: Infinity, fps, rect: all ? [0, 0, W, H] : L.rect, steady: true });   // неподвижный фон во весь экран: под нагрузкой — только реже
+  return lvRet(1000 / fps, { until: Infinity, fps, rect: all || flare ? [0, 0, W, H] : L.rect, steady: true });   // неподвижный фон во весь экран: под нагрузкой — только реже
 }
 
 /** Умолчания скина (цвета — из темы): основа настроек, когда сохранённых нет. */
@@ -4763,10 +4951,12 @@ const AMBIENT_SKINS = [
       { key: "snow", type: "select", label: "Падающий снег", options: [["no", "нет"], ["few", "редкий"], ["many", "густой"],
         ["all", "по всему экрану"], ["heavy", "по всему экрану, густой"], ["storm", "по всему экрану, метель"]], def: "no" },
       { key: "place", type: "select", label: "На широком экране", options: [["wood", "левее, с ёлочками вдали"], ["center", "по центру, без ёлочек"]], def: "wood" },
-      { key: "halo", type: "select", label: "Сияние за ёлкой", options: [["auto", "под цвет огней"], ["blue", "синее"], ["cyan", "бирюзовое"], ["violet", "фиолетовое"], ["pink", "розовое"],
+      { key: "light", type: "select", label: "Свет", options: [["star", "лучи от звезды"], ["aurora", "полярное сияние"], ["dawn", "зарево за лесом"], ["ice", "отражение на льду"], ["shape", "ореол по форме ёлки"],
+        ["mix", "каждый раз другой"], ["round", "круг за ёлкой"]], def: "star" },
+      { key: "halo", type: "select", label: "Цвет света", options: [["auto", "под цвет огней"], ["blue", "синее"], ["cyan", "бирюзовое"], ["violet", "фиолетовое"], ["pink", "розовое"],
         ["red", "красное"], ["amber", "янтарное"], ["green", "зелёное"], ["theme", "свой цвет"], ["no", "нет"]], def: "auto" },
-      { key: "power", type: "range", label: "Яркость сияния, %", min: 0, max: 200, step: 10, def: 100 },
-      { key: "color", type: "color", label: "Свой цвет сияния", theme: "accent" },
+      { key: "power", type: "range", label: "Яркость света, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "color", type: "color", label: "Свой цвет света", theme: "accent" },
     ],
     period: () => 1000,
     draw: ftDraw,

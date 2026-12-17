@@ -296,6 +296,37 @@ test("Камин: нагрузка на канал — рамка движени
   assert.ok(run({ $motion: "reduced" }, nowT).rec.length < run({}, nowT).rec.length, "reduced: заливок меньше");
 });
 
+test("Ёлка: свет горит весь цикл — и в рое, и на переходах; весь экран уходит, только когда свет перетекает; «каждый раз другой» — по кругу", () => {
+  const src = sc.SOURCES.find((s) => s.id === "ambient"), skin = src.skins.find((k) => k.id === "firtree"), C = 24900, T0 = Math.floor(nowT / C) * C;  // начало цикла: ёлка рассыпается
+  const kinds = ["star", "aurora", "dawn", "ice", "shape"];
+  assert.deepEqual(skin.params.find((x) => x.key === "light").options.map((o) => o[0]), [...kinds, "mix", "round"]);
+  // полные кадры за второй из двух циклов (первый — разгон памяти)
+  const fullAt = (v, W, H) => {
+    const mem = {}, full = [];
+    for (let t = 0; t < 2 * C; t += 50) {
+      const c = ctx(); c.save(); const r = skin.draw(c, src.state(T0 + t), paramsOf(skin, v), TH, W, H, mem); c.restore();
+      checkRet(r, `firtree ${JSON.stringify(v)} +${t}`, T0 + t, W, H);
+      if (t >= C && r.motion.rect[2] * r.motion.rect[3] === W * H) full.push(t - C);
+    }
+    return full;
+  };
+  // переходов за цикл: разбор и сборка; у полярного сияния — только новый рисунок, зарево неподвижно
+  for (const [light, moves] of [["star", 2], ["ice", 2], ["shape", 2], ["aurora", 1], ["dawn", 0]]) for (const [W, H, n] of [[240, 240, 5], [480, 320, 1]]) {
+    const full = fullAt({ light }, W, H);
+    assert.equal(full.length, moves * n, `${light} ${W}×${H}: полных кадров ${full}`);
+    assert.ok(full.every((t) => t <= 1700 || (t >= 12700 && t <= 16950)), `${light} ${W}×${H}: полные кадры — только на переходах: ${full}`);
+  }
+  for (const v of [{ light: "round" }, { halo: "no" }, { power: 0 }]) assert.deepEqual(fullAt(v, 240, 240), [], `${JSON.stringify(v)}: полных кадров нет`);
+  // фон — заливки до снежного поля: со светом их больше, чем без него, в любой момент цикла
+  const back = (v, t, W = 240, H = 240) => { const c = recCtx(); c.save(); skin.draw(c, src.state(T0 + t), paramsOf(skin, v), TH, W, H, {}); c.restore(); return c.rec; };
+  for (const light of [...kinds, "mix"]) for (const [W, H] of [[240, 240], [480, 320]]) for (let t = 100; t < C; t += 700) {
+    assert.ok(back({ light }, t, W, H).length > back({ halo: "no" }, t, W, H).length, `${light} ${W}×${H} +${t}: света нет`);
+  }
+  const head = (v, t) => back(v, t).slice(0, 60).join(";");
+  assert.equal(new Set([0, 1, 2, 3, 4].map((i) => head({ light: "mix" }, 20000 + i * C))).size, 5, "пять циклов — пять разных видов света");
+  for (const t of [8000, 20000]) assert.equal(head({ light: "mix" }, t), head({ light: "mix" }, t + 1500), "между переходами свет неподвижен");
+});
+
 test("Камин: настройки скинов часов берутся у источника «Часы» и применяются к ним", () => {
   const m = new Map(), s = new sc.Scene({ get: (k) => m.get(k) || "", set: (k, v) => m.set(k, v) });
   s.setSource("ambient"); s.setSkin("fire");
