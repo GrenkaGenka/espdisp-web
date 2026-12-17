@@ -322,9 +322,27 @@ test("Ёлка: свет горит весь цикл — и в рое, и на 
   for (const light of [...kinds, "mix"]) for (const [W, H] of [[240, 240], [480, 320]]) for (let t = 100; t < C; t += 700) {
     assert.ok(back({ light }, t, W, H).length > back({ halo: "no" }, t, W, H).length, `${light} ${W}×${H} +${t}: света нет`);
   }
-  const head = (v, t) => back(v, t).slice(0, 60).join(";");
+  const head = (v, t) => back({ floor: "no", ...v }, t).slice(0, 60).join(";");  // без пола: он рисуется первым и у всех одинаков
   assert.equal(new Set([0, 1, 2, 3, 4].map((i) => head({ light: "mix" }, 20000 + i * C))).size, 5, "пять циклов — пять разных видов света");
   for (const t of [8000, 20000]) assert.equal(head({ light: "mix" }, t), head({ light: "mix" }, t + 1500), "между переходами свет неподвижен");
+});
+
+test("Ёлка: пол — свои вид и яркость, неподвижен, не зависит от света; «не выделять» и 0 % — без пола", () => {
+  const src = sc.SOURCES.find((s) => s.id === "ambient"), skin = src.skins.find((k) => k.id === "firtree");
+  const T = Math.floor(nowT / 24900) * 24900 + 20000;  // ёлка стоит
+  for (const [W, H] of [[240, 240], [480, 320], [320, 480]]) for (const light of ["star", "dawn", "round"]) {
+    const draw = (v, dt = 0) => { const c = recCtx(); c.save(); skin.draw(c, src.state(T + dt), paramsOf(skin, { light, ...v }), TH, W, H, {}); c.restore(); return c.rec; };
+    const none = draw({ floor: "no" }), where = `${light} ${W}×${H}`;
+    assert.deepEqual(draw({ fpower: 0 }), none, `${where}: 0 % — как «не выделять»`);
+    // пол — это то, что добавилось к кадру без него, одним куском; линии во всю ширину на горизонте нет
+    const floorOf = (rec, base) => { let i = 0; while (i < base.length && rec[i] === base[i]) i++; return rec.slice(i, i + rec.length - base.length); };
+    for (const floor of ["snow", "flat"]) {
+      const f = (v = {}, dt = 0) => floorOf(draw({ floor, ...v }, dt), draw({ floor: "no", ...v }, dt)), a = f();
+      assert.ok(a.length > 10, `${where} ${floor}: пол нарисован`);
+      assert.ok(!draw({ floor }).some((x) => new RegExp(`\\|0,\\d+,${W},[1-4]$`).test(x)), `${where} ${floor}: линии горизонта нет`);
+      assert.deepEqual(f({}, 1500), a, `${where} ${floor}: пол неподвижен`);
+    }
+  }
 });
 
 test("Камин: настройки скинов часов берутся у источника «Часы» и применяются к ним", () => {

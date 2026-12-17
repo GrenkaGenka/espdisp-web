@@ -4368,6 +4368,26 @@ function ftlPool(c, g, rx, ry, amp) {
   c.fillStyle = lvRadial(c, 0, 0, rx, ftlFade(tn, 4, amp, (u) => mix(a, b, u)), "rgba(0,0,0,0)");
   c.fillRect(-rx, -rx * 3, rx * 2, rx * 6); c.restore();
 }
+/** Пол (настройка «Пол»): snow — снежные волны, flat — ровный; amp — яркость 0…2. Цвет — от
+ *  света. Неподвижен, виден на всю ширину и без света за ёлкой. IPS — мягкие склоны, TN — плоские ступени. */
+function ftlFloor(c, g, kind, amp) {
+  const { W, H, L, k, tn, a, b } = g, hor = Math.round(L.hor), D = H - hor, top = mix(a, "#ffffff", 0.22);
+  if (D < 2 || amp <= 0) return;
+  c.save(); c.beginPath(); c.rect(0, hor, W, D); c.clip(); c.globalCompositeOperation = tn ? "source-over" : "lighter";
+  const n = kind === "flat" ? 1 : 4, wave = (i, x) => (i ? (Math.sin((x / W) * (5.2 + i * 1.3) + i * 2.1) * 0.62 + Math.sin((x / W) * (11 - i) + i * 4.4) * 0.38) * (1.5 + 2.2 * i) * k : 0);
+  for (let i = 0; i < n; i++) {
+    const y0 = hor + (D * i * (i + 2.2)) / (n * (n + 1.2)), h = kind === "flat" ? D : Math.max(10 * k, D * (0.34 + 0.14 * i)), v = amp * (0.5 - 0.06 * i);   // склоны к зрителю выше и спокойнее
+    const path = (dy) => { c.beginPath(); c.moveTo(0, y0 + wave(i, 0) + dy); for (let x = 8; x < W + 8; x += 8) c.lineTo(x, y0 + wave(i, x) + dy); c.lineTo(W, H); c.lineTo(0, H); c.closePath(); c.fill(); };
+    if (tn) {                                                               // ступени плотные: дальше — светлее, у каждой волны свой светлый гребень
+      if (i) { c.fillStyle = exact565(mix("#000000", a, Math.min(1, amp * (0.62 - 0.08 * i)))); path(0); }
+      c.fillStyle = exact565(mix("#000000", mix(a, b, i * 0.2), Math.min(1, amp * (0.34 - 0.055 * i)))); path(i ? 3 : 0);
+      continue;
+    }
+    c.fillStyle = lvLinear(c, 0, y0 - 4 * k, 0, y0 + h, [[0, rgba(i ? top : a, Math.min(1, i ? v : v * 0.76))], [0.22, rgba(a, Math.min(1, v * 0.72))], [1, rgba(mix(a, b, 0.6), Math.min(1, kind === "flat" ? v * 0.22 : 0))]], "rgba(0,0,0,0)");
+    path(0);
+  }
+  c.restore();
+}
 /** Отсвет от нижнего края экрана — когда сам пол уже не виден. */
 function ftlLow(c, g, amp) {
   const { W, H, L, tn, a, b } = g, rx = W * 0.85;
@@ -4544,6 +4564,7 @@ function ftDraw(c, st, p, th, W, H, mem) {
     c.fillStyle = lvRadial(c, 0, 0, hw, [[0, stops[0]], [0.35, stops[1]], [0.7, stops[2]], [1, "#000000"]], stops[2]);
     c.fillRect(-hw, -hw, hw * 2, hw * 2); c.restore();
   }
+  if (p.floor !== "no") ftlFloor(c, g, p.floor, clamp((Number.isFinite(+p.fpower) ? +p.fpower : 100) / 100, 0, 2));   // до света: его пятно ложится на пол
   for (const [kind, swarm, cyc, lv] of plan.list) { c.save(); c.globalCompositeOperation = "lighter"; FTL[kind](c, { ...g, swarm, cyc, lv }); c.restore(); }
   for (let i = 0; i < L.far.length; i++) ftFar(c, L.far[i], hue, tn, i * 3 + 1, z);
   ftSnow(c, W, H, L, k, tn, hue);
@@ -4957,6 +4978,8 @@ const AMBIENT_SKINS = [
         ["red", "красное"], ["amber", "янтарное"], ["green", "зелёное"], ["theme", "свой цвет"], ["no", "нет"]], def: "auto" },
       { key: "power", type: "range", label: "Яркость света, %", min: 0, max: 200, step: 10, def: 100 },
       { key: "color", type: "color", label: "Свой цвет света", theme: "accent" },
+      { key: "floor", type: "select", label: "Пол", options: [["snow", "снежные волны"], ["flat", "ровный"], ["no", "не выделять"]], def: "snow", compat: { edge: "no" } },
+      { key: "fpower", type: "range", label: "Яркость пола, %", min: 0, max: 200, step: 10, def: 100 },
     ],
     period: () => 1000,
     draw: ftDraw,
