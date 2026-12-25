@@ -56,7 +56,7 @@ const NEW = {
   media: ["aura", "vinyl", "tape", "spectrum", "karaoke"],
   notify: ["pile", "chronicle", "orbs", "urgent"],
   sensors: ["sweep", "gauge"],
-  ambient: ["warp", "fire", "plasma", "pet", "firtree", "star"],
+  ambient: ["warp", "fire", "plasma", "pet", "firtree", "star", "lampsnow", "lampyard", "lampfield"],
 };
 
 /** Параметры по схеме: умолчания, цвета из темы, поверх — v. */
@@ -437,6 +437,32 @@ test("Солнце: настоящий рендер — диск не пуст, 
       assert.ok(meteor || full / n < 0.2, `${W}x${H}: полных кадров ${full} из ${n}`);
     }
   } finally { if (had) globalThis.OffscreenCanvas = had; else delete globalThis.OffscreenCanvas; }
+});
+
+test("Фонари: кадр зависит только от времени, снег по всему экрану — в бюджете платы, «только у фонаря» — в рамке; скорость событий 0 — без моргания", () => {
+  const src = sc.SOURCES.find((s) => s.id === "ambient");
+  /** Что нарисовано: все координаты и цвета подряд. */
+  const draw = (skin, v, now, W, H, mem = {}) => {
+    const c = ctx(), rec = [];
+    for (const k of ["moveTo", "lineTo", "rect", "fillRect", "arc", "ellipse"]) { const f = c[k]; c[k] = function (...a) { rec.push(`${k} ${a.map((x) => (typeof x === "number" ? x.toFixed(2) : x))} ${this.fillStyle} ${this.strokeStyle}`); return f?.apply(this, a); }; }
+    c.save(); const r = skin.draw(c, src.state(now), { ...paramsOf(skin, v), $share: 1 }, TH, W, H, mem); c.restore();
+    checkRet(r, `${skin.id} ${W}x${H} ${JSON.stringify(v)}`, now, W, H);
+    return { r, rec: rec.join("\n") };
+  };
+  for (const id of ["lampsnow", "lampyard", "lampfield"]) {
+    const skin = src.skins.find((k) => k.id === id);
+    for (const key of ["bright", "hue", "color", "speed", "events"]) assert.ok(skin.params.some((d) => d.key === key), `${id}: настройка ${key}`);
+    for (const [W, H, fps] of [[240, 240, 10], [480, 320, 5], [320, 480, 5]]) {
+      const mem = {};
+      for (const dt of [0, 700, 41000]) draw(skin, {}, nowT + dt, W, H, mem);
+      const a = draw(skin, {}, nowT + 5000, W, H, mem), b = draw(skin, {}, nowT + 5000, W, H);
+      assert.equal(a.rec, b.rec, `${id} ${W}x${H}: одно время — один кадр, память не влияет`);
+      assert.notEqual(a.rec, draw(skin, {}, nowT + 5200, W, H).rec, `${id} ${W}x${H}: снег идёт`);
+      assert.deepEqual([a.r.motion.rect, a.r.motion.fps], [[0, 0, W, H], fps], `${id} ${W}x${H}: весь экран и частота «авто»`);
+      const part = draw(skin, { area: "lamp", events: 0 }, nowT, W, H).r.motion;
+      assert.ok(part.steady && part.rect[2] * part.rect[3] <= 0.7 * W * H && part.fps >= fps, `${id} ${W}x${H}: у фонаря — рамка ${part.rect}, ${part.fps} кадров/с`);
+    }
+  }
 });
 
 test("Scene: новые источники выбираются, скин по умолчанию — первый; исчезнувших источников нет", () => {
