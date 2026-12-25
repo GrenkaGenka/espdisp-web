@@ -1,13 +1,18 @@
-"""Чистые части start_web.py: разбор записей macOS, строк osascript, время macOS, обложка, шина событий.
+"""Чистые части start_web.py: разбор записей macOS, строк osascript, время macOS, обложка, шина событий,
+ленты по заказу (сенсоры) и защита POST /api/notify.
 
   python -m unittest discover -s tests
 """
 import base64
+import http.client
+import json
 import pathlib
 import plistlib
 import queue
+import struct
 import subprocess
 import sys
+import threading
 import types
 import unittest
 
@@ -321,6 +326,173 @@ class Platform(unittest.TestCase):
             self.assertIn("winrt-runtime", pkgs)
         self.assertIn("winrt-Windows.Media.Control", sw.PYWINRT["media"])
         self.assertIn("winrt-Windows.UI.Notifications.Management", sw.PYWINRT["notify"])
+
+
+class Sensors(unittest.TestCase):
+    def test_cpu_pct(self):
+        self.assertEqual(sw.cpu_pct((100, 1000), (150, 1100)), 50.0)
+        self.assertIsNone(sw.cpu_pct((100, 1000), (100, 1000)))  # счётчики не сдвинулись
+        self.assertEqual(sw.cpu_pct((0, 0), (0, 10)), 100.0)
+
+    def test_net_delta_wrap_and_reset(self):
+        prev, cur = {1: (2 ** 32 - 100, 50), 2: (500, 500)}, {1: (900, 150), 2: (100, 600), 3: (10 ** 9, 0)}
+        self.assertEqual(sw.net_delta(prev, cur, 1 << 32), (1000 + (100 - 500) % (1 << 32), 200))
+        self.assertEqual(sw.net_delta(prev, cur), (0, 200))  # без wrap уменьшение — пересозданный интерфейс; новый — пропуск
+
+    def test_reading(self):
+        a = {"t": 10.0, "cpu": (0, 0), "ram": 40, "net": {"en0": (0, 0)}}
+        b = {"t": 12.0, "cpu": (25, 100), "ram": 41.26, "gpu": None, "cpuTemp": 55.55, "net": {"en0": (4_000_000, 1_000_000)}}
+        self.assertEqual(sw.sensors_reading(a, b, now=7),
+                         {"cpu": 75.0, "ram": 41.3, "cpuTemp": 55.5, "netDown": 2.0, "netUp": 0.5, "time": 7})
+        self.assertEqual(sw.sensors_reading({"t": 1}, {"t": 2}, now=1), {"time": 1})  # чего нет — того и в ленте нет
+
+    def test_linux_proc(self):
+        self.assertEqual(sw.parse_proc_stat("cpu  10 1 5 100 4 1 1 0 3 0\ncpu0 1 1 1 1 1 1 1 1\n"), (104, 122))
+        self.assertIsNone(sw.parse_proc_stat("intr 1"))
+        self.assertEqual(sw.parse_meminfo("MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 250 kB\n"), 75.0)
+        dev = ("Inter-|   Receive |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes\n"
+               "    lo: 999 1 0 0 0 0 0 0 999 1 0 0 0 0 0 0\n  eth0: 1000 5 0 0 0 0 0 0 2000 6 0 0 0 0 0 0\n"
+               "docker0: 7 1 0 0 0 0 0 0 7 1 0 0 0 0 0 0\n")
+        self.assertEqual(sw.parse_net_dev(dev), {"eth0": (1000, 2000)})
+
+    def test_mac_vm(self):
+        v = [0] * 24
+        v[3], v[13], v[19], v[22] = 100, 50, 25, 425  # wire, purgeable, compressor, internal
+        self.assertEqual(sw.VM64.size, 152)  # = HOST_VM_INFO64_COUNT (38) * 4
+        self.assertEqual(sw.mac_ram_pct(sw.VM64.pack(*v), 4096, 1000 * 4096), 50.0)
+
+    def test_mac_iflist2(self):
+        def msg(index, ift, flags, ib, ob, typ=sw.RTM_IFINFO2):
+            m = bytearray(160)
+            struct.pack_into("<HBB", m, 0, len(m), 7, typ)
+            struct.pack_into("<i", m, 8, flags)
+            struct.pack_into("<H", m, 12, index)
+            m[32] = ift
+            struct.pack_into("<QQ", m, 32 + 64, ib, ob)
+            return bytes(m)
+        buf = (msg(1, 0x18, 0x8049, 9, 9) + msg(14, 6, 0x8863, 100, 200) + msg(20, 1, 0x8051, 7, 7)
+               + msg(5, 6, 0x8862, 3, 3) + msg(16, 6, 0x8863, 1, 2, typ=0x0E))
+        self.assertEqual(sw.parse_iflist2(buf), {14: (100, 200)})  # без петли, туннелей, выключенных и чужих сообщений
+
+    def test_ioreg_gpu(self):
+        out = '| "PerformanceStatistics" = {"Tiler Utilization %"=28,"Device Utilization %"=29}\n x "Device Utilization %"=7'
+        self.assertEqual(sw.parse_ioreg_gpu(out), 29)
+        self.assertIsNone(sw.parse_ioreg_gpu("ничего"))
+
+    def test_win_if_table2(self):
+        def row(luid, typ, flags, oper, rx, tx):
+            r = bytearray(sw.IF_ROW2)
+            struct.pack_into("<Q", r, 0, luid)
+            struct.pack_into("<I", r, 1128, typ)
+            r[1152] = flags
+            struct.pack_into("<I", r, 1156, oper)
+            struct.pack_into("<Q", r, 1208, rx)
+            struct.pack_into("<Q", r, 1280, tx)
+            return bytes(r)
+        rows = [row(1, 71, 1, 1, 10, 20), row(2, 71, 3, 1, 10, 20), row(3, 24, 1, 1, 5, 5), row(4, 6, 1, 2, 5, 5),
+                row(5, 6, 0, 1, 5, 5), row(6, 6, 1, 1, 2 ** 40, 7)]
+        raw = struct.pack("<II", len(rows), 0) + b"".join(rows)
+        self.assertEqual(sw.parse_if_table2(raw), {1: (10, 20), 6: (2 ** 40, 7)})  # без фильтров, петли, выключенных
+
+
+class Notify(unittest.TestCase):
+    def test_parse_notify(self):
+        n = sw.parse_notify({"title": " Сборка ", "body": "готово за 3 мин", "app": "CI", "important": True}, now=42, seq=3)
+        self.assertEqual(n, {"id": "l42.3", "appId": sw.LOCAL_APP, "app": "CI", "title": "Сборка", "body": "готово за 3 мин",
+                             "time": 42, "local": True, "important": True})
+        n = sw.parse_notify({"body": "только текст"}, now=1)
+        self.assertEqual((n["title"], n["body"], n["app"]), ("только текст", "", "Скрипт"))
+        self.assertNotIn("important", n)
+        for bad in ({}, {"title": ""}, {"title": 5}, {"title": "x", "important": "да"}, {"title": "x", "url": "y"}, [1]):
+            with self.assertRaises(ValueError, msg=bad):
+                sw.parse_notify(bad)
+
+    def test_local_icon_not_asked(self):
+        self.assertIsNone(sw.Hub().get_icon(sw.LOCAL_APP))
+
+
+class Feeds(unittest.TestCase):
+    def test_only_to_subscribers(self):
+        h = sw.Hub()
+        plain, init = h.subscribe()
+        self.assertEqual([n for n, _ in init], ["status", "status", "media", "notify-snapshot"])
+        q, init = h.subscribe(["sensors", "nonsense"])
+        self.assertEqual([(n, d["source"]) for n, d in init[4:]], [("status", "sensors")])
+        self.assertTrue(h.wants("sensors"))
+        h.push_feed("sensors", {"cpu": 1, "time": 1})
+        h.push_feed("sensors", {"cpu": 1, "time": 1})  # то же — не повторяется
+        h.set_status("sensors", True)
+        self.assertEqual([q.get_nowait()[0] for _ in range(2)], ["sensors", "status"])
+        self.assertTrue(q.empty())
+        self.assertTrue(plain.empty())  # не заказывал — ничего
+        q2, init = h.subscribe(["sensors"])
+        self.assertIn(("sensors", {"cpu": 1, "time": 1}), init)  # последнее значение — сразу
+        h.unsubscribe(q)
+        h.unsubscribe(q2)
+        h.unsubscribe(plain)
+        self.assertFalse(h.wants("sensors"))
+
+    def test_wait_change(self):
+        h = sw.Hub()
+        g = h.gen
+        threading.Timer(0.05, h.changed).start()
+        self.assertNotEqual(h.wait_change(g, 5), g)
+
+
+class PostApi(unittest.TestCase):
+    """POST /api/notify: только loopback, только JSON, Host/Origin — как у /api/events."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.hub, sw.HUB = sw.HUB, sw.Hub()
+        cls.srv = sw.Server(("127.0.0.1", 0), sw.Handler)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        sw.HUB = cls.hub
+
+    def request(self, method, path, body=None, ctype="application/json", **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
+        c.request(method, path, data, dict({"Content-Type": ctype} if ctype else {}, **headers))
+        r = c.getresponse()
+        out = r.status, r.read()
+        c.close()
+        return out
+
+    def post(self, path, body, ctype="application/json", **headers):
+        return self.request("POST", path, body, ctype, **headers)
+
+    def test_notify(self):
+        q, _ = sw.HUB.subscribe()
+        code, body = self.post("/api/notify", {"title": "Готово", "body": "make: 0"})
+        self.assertEqual(code, 200)
+        name, note = q.get(timeout=2)
+        self.assertEqual((name, note["title"], note["appId"], note["local"]), ("notify", "Готово", sw.LOCAL_APP, True))
+        self.assertEqual(json.loads(body)["id"], note["id"])
+        sw.HUB.unsubscribe(q)
+
+    def test_rejects(self):
+        page = f"http://localhost:{self.port}"
+        self.assertEqual(self.post("/api/notify", b"title=x", "application/x-www-form-urlencoded")[0], 415)  # форма
+        self.assertEqual(self.post("/api/notify", b'{"title":"x"}', "text/plain")[0], 415)  # fetch no-cors
+        self.assertEqual(self.post("/api/notify", b'{"title":"x"}', None)[0], 415)
+        self.assertEqual(self.post("/api/notify", {"title": "x"}, Origin="https://evil.example")[0], 403)
+        self.assertEqual(self.post("/api/notify", {"title": "x"}, **{"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(self.post("/api/notify", {"title": "x"}, Host="evil.example")[0], 403)  # DNS rebinding
+        self.assertEqual(self.post("/api/notify", b"[1]")[0], 400)
+        self.assertEqual(self.post("/api/notify", b"{oops")[0], 400)
+        self.assertEqual(self.post("/api/notify", b"x" * (65 << 10))[0], 413)
+        self.assertEqual(self.post("/api/notify", {"title": "x"}, Origin=page)[0], 200)  # сама страница — можно
+
+    def test_unknown(self):
+        self.assertEqual(self.post("/api/other", {})[0], 404)
+        for gone in ("/api/state", "/api/config"):  # погода, календарь и состояние убраны
+            self.assertEqual(self.post(gone, {})[0], 404)
 
 
 class Duplicates(unittest.TestCase):

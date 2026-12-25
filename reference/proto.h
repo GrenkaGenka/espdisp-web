@@ -1,7 +1,7 @@
 // ============================================================
-// Протокол ESPD v2: ПК <-> ESP32 (docs/tft35_esp32.md, «Как устроено»)
+// Протокол ESPD v2: ПК <-> ESP32-C3 (docs/c3_st7789.md)
 // Пара на ПК: host/espdisp/proto.py и web/espd.js — менять синхронно!
-// v2 (ветка tft35): x/y/w/h 16 бит, len 32 бита — для дисплеев больше 255 px; заголовок 24 Б.
+// v2: x/y/w/h 16 бит, len 32 бита — для дисплеев больше 255 px; заголовок 24 Б.
 //
 // Пакет = EspdHdr (24 Б) + payload[len] + CRC32 (4 Б, zlib/IEEE, по hdr+payload)
 // На последовательном канале: COBS(пакет) + 0x00 — разделитель, ресинхронизация по нулю.
@@ -39,16 +39,13 @@ enum EspdType : uint8_t {
 enum EspdEnc : uint8_t {
   ESPD_ENC_RAW565 = 0,  // RGB565 big-endian, w*h*2 байт
   ESPD_ENC_JPEG = 1,    // baseline JPEG ровно w×h
-  // Два baseline JPEG шириной w (верх и низ, высоты в сумме h): [u32 LE длина верхнего][верхний][нижний].
-  // Плата с двумя ядрами декодирует их параллельно (прошивка 0.6+, CAPS.enc_mask)
-  ESPD_ENC_JPEG_SPLIT = 2,
 };
 
 enum EspdAckStatus : uint8_t {
   ESPD_ACK_OK = 0,
   ESPD_ACK_DECODE_ERROR = 1,  // кадр повреждён / не тот размер
   ESPD_ACK_DROPPED = 2,       // пришёл более свежий кадр — этот не показан
-  // Кадр дошёл до платы битым (CRC / COBS / длина / переполнение UART) — показать нельзя. frame_id — из заголовка
+  // Кадр дошёл до платы битым (CRC / COBS / длина / переполнение буфера) — показать нельзя. frame_id — из заголовка
   // битого пакета, 0xFFFF — заголовок не разобрать. ПК освобождает слот окна сразу, а не по тайм-ауту
   ESPD_ACK_RX_ERROR = 3,
 };
@@ -63,8 +60,7 @@ struct EspdHdr {
   uint8_t frag_cnt;
   uint16_t x, y, w, h;  // FRAME: w×h — размер пикселей в payload; на экране — (w << s)×(h << s) с (x, y)
   uint8_t enc;    // EspdEnc
-  uint8_t flags;  // FRAME: биты 0–1 — s, растяжение на плате в 2^s раз (ESPD_FRAME_SCALE_MASK; прошивка 0.5+),
-                  // s = 3 — в 1.5 раза (ESPD_FRAME_SCALE_3_2)
+  uint8_t flags;  // FRAME: биты 0–1 — s, растяжение на плате в 2^s раз (ESPD_FRAME_SCALE_MASK)
   uint16_t reserved;
   uint32_t len;   // длина payload
 };
@@ -75,7 +71,7 @@ struct EspdCaps {
   uint8_t enc_mask;    // 1 << EspdEnc
   uint8_t rx_buffers;  // сколько кадров устройство может держать
   // Темп фрагментов FRAME по UDP: биты 0–3 — датаграмм подряд, биты 4–7 — пауза после группы, мс.
-  // 0 — без пауз. Классический ESP32 (ядро Arduino) теряет пачки больше ~8 датаграмм
+  // 0 — без пауз
   uint8_t udp_pace;
   uint32_t max_payload;
   char profile[24];
@@ -101,25 +97,17 @@ struct EspdStats {
   uint16_t udp_lost;        // UDP: кадров, собранных не полностью (потеря фрагмента), с переполнением
 };
 
-// Диагностика канала USB/UART и платы (раз в секунду, вслед за STATS). Накопительные поля — с загрузки платы,
+// Диагностика канала USB и платы (раз в секунду, вслед за STATS). Накопительные поля — с загрузки платы,
 // «за период» — пик с прошлого DIAG
 struct EspdDiag {
   uint32_t frames_rx;        // кадров принято целиком и с верным CRC (сверять с отправленными на ПК)
   uint32_t decode_errors;    // ACK_DECODE_ERROR
-  uint32_t uart_fifo_ovf;    // UART: переполнение FIFO 128 Б (ISR не успел) — байты потеряны
-  uint32_t uart_ring_full;   // UART: переполнение кольца приёма (rx_task не читал) — байты потеряны
-  uint32_t uart_line_err;    // UART: ошибки кадра/чётности/break на линии
   uint32_t nack_sent;        // ACK_RX_ERROR отправлено
-  uint32_t ring_peak;        // за период: наибольшее число байт в кольце приёма
   uint32_t rx_proc_peak_us;  // за период: самая долгая обработка порции rx_task (без ожидания данных)
   uint32_t min_free_heap;    // минимум свободной кучи с загрузки
   uint32_t largest_block;    // самый большой свободный блок
   uint8_t wifi_state;        // EspdWifiState
-  uint8_t buf_kb;            // размер payload приёмного буфера, КБ (CAPS.max_payload): растёт после HELLO по USB
-  // Последняя смена размера буферов: бит 0 — не хватило памяти, бит 1 — не дождались (радио/буферы заняты),
-  // бит 2 — смена состоялась; largest — самый большой свободный блок (КБ) перед выделением
-  uint8_t buf_flags;
-  uint8_t buf_largest_kb;
+  uint8_t buf_kb;            // размер payload приёмного буфера, КБ (CAPS.max_payload)
 };
 
 struct EspdConfig {
@@ -177,7 +165,7 @@ struct EspdWifiScanResult {
 #pragma pack(pop)
 
 static_assert(sizeof(EspdHdr) == 24, "EspdHdr must be 24 bytes");
-static_assert(sizeof(EspdDiag) == 44, "EspdDiag must be 44 bytes");
+static_assert(sizeof(EspdDiag) == 26, "EspdDiag must be 26 bytes");
 static_assert(sizeof(EspdWifiSet) == 99, "EspdWifiSet must be 99 bytes");
 static_assert(sizeof(EspdWifiStatus) == 45, "EspdWifiStatus must be 45 bytes");
 static_assert(sizeof(EspdWifiScanResult) == 39, "EspdWifiScanResult must be 39 bytes");
@@ -186,10 +174,6 @@ static constexpr uint32_t ESPD_CRC_SIZE = 4;
 // FRAME.flags: ПК шлёт кадр в 2/4 раза меньше экрана (меньше байт и декода), плата растягивает его повтором пикселей
 static constexpr uint8_t ESPD_FRAME_SCALE_MASK = 0x03;
 static constexpr uint8_t ESPD_FRAME_SCALE_MAX = 2;  // ×4
-// s = 3 — растяжение ×1.5 (480×320 из 320×213: пара пикселей -> 3, средний — среднее соседей). Только если плата
-// объявила ESPD_CAPS_SCALE_3_2 в CAPS.enc_mask (бит 7 — не кодировка; прошивка 0.7+, ESP32-C6 + шилд 3.5")
-static constexpr uint8_t ESPD_FRAME_SCALE_3_2 = 3;
-static constexpr uint8_t ESPD_CAPS_SCALE_3_2 = 0x80;
 // UDP: порт устройства и размер фрагмента (24 + 1400 + 4 = 1428 Б — без IP-фрагментации при MTU 1500)
 static constexpr uint16_t ESPD_UDP_PORT = 5005;
 static constexpr uint16_t ESPD_UDP_FRAG = 1400;

@@ -13,18 +13,43 @@ export const WIFI_STATE_NAMES = ["сеть не задана", "подключе
   "связь потеряна, переподключение", "радио выключено"];
 export const WIFI_SOURCE_NAMES = ["нет", "include/secrets.h", "задана по USB"];
 export const ENC_RAW565 = 0, ENC_JPEG = 1;
-// Два JPEG (верх и низ) для декода на двух ядрах платы — страница пока шлёт один (ENC_JPEG); пара к ESPD_ENC_JPEG_SPLIT
-export const ENC_JPEG_SPLIT = 2;
-// FRAME.flags, биты 0–1 — s: кадр w×h растягивается платой в 2^s раз (меньше байт и декода; прошивка 0.5+)
+// FRAME.flags, биты 0–1 — s: кадр w×h растягивается платой в 2^s раз (меньше байт и декода)
 export const FRAME_SCALE_MASK = 0x03, FRAME_SCALE_MAX = 2;
 // s = 3 — растяжение ×1.5 (480×320 из 320×213), если плата объявила CAPS_SCALE_3_2 в CAPS.encMask (бит 7 — не
-// кодировка; прошивка 0.7+, ESP32-C6 + шилд 3.5")
+// кодировка; прошивка 0.7+, ILI9486 3.5")
 export const FRAME_SCALE_3_2 = 3, CAPS_SCALE_3_2 = 0x80;
+// Плата выводит 555 (зелёный 5 бит, как R и B; прошивка ESPD_555): RAW565 и точные цвета скинов — на сетке 555
+// без дизера (scenes.setBoard555). Бит 6 CAPS.encMask — не кодировка
+export const CAPS_555 = 0x40;
 /** Сторона кадра, который шлёт страница, для стороны экрана n при растяжении s (FRAME.flags) — как proto.scaled_src */
 export const scaledSrc = (n, s) => (s === FRAME_SCALE_3_2 ? Math.floor(n * 2 / 3) : n >> s);
 export const ACK_OK = 0, ACK_DECODE_ERROR = 1, ACK_DROPPED = 2, ACK_RX_ERROR = 3;
-// Скорость serial: UART-мост платы (ESP32 + CP2102, ESPD_UART_BAUD); USB Serial/JTAG (C6/C3) её не использует
-export const SERIAL_BAUD = 1500000;
+// Скорость порта по умолчанию: USB Serial/JTAG (C3/C6) её игнорирует; UART-мосту (CP2102 у ESP32-WROOM) — DISPLAYS.baud
+export const SERIAL_BAUD = 115200;
+
+// ---------- дисплеи ----------
+// Какой дисплей у платы — по контроллеру и разрешению. Размер экрана страница всё равно берёт из CAPS; профиль нужен
+// до подключения (скорость порта, размер сцены и превью) и хранит свои настройки качества (q, разрешение кадра,
+// адаптивное качество) — у каждого дисплея они разные. w×h — в ландшафтной ориентации.
+//   baud — скорость Web Serial: 1,5 Мбод — UART-мост CP2102 у ESP32-WROOM; нативному USB безразлична;
+//   scale32 — плата умеет растяжение ×1.5 (FRAME_SCALE_3_2; если ещё и объявила его в CAPS);
+//   q, scale, adapt — настройки качества по умолчанию; usb — VID портов в окне выбора;
+//   classicCapture — цикл трансляции экрана из ветки scenes-clock (index.html, captureRunClassic): JPEG готовится
+//     до ожидания окна ACK, окно — всегда 2 кадра. Прошивка ILI9486 с ним давала ~25 fps, с новым циклом — ~15.
+export const DISPLAYS = [
+  { id: "st7789-240", ctrl: "ST7789", w: 240, h: 240, board: "ESP32-C3 SuperMini, 1.3\" IPS",
+    baud: SERIAL_BAUD, scale32: false, q: 60, scale: 0, adapt: true, usb: [0x303a], classicCapture: false },
+  { id: "ili9486-480", ctrl: "ILI9486", w: 480, h: 320, board: "ESP32-C6 или ESP32-WROOM, 3.5\" TN",
+    baud: 1500000, scale32: true, q: 85, scale: 0, adapt: true, usb: [0x303a, 0x10c4, 0x1a86], classicCapture: true,
+    j444: true },  // JPEG 4:4:4 своим кодером: без цветных точек у края на белом (esp3 docs/c6_pixel_accuracy.md)
+];
+export const displayName = (d) => `${d.ctrl} ${d.w}×${d.h}`;
+export const displayById = (id) => DISPLAYS.find((d) => d.id === id) ?? DISPLAYS[0];
+/** Профиль дисплея по размеру экрана из CAPS (поворот не важен); null — такого нет в DISPLAYS. */
+export function displayForSize(w, h) {
+  const a = Math.max(w, h), b = Math.min(w, h);
+  return DISPLAYS.find((d) => Math.max(d.w, d.h) === a && Math.min(d.w, d.h) === b) ?? null;
+}
 const HDR_SIZE = 24, VERSION = 2;
 
 const CRC_TABLE = (() => {
@@ -133,6 +158,25 @@ export function parseStats(p) {
   };
 }
 
+/** DIAG (только по USB, раз в секунду вслед за STATS). Накопительные поля — с загрузки платы, rxProcPeakUs — пик
+ *  с прошлого DIAG. bufKb — размер приёмного буфера, КБ (CAPS.max_payload). Два вида EspdDiag:
+ *  26 Б — ESP32-C3 + ST7789; 44 Б — прошивка ILI9486 (ещё счётчики UART-моста и смены буферов). */
+export function parseDiag(p) {
+  const d = view(p);
+  const u = (i) => d.getUint32(i * 4, true);
+  if (p.length >= 44) {
+    return {
+      framesRx: u(0), decodeErrors: u(1), uartFifoOvf: u(2), uartRingFull: u(3), uartLineErr: u(4), nackSent: u(5),
+      ringPeak: u(6), rxProcPeakUs: u(7), minFreeHeap: u(8), largestBlock: u(9),
+      wifiState: p[40], bufKb: p[41], bufFlags: p[42], bufLargestKb: p[43],
+    };
+  }
+  return {
+    framesRx: u(0), decodeErrors: u(1), nackSent: u(2), rxProcPeakUs: u(3), minFreeHeap: u(4), largestBlock: u(5),
+    wifiState: p[24], bufKb: p[25],
+  };
+}
+
 /** WIFI_SET: flags u8, ssid[33], password[65] = 99 Б (EspdWifiSet в include/proto.h).
  *  flags (WIFI_START / WIFI_STOP) — включить / выключить радио платы, сеть в пакете не нужна. */
 export function wifiSetPayload(ssid, password = "", forget = false, flags = 0) {
@@ -185,6 +229,32 @@ export class StreamParser {
     this.buf = b.slice(start);
   }
 }
+
+// ---------- отладка: последние кадры, ушедшие на плату ----------
+// Проверка точности пикселей на плате (esp3: docs/c6_pixel_accuracy.md): снятый JPEG вшивается в тестовую прошивку
+// tft35c6test (host/tools/c6_frame_h.py) и там декодируется разными способами. В консоли DevTools: espdFrames() —
+// список, espdSaveFrame(i) — скачать кадр i (по умолчанию последний). Имя файла — место, размер, кодировка и флаги
+// FRAME: espd_x0_y0_320x213_e1_f3.jpg. Остановить трансляцию, когда на экране платы виден дефект: последний кадр —
+// тот, что на экране.
+const RECENT_MAX = 8;
+const recentFrames = [];
+function keepFrame(payload, w, h, enc, flags, x, y) {
+  recentFrames.push({ t: new Date(), payload: payload.slice(), w, h, enc, flags, x, y });
+  if (recentFrames.length > RECENT_MAX) recentFrames.shift();
+}
+globalThis.espdFrames = () => console.table(recentFrames.map((f, i) => ({
+  i, time: f.t.toLocaleTimeString(), x: f.x, y: f.y, w: f.w, h: f.h, enc: f.enc, flags: f.flags, bytes: f.payload.length,
+})));
+globalThis.espdSaveFrame = (i = recentFrames.length - 1) => {
+  const f = recentFrames[i];
+  if (!f) return "кадров нет";
+  const jpeg = f.enc === ENC_JPEG, a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([f.payload], { type: jpeg ? "image/jpeg" : "application/octet-stream" }));
+  a.download = `espd_x${f.x}_y${f.y}_${f.w}x${f.h}_e${f.enc}_f${f.flags}.${jpeg ? "jpg" : "bin"}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  return a.download;
+};
 
 /** Общая часть связи: HELLO/CAPS, ACK-окно, STATS, Wi-Fi-команды. Пара к host/espdisp/link.py (BaseLink).
  *  Подклассы: SerialLink (USB, Web Serial) и WsLink (Wi-Fi через мост start_web.py). */
@@ -326,15 +396,17 @@ class BaseLink {
 
 /** USB: Web Serial, пакеты в COBS. Пара к host/espdisp/link.py (SerialLink). */
 export class SerialLink extends BaseLink {
-  constructor(port, log) {
+  /** baud — скорость порта: важна только UART-мосту (DISPLAYS.baud), нативный USB её игнорирует. */
+  constructor(port, log, baud = SERIAL_BAUD) {
     super(log);
     this.port = port;
+    this.baud = baud;
     this.kind = "usb";
     this.name = "USB";
   }
 
   async connect(timeoutMs = 5000) {
-    await this.port.open({ baudRate: SERIAL_BAUD, bufferSize: 65536 });
+    await this.port.open({ baudRate: this.baud, bufferSize: 65536 });
     // DTR/RTS при открытии не трогаем: Chrome открывает порт с DTR=1, RTS=1, а сочетание DTR=0 + RTS=1
     // на USB Serial/JTAG — сброс чипа. setSignals снимает сначала DTR, затем RTS → плата перезагружалась
     // и пропадала с USB (проверено pyserial: uptime обнулялся). Прошивке состояние линий не важно.
@@ -358,6 +430,7 @@ export class SerialLink extends BaseLink {
   /** Кадр w×h в (x, y) экрана: весь экран — x = y = 0, сцены шлют только изменившиеся области. */
   async sendFrame(frameId, payload, w, h, enc, flags = 0, x = 0, y = 0) {
     const pkt = build(FRAME, payload, { frameId, x, y, w, h, enc, flags });
+    keepFrame(payload, w, h, enc, flags, x, y);
     this.inflight.set(frameId & 0xffff, performance.now());
     await this.send(pkt);
     return pkt.length;
@@ -449,6 +522,7 @@ export class WsLink extends BaseLink {
   async sendFrame(frameId, payload, w, h, enc, flags = 0, x = 0, y = 0) {
     const cnt = Math.max(1, Math.ceil(payload.length / UDP_FRAG));
     if (cnt > 255) throw new Error("кадр слишком велик для UDP");
+    keepFrame(payload, w, h, enc, flags, x, y);
     this.inflight.set(frameId & 0xffff, performance.now());
     // Темп фрагментов (CAPS.udp_pace) выдерживает мост start_web.py: таймеры фоновой вкладки Chrome урезает
     // до раза в секунду и реже — с паузами здесь кадр уходил секундами

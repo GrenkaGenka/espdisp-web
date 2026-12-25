@@ -184,6 +184,11 @@
               start_web.py: его окно не закрывайте.</div>
           </div>
         </div>
+        <h3>Замер канала</h3>
+        <div class="row">
+          <button id="btnProbe" disabled title="Пачка кадров RAW565 и JPEG известного размера по текущей связи: КБ/с по ACK, декод на плате, PING, память платы">Замер канала</button>
+          <span id="probeOut" class="hint" style="margin:0">реальные КБ/с, декод JPEG и RAW565, PING и память платы — ~5 с; передача на это время встаёт</span>
+        </div>
       </section>
     </div>
 
@@ -221,18 +226,11 @@
                 <option value="fill">fill — заполнить, обрезать</option>
                 <option value="stretch">stretch — растянуть</option>
               </select></label>
-            <label title="Кадр сжимается на ПК и передаётся меньше экрана; плата растягивает его на весь экран — меньше байт и декода, выше fps">Разрешение
-              <select id="scale">
-                <option value="0">максимальное</option>
-                <option value="3">в 1.5 раза меньше</option>
-                <option value="1">в 2 раза меньше</option>
-                <option value="2">в 4 раза меньше</option>
-              </select></label>
             <label>Кадров/с <input id="fps" type="number" min="1" max="60" value="30"></label>
           </div>
           <div class="hint">Область можно выделить прямо в превью «Источник»: тяните мышью — размер кратен экрану платы
             (×1 — пиксель в пиксель, ×2 …), Shift — свободная рамка; внутри рамки — переместить, за угол — изменить размер,
-            колесо — масштаб, двойной щелчок — весь кадр. Качество JPEG — в
+            колесо — масштаб, двойной щелчок — весь кадр. Дисплей, разрешение кадра и качество JPEG — в
             <button class="link" data-goto="set">Настройки → Дисплей и передача</button>.</div>
         </div>
 
@@ -244,6 +242,8 @@
               <h3>Вид</h3>
               <div class="form">
                 <label>Тема <select id="sceneTheme"></select></label>
+                <label id="sceneTrRow" title="Общий для всех сцен: играет, когда на плате меняется источник, скин или тема">Переход к другой сцене
+                  <select id="sceneTr"></select></label>
                 <div id="sceneParams"></div>
               </div>
               <div class="row">
@@ -272,8 +272,7 @@
               <div class="hint" id="sceneHintScene">Пока на плате сцена, правки уходят на плату сразу. Если на плате захват экрана — правки
                 видны в превью «Источник», на плату — «Показать на плате» (захват встаёт на паузу; вернуть его: источник
                 «Экран» → «Показать на плате»). Передача («Старт») при переключениях не прерывается. На плату
-                уходят только изменившиеся области: мелкие — без потерь (RAW565), крупные — JPEG. Сцены рассчитаны на
-                экран 480×320.</div>
+                уходят только изменившиеся области: мелкие — без потерь (RAW565), крупные — JPEG. </div>
             </div>
           </div>
         </div>
@@ -296,6 +295,8 @@
       <section class="panel">
         <h2>Дисплей и передача</h2>
         <div class="form">
+          <label title="Контроллер и разрешение дисплея платы. У каждого дисплея — свои настройки качества ниже. После подключения страница сверяет выбор с размером экрана, который сообщила плата">Дисплей
+            <select id="disp"></select></label>
           <label>Ориентация
             <select id="rot">
               <option value="1">ландшафт</option>
@@ -303,12 +304,27 @@
               <option value="0">портрет</option>
               <option value="2">портрет 180°</option>
             </select></label>
-          <label>Качество JPEG <span><input id="q" type="range" min="40" max="95" value="92"> <b id="qv">92</b></span></label>
-          <label title="Снижать качество, если плата или канал не успевают (трансляция экрана)">Адаптивное качество
+          <label title="Трансляция экрана и заставки: кадр сжимается на ПК и передаётся меньше экрана; плата растягивает его на весь экран — меньше байт и декода, выше fps, но крупнее пиксели">Разрешение кадра
+            <select id="scale">
+              <option value="0">максимальное</option>
+              <option value="3">в 1.5 раза меньше</option>
+              <option value="1">в 2 раза меньше</option>
+              <option value="2">в 4 раза меньше</option>
+            </select></label>
+          <label>Качество JPEG <span><input id="q" type="range" min="40" max="95" value="60"> <b id="qv">60</b></span></label>
+          <label title="Трансляция экрана: снижать качество, пока канал не успевает (при упоре в декод платы качество не трогается — не поможет), и возвращать, когда есть запас">Адаптивное качество
             <input id="adapt" type="checkbox" checked></label>
+          <label title="Свой кодер JPEG: цвет у каждого пикселя (4:4:4). Кодер Chrome при качестве ниже 100 хранит цвет один на квадрат 2×2 (4:2:0) — у края картинки на белом это цветные точки. Файл на ~10–15 % больше, кодирование медленнее (480×320 — ~20 мс)">Цвет JPEG без прореживания (4:4:4)
+            <input id="j444" type="checkbox"></label>
+          <label title="Сцены идут тем же путём, что трансляция экрана: только JPEG (с дизерингом платы), без RAW565 и досылки. Для сравнения качества">Сцены как видео (только JPEG)
+            <input id="sceneJpeg" type="checkbox" checked></label>
         </div>
-        <div class="hint">Ориентация меняется на плате сразу (нужно подключение). Качество JPEG — для трансляции экрана
-          и крупных областей сцен; адаптивное качество при трансляции экрана опускает его, пока плата или канал не успевают.</div>
+        <div class="hint" id="dispHint"></div>
+        <div class="hint">Ориентация меняется на плате сразу (нужно подключение). Разрешение, качество JPEG и адаптивное
+          качество запоминаются для каждого дисплея отдельно. Качество JPEG — для трансляции экрана и крупных областей сцен.
+          При трансляции это потолок: кадр, который не влезает в буфер платы (плотный текст), тут же перекодируется
+          с меньшим качеством, а не пропускается. Почему fps мало — подскажет отчёт под превью («упор в …») и
+          «Подключение → Замер канала».</div>
       </section>
 
       <section class="panel" id="notifyBox">
@@ -428,7 +444,9 @@ let latest = null;          // последний VideoFrame из MediaStreamTra
 let frameReader = null;
 let resumeOnSource = false; // захват оборвался во время передачи — продолжить её, когда источник выберут снова
 let srcTitle = "", srcExt = false;  // имя вкладки от расширения (у его захвата track.label бессмысленный); захват через расширение
-let qMax = 92, quality = 92, ctl = null;
+let qMax = 60, quality = 60;  // q из настроек (потолок) и q, с которым ушёл последний кадр захвата
+let ctl = null;             // espd.AdaptiveQuality при «Адаптивное качество»: потолок q по загрузке канала, раз в секунду
+let disp = espd.DISPLAYS[0];  // дисплей платы (настройки); его настройки качества — в store под espd.disp.<id>.*
 // На плату идёт одно: сцена (scene) или захват экрана (stream). Захват при сцене на плате не закрывается, а стоит на
 // паузе — вернуть его можно без повторного выбора окна. Редактор сцены правит черновик (draft): пока на плате сцена,
 // правки уходят на плату сразу, а пока на плате захват — копятся до «Показать на плате».
@@ -499,8 +517,11 @@ const linkLabel = () => (link?.kind === "wifi" ? `Wi-Fi ${link.name}` : "USB");
 // Размер экрана платы — только из CAPS: подписи поворота, холст превью (1:1, мелкие экраны — ×2)
 function applyCaps(c) {
   caps = c;
-  out.width = c.width; out.height = c.height;
-  out.style.width = `${c.width * Math.max(1, Math.floor(320 / Math.max(c.width, c.height)))}px`;
+  const b555 = !!(c.encMask & espd.CAPS_555);  // плата выводит 555: RAW и точные цвета — на сетке 555, без дизера
+  if (b555 !== scenes.isBoard555()) log(b555 ? "плата в режиме 555: RAW и цвета сцен — 555 без дизера" : "плата в режиме 565");
+  scenes.setBoard555(b555);
+  matchDisplay(c);
+  sizeOut(c.width, c.height);
   for (const rot of rotSels) {
     rot.value = c.rotation;
     for (const o of rot.options) {
@@ -508,21 +529,83 @@ function applyCaps(c) {
       o.textContent = `${w >= h ? "ландшафт" : "портрет"}${r >= 2 ? " 180°" : ""} ${w}×${h}`;
     }
   }
-  // Растяжение кадра на плате — с прошивки 0.5 (FRAME.flags); старая нарисовала бы кадр маленьким в углу
-  const scaleOk = !/^espdisp 0\.[0-4]\b/.test(c.firmware);
-  // ×1.5 — только если плата объявила его в CAPS (прошивка 0.7+, ESP32-C6 + шилд 3.5")
-  const scale32Ok = !!(c.encMask & espd.CAPS_SCALE_3_2);
+  scaleOptions();  // подписи «Разрешение кадра» — под размер экрана; ×1.5 — если плата его объявила
+  refitRegion();  // кратная рамка — под W×H этой платы и поворота (центр тот же), свободная — как была
+  newFrame = true;
+  frameWake?.();
+  sceneWake?.();  // сцена перерисуется под новый размер экрана сразу, а не на следующем тике
+}
+
+/** Холст «На плате» — w×h пикселей экрана, мелкие экраны — крупнее (×2 для 160×128). */
+function sizeOut(w, h) {
+  out.width = w; out.height = h;
+  out.style.width = `${w * Math.max(1, Math.floor(320 / Math.max(w, h)))}px`;
+}
+
+// ---------- дисплей платы и настройки качества ----------
+// Профиль дисплея (espd.DISPLAYS): контроллер и разрешение. Выбирается в «Настройках»; после подключения сверяется
+// с размером экрана из CAPS — плата знает свой экран лучше, профиль переключается сам. Настройки качества (q,
+// разрешение кадра, адаптивное качество) — свои у каждого дисплея: store espd.disp.<id>.q / .scale / .adapt.
+
+const dispKey = (k) => `espd.disp.${disp.id}.${k}`;
+let dispWarned = "";
+
+/** Выбрать дисплей id: запомнить и подставить его настройки качества. */
+function setDisplay(id) {
+  disp = espd.displayById(id);
+  store.set("espd.display", disp.id);
+  $("disp").value = disp.id;
+  const qs = +store.get(dispKey("q"));
+  const q = qs >= 40 && qs <= 95 ? qs : disp.q;
+  $("q").value = q; $("qv").textContent = q;
+  qMax = quality = q;
+  const sc = store.get(dispKey("scale"));
+  $("scale").value = sc !== "" && [...$("scale").options].some((o) => o.value === sc) ? sc : String(disp.scale);
+  const ad = store.get(dispKey("adapt"));
+  $("adapt").checked = ad === "" ? disp.adapt : ad === "1";
+  const j4 = store.get(dispKey("j444"));
+  $("j444").checked = j4 === "" ? !!disp.j444 : j4 === "1";
+  resetCtl();
+  scaleOptions();
+  dispHint();
+  if (!caps) { sizeOut(disp.w, disp.h); sceneWake(); }  // до подключения сцена и превью — в размере этого дисплея
+  newFrame = true;
+  frameWake?.();
+}
+
+/** Плата сообщила размер экрана (CAPS): другой дисплей из списка — переключиться на него; неизвестный — сказать. */
+function matchDisplay(c) {
+  const d = espd.displayForSize(c.width, c.height);
+  if (d && d.id !== disp.id) {
+    log(`дисплей платы по CAPS — ${espd.displayName(d)}; в настройках был ${espd.displayName(disp)} — переключено`);
+    setDisplay(d.id);
+  } else if (!d && dispWarned !== `${c.width}×${c.height}`) {
+    dispWarned = `${c.width}×${c.height}`;
+    log(`экран платы ${c.width}×${c.height} — такого дисплея нет в списке; настройки качества — как у ${espd.displayName(disp)}`);
+  }
+  dispHint();
+}
+
+function dispHint() {
+  const d = disp, real = caps && espd.displayForSize(caps.width, caps.height) !== d;
+  $("dispHint").textContent = `${espd.displayName(d)}: ${d.board}; порт USB — ${d.baud === espd.SERIAL_BAUD ? "нативный, скорость не важна" : `${d.baud / 1e6} Мбод для UART-моста, нативному USB не важна`}.` +
+    (real ? ` Подключённая плата сообщает экран ${caps.width}×${caps.height}: кадры — в её размере.` : "");
+}
+
+/** Растяжение кадра платой (FRAME.flags): подписи с размером кадра; ×1.5 — у дисплеев, где прошивка его умеет, и только
+ *  если подключённая плата объявила его в CAPS. Выбранное недоступно — «максимальное». */
+function scaleOptions() {
+  const w = caps?.width ?? disp.w, h = caps?.height ?? disp.h;
+  const scaleOk = !caps || !/^espdisp 0\.[0-4]\b/.test(caps.firmware);  // растяжение — с прошивки 0.5
+  const s32 = disp.scale32 && (!caps || !!(caps.encMask & espd.CAPS_SCALE_3_2));
   const names = ["максимальное", "в 2 раза меньше", "в 4 раза меньше", "в 1.5 раза меньше"];
   for (const o of $("scale").options) {
     const s = +o.value;
-    o.textContent = `${espd.scaledSrc(c.width, s)}×${espd.scaledSrc(c.height, s)} — ${names[s]}`;
-    o.disabled = (s > 0 && !scaleOk) || (s === espd.FRAME_SCALE_3_2 && !scale32Ok);
-    o.hidden = s === espd.FRAME_SCALE_3_2 && !scale32Ok;  // на других платах пункта нет
+    o.textContent = `${espd.scaledSrc(w, s)}×${espd.scaledSrc(h, s)} — ${names[s]}`;
+    o.hidden = s === espd.FRAME_SCALE_3_2 && !disp.scale32;  // у ST7789 пункта нет
+    o.disabled = (s > 0 && !scaleOk) || (s === espd.FRAME_SCALE_3_2 && !s32);
   }
-  if ($("scale").selectedOptions[0]?.disabled) $("scale").value = "0";
-  refitRegion();  // кратная рамка — под W×H этой платы и поворота (центр тот же), свободная — как была
-  newFrame = true;
-  sceneWake?.();  // сцена перерисуется под новый размер экрана сразу, а не на следующем тике
+  if ($("scale").selectedOptions[0]?.disabled || $("scale").selectedOptions[0]?.hidden) $("scale").value = "0";
 }
 
 // Сжатие кадра (FRAME.flags): 0 — экран платы 1:1, 1 — вдвое, 2 — вчетверо, 3 — в 1.5 раза (плата растягивает обратно)
@@ -530,6 +613,22 @@ const scaleShift = () => {
   const s = +$("scale").value || 0;
   return s === espd.FRAME_SCALE_3_2 ? s : Math.min(espd.FRAME_SCALE_MAX, s);
 };
+
+/** «Разрешение кадра» для сцены s: действует на заставки; у часов, музыки и уведомлений важен чёткий текст — всегда полное. */
+const sceneScale = (s) => (s?.sourceId === "ambient" ? scaleShift() : 0);
+/** Картинка сцены — в выбранном разрешении, как её растянет плата. */
+function scaleCanvas(c, W, H, s) {
+  if (!s) return;
+  const img = c.getImageData(0, 0, W, H);
+  scenes.scaleGrid(img.data, W, H, s);
+  c.putImageData(img, 0, 0);
+}
+
+/** Адаптивное качество: новый регулятор от q из настроек (или выключить). */
+function resetCtl() {
+  ctl = $("adapt").checked ? new espd.AdaptiveQuality(+$("fps").value, qMax, 40, qMax) : null;
+  quality = qMax;
+}
 
 // Плата сменила поворот (ответ на CONFIG или CAPS, пришедший позже ожидания)
 function onRotated(c) {
@@ -539,16 +638,31 @@ function onRotated(c) {
   log(`поворот ${c.rotation}: ${c.width}×${c.height}`);
 }
 
+let usbBaud = null;    // скорость порта, на которой плата ответила CAPS (null — ещё не подключались к этому порту)
 let rotChosen = null;  // поворот, выбранный пользователем в списке; null — оставить как на плате
 const rotSels = [$("rot"), $("rotCap")];  // ориентация — в «Настройках» и у источника «Экран», списки синхронны
 
 async function connectLink() {
-  link = target.kind === "wifi" ? new espd.WsLink(target.host, log) : new espd.SerialLink(port, log);
-  caps = await link.connect();
-  // Поворот по умолчанию — тот, что у платы (у C6 он 180° от WROOM); навязываем только выбранный вручную
+  if (target.kind === "wifi") {
+    link = tapLink(new espd.WsLink(target.host, log));
+    caps = await link.connect();
+  } else {
+    // Скорость порта — у выбранного дисплея (UART-мосту CP2102 нужна 1,5 Мбод); не ответила — пробуем другие из списка:
+    // нативный USB отвечает на любой, а плату с мостом могли подключить при другом выбранном дисплее
+    // (переподключение — сразу с той, на которой плата ответила)
+    const bauds = [...new Set([usbBaud ?? disp.baud, disp.baud, ...espd.DISPLAYS.map((d) => d.baud)])];
+    for (let i = 0; ; i++) {
+      link = tapLink(new espd.SerialLink(port, log, bauds[i]));
+      try { caps = await link.connect(); usbBaud = bauds[i]; break; }
+      catch (e) { if (i + 1 >= bauds.length) throw e; log(`USB ${bauds[i]} бод: ${e.message} — пробую ${bauds[i + 1]}`); }
+    }
+  }
+  // Поворот по умолчанию — тот, что у платы; навязываем только выбранный вручную
   if (rotChosen !== null && caps.rotation !== rotChosen) caps = await link.configRotation(rotChosen);
   applyCaps(caps);
-  log(`подключено (${linkLabel()}): ${caps.firmware}, ${caps.profile}, ${caps.width}×${caps.height} rot ${caps.rotation}, буферов ${caps.rxBuffers}`);
+  log(`подключено (${linkLabel()}): ${caps.firmware}, ${caps.profile}, ${caps.width}×${caps.height} rot ${caps.rotation}, ` +
+      `буферов ${caps.rxBuffers} по ${(caps.maxPayload / 1024).toFixed(0)} КБ`);
+  updateButtons();  // «Замер канала» — при живой связи
   setStatus(`плата: ${caps.width}×${caps.height} · ${linkLabel()}`, "ok");
   showConn("ok", `подключена ${link.kind === "wifi" ? `по Wi-Fi (${link.name})` : "по USB"}`,
            `${caps.firmware} · ${caps.profile} · ${caps.width}×${caps.height}`);
@@ -585,10 +699,10 @@ function showConn(cls, head, more = "") {
 
 $("btnPort").onclick = async () => {
   try {
-    // Espressif (встроенный USB у C3/C6) и мосты USB-UART на DevKit с классическим ESP32: CP210x, CH340
-    const p = await navigator.serial.requestPort({
-      filters: [{ usbVendorId: 0x303a }, { usbVendorId: 0x10c4 }, { usbVendorId: 0x1a86 }],
-    });
+    usbBaud = null;  // другой порт — скорость заново, с выбранного дисплея
+    // Espressif — встроенный USB Serial/JTAG (C3/C6, VID 303A); мосты USB-UART у ESP32-WROOM: CP210x, CH340
+    const vids = [...new Set(espd.DISPLAYS.flatMap((d) => d.usb))];
+    const p = await navigator.serial.requestPort({ filters: vids.map((usbVendorId) => ({ usbVendorId })) });
     port = p;
     await useTarget({ kind: "usb" });
   } catch (e) {
@@ -661,6 +775,156 @@ async function reconnect() {
     catch (e) { log(`повтор подключения: ${e.message}`); await sleep(1000); }
   }
   return false;
+}
+
+// ---------- замер канала ----------
+// Реальные КБ/с текущей связи (USB или Wi-Fi), декод JPEG и RAW565 на плате, PING и память платы — от них зависят все
+// оценки видеотракта и сцен (research/redesign-240, «Порядок работ», шаг 0). Пачка FRAME известного размера идёт в
+// окне ACK, как кадры захвата; время — от первой отправки до последнего ACK. Передача на время замера встаёт, потом
+// экран платы считается неизвестным: захват и сцена перерисуют его целиком.
+
+// PONG и DIAG BaseLink не разбирает: перехват здесь. DIAG плата шлёт только по USB, раз в секунду.
+let pongWait = null;
+function tapLink(l) {
+  const handle = l._handle.bind(l);
+  l._handle = (pkt) => {
+    if (pkt.type === espd.PONG) pongWait?.(pkt.payload);
+    else if (pkt.type === espd.DIAG && pkt.payload.length >= 26) { l.diag = espd.parseDiag(pkt.payload); l.diagAt = performance.now(); }
+    handle(pkt);
+  };
+  return l;
+}
+
+/** Экран платы неизвестен (после замера): сцена перерисует его целиком — shown = null сбрасывает конвейер сцен. */
+function sceneInvalidate() {
+  shown = null;
+  sceneWake();
+}
+
+
+let probing = false;
+const PROBE_FID = 0xf000;   // frameId кадров замера — вдали от кадров захвата и сцен
+const PROBE_BYTES = 320 * 1024;  // на каждую пачку: по USB ~0,3–0,5 с, по Wi-Fi — до пары секунд
+$("btnProbe").onclick = () => probeLink();
+
+async function probeLink() {
+  if (probing || !link?.alive || !caps) return;
+  probing = true;
+  const wasRunning = running;
+  if (running) stop();
+  updateButtons();
+  $("probeOut").textContent = "замер…";
+  try {
+    for (let i = 0; captureLoopOn && i < 150; i++) await sleep(20);  // цикл захвата досылает кадр и выходит
+    await link.waitWindow(1);               // всё отправленное — подтверждено или списано
+    const text = await probeRun();
+    $("probeOut").textContent = text;
+    log(`замер канала: ${text}`);
+  } catch (e) {
+    $("probeOut").textContent = `замер не удался: ${e.message}`;
+    log(`замер канала: ${e.message}`);
+  } finally {
+    probing = false;
+    // экран платы после замера — чёрный (или с остатками пачки): захват шлёт кадр на весь экран, сцена — всё заново
+    barsReset(); newFrame = true;
+    sceneInvalidate();
+    if (!scene) { outCtx.fillStyle = "#000"; outCtx.fillRect(0, 0, out.width, out.height); }
+    if (wasRunning && link?.alive) start();
+    updateButtons();
+  }
+}
+
+/** Пачка кадров parts [{payload, enc, x, y, w, h}] в окне ACK: КБ/с по ACK, fps, декод на плате. */
+async function probeBurst(parts) {
+  link.takeAcks();
+  const fids = new Set(), waits = [];
+  let bytes = 0;
+  const t0 = performance.now();
+  for (let i = 0; i < parts.length; i++) {
+    if (!(await link.waitWindow(capWindow()))) throw new Error("связь пропала");
+    const p = parts[i], fid = (PROBE_FID + i) & 0xffff;
+    fids.add(fid);
+    waits.push(link.waitAck(fid, 3000));
+    bytes += await link.sendFrame(fid, p.payload, p.w, p.h, p.enc, 0, p.x, p.y);
+  }
+  await Promise.all(waits);
+  const acks = link.takeAcks().filter((a) => fids.has(a.ack.frameId));
+  const ok = acks.filter((a) => a.ack.status === espd.ACK_OK);
+  const sec = Math.max(1e-3, ((acks.length ? Math.max(...acks.map((a) => a.at)) : performance.now()) - t0) / 1000);
+  const dec = ok.map((a) => a.ack.decodeUs / 1000);
+  const decSum = dec.reduce((s, v) => s + v, 0);
+  return {
+    n: parts.length, ok: ok.length, lost: parts.length - acks.length, bytes, sec,
+    kbs: bytes / 1024 / sec, fps: ok.length / sec, decMs: dec.length ? decSum / dec.length : 0,
+    board: decSum / 1000 / sec,  // доля времени, когда плата декодировала и выводила: ~1 — упор в плату, а не в канал
+  };
+}
+
+async function probeRun() {
+  const W = caps.width, H = caps.height, maxP = caps.maxPayload, lk = linkLabel();
+  const tStart = performance.now();
+  // PING: 5 раз, медиана; payload с номером — PONG от keepalive WsLink (без payload) не спутать
+  const rtt = [];
+  for (let i = 0; i < 5; i++) {
+    const tag = new Uint8Array([0x45, 0x50, i, (tStart & 0xff)]);
+    const got = new Promise((r) => {
+      const t = setTimeout(() => r(false), 1000);
+      pongWait = (p) => { if (p.length === tag.length && p.every((b, j) => b === tag[j])) { clearTimeout(t); r(true); } };
+    });
+    const t = performance.now();
+    await link.sendPacket(espd.PING, tag);
+    if (await got) rtt.push(performance.now() - t);
+  }
+  pongWait = null;
+  rtt.sort((a, b) => a - b);
+
+  // RAW565: полосы во всю ширину по буферу платы, цветные — у плат с проверкой «пустых» кадров не будет поблажек
+  const rh = Math.max(1, Math.min(H, Math.floor(maxP / (2 * W))));
+  const raw = new Uint8Array(W * rh * 2);
+  for (let i = 0; i < raw.length; i += 2) { const v = ((i * 2654435761) >>> 16) & 0xffff; raw[i] = v >> 8; raw[i + 1] = v & 0xff; }
+  const nRaw = Math.max(6, Math.min(30, Math.round(PROBE_BYTES / raw.length)));
+  const rawParts = Array.from({ length: nRaw }, (_, i) => ({ payload: raw, enc: espd.ENC_RAW565, x: 0, y: (i * rh) % (H - rh + 1), w: W, h: rh }));
+  const R = await probeBurst(rawParts);
+
+  // JPEG на весь экран: градиент, шум и текст — между «фото» и «рабочим столом»; q из настроек, не влез — меньше
+  const c = new OffscreenCanvas(W, H), g = c.getContext("2d", { willReadFrequently: true });
+  const grad = g.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, "#1f6feb"); grad.addColorStop(0.5, "#e3a341"); grad.addColorStop(1, "#3fb950");
+  g.fillStyle = grad; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 60; i++) {
+    g.fillStyle = `hsl(${(i * 47) % 360} 70% ${30 + (i * 13) % 50}%)`;
+    g.beginPath(); g.arc((i * 73) % W, (i * 151) % H, 4 + (i * 7) % 24, 0, 7); g.fill();
+  }
+  g.fillStyle = "#fff"; g.font = "11px system-ui";
+  for (let y = 12; y < H; y += 24) g.fillText("Замер канала espdisp 0123456789 ABCDEF", 4, y);
+  const img = g.getImageData(0, 0, W, H).data;
+  const { jpeg, q } = await encodeRgba(img.buffer, W, H, +$("q").value, maxP);
+  if (jpeg.byteLength > maxP) throw new Error(`тестовый JPEG ${jpeg.byteLength} Б не влез в буфер платы`);
+  const jp = new Uint8Array(jpeg);
+  const nJpg = Math.max(6, Math.min(30, Math.round(PROBE_BYTES / jp.length)));
+  const J = await probeBurst(Array.from({ length: nJpg }, () => ({ payload: jp, enc: espd.ENC_JPEG, x: 0, y: 0, w: W, h: H })));
+
+  // экран — чёрным: что на нём, циклы всё равно не знают
+  const black = new Uint8ClampedArray(W * H * 4);
+  for (let i = 3; i < black.length; i += 4) black[i] = 255;
+  const { jpeg: bj } = await encodeRgba(black.buffer, W, H, 80, maxP);
+  await probeBurst([{ payload: new Uint8Array(bj), enc: espd.ENC_JPEG, x: 0, y: 0, w: W, h: H }]);
+
+  // DIAG — только по USB, раз в секунду: ждём свежий (после начала замера)
+  let d = null;
+  if (link.kind === "usb") {
+    for (let i = 0; i < 15 && !(link.diagAt > tStart); i++) await sleep(100);
+    d = link.diagAt > tStart ? link.diag : null;
+  }
+
+  const kb = (b) => (b / 1024).toFixed(b < 10240 ? 1 : 0);
+  const busy = (x) => (x.board > 0.85 ? ", упор в плату" : "");
+  const lost = (x) => (x.ok < x.n ? `, без ACK OK ${x.n - x.ok}` : "");
+  return `${lk}: RAW565 ${R.kbs.toFixed(0)} КБ/с (${R.n}×${kb(raw.length)} КБ ${W}×${rh}, декод ${R.decMs.toFixed(1)} мс${busy(R)}${lost(R)})` +
+    ` · JPEG ${J.fps.toFixed(1)} fps, ${J.kbs.toFixed(0)} КБ/с (${J.n}×${kb(jp.length)} КБ q${q}, декод ${J.decMs.toFixed(1)} мс${busy(J)}${lost(J)})` +
+    ` · PING ${rtt.length ? `${rtt[rtt.length >> 1].toFixed(1)} мс` : "нет ответа"}` +
+    (d ? ` · куча min ${kb(d.minFreeHeap)} КБ, блок ${kb(d.largestBlock)} КБ, буфер ${d.bufKb} КБ`
+       : link.kind === "usb" ? " · DIAG не пришёл" : ` · буфер ${kb(maxP)} КБ (DIAG — только по USB)`);
 }
 
 // ---------- источник ----------
@@ -1020,7 +1284,7 @@ let pRegion = null, pView = { s: 0, ox: 0, oy: 0, dpr: 1 }, pRaf = 0;  // s = 0 
 
 function openPicker() {
   if (!stream) return;
-  // по умолчанию — рамка ×4 по центру (на экране 160×128 — 640×512; если не влезает, наибольшая кратная)
+  // по умолчанию — рамка ×4 по центру (на экране 240×240 — 960×960; если не влезает, наибольшая кратная)
   const sz = srcSize();
   pRegion = region ? { ...region } : (maxK() >= 1 ? placeK(sz.w / 2, sz.h / 2, Math.min(4, maxK())) : null);
   picker.hidden = false;
@@ -1079,7 +1343,7 @@ document.addEventListener("keydown", (e) => {
 const stepCanvases = [];
 function downscale(srcEl, sx, sy, sw, sh, dw, dh) {
   let src = srcEl, x = sx, y = sy, w = sw, h = sh, i = 0;
-  // Кратную рамку (×3, ×6 …) не ломаем на дробный последний шаг (480→240→160 = 1.5×): ×3 и меньше — одним шагом
+  // Кратную рамку (×3, ×6 …) не ломаем на дробный последний шаг: ×3 и меньше — одним шагом
   const exact = () => w % dw === 0 && h % dh === 0 && w / dw === h / dh && w / dw <= 3;
   while (w > dw * 2 && h > dh * 2 && !exact()) {
     const nw = Math.max(dw, Math.floor(w / 2)), nh = Math.max(dh, Math.floor(h / 2));
@@ -1093,12 +1357,25 @@ function downscale(srcEl, sx, sy, sw, sh, dw, dh) {
   return { src, x, y, w, h };
 }
 
-// Кадр собирается во внеэкранном canvas (work) — видимый canvas только для превью.
+// Кадр собирается во внеэкранном canvas (work) размером с экран платы — видимый canvas только для превью.
 // work — программный (willReadFrequently): JPEG из GPU-canvas ждёт синхронизации GPU,
 // а в фоновой вкладке она случается ~1 раз в секунду (кодирование 1000 мс вместо единиц).
 let work = null, wctx = null;
+// Режим fit с полями: на плату уходит только полоса картинки (FRAME с x, y), а не весь экран с чёрными полями —
+// для 16:9 это −40…44 % декода и SPI. Поля очищает один кадр на весь экран: barsKey — геометрия полосы, для которой
+// такой кадр получил ACK OK на плате barsCaps (переподключение и поворот дают новый caps — поля чистятся снова).
+// Любой другой кадр на весь экран (fill, уведомление поверх) сбрасывает barsKey; сцена и замер — barsReset.
+// fullKey — геометрия кадров на весь экран, идущих сейчас, fullFrom — номер первого из них (fullSeq — счётчик):
+// ACK OK кадра, ушедшего до смены геометрии, поля не очищает.
+let barsKey = null, barsCaps = null, fullKey = null, fullFrom = 0, fullSeq = 0;
+function barsReset() { barsKey = fullKey = null; }
+const ceil16 = (v) => Math.ceil(v / 16) * 16;
+
+/** Нарисовать кадр в work и вернуть, что из него слать: {x, y, w, h, s, key} — в пикселях work (кадр в 2^s или 1.5 раза
+ *  меньше экрана), s — растяжение платой (FRAME.flags). key — геометрия полосы fit и s (весь экран — «full» или «pop»,
+ *  если поверх нарисовано уведомление). */
 function renderFrame() {
-  // Кадр — экран платы, уменьшенный в 2^s раз или в 1.5 (плата растянет его обратно)
+  // Кадр — экран платы, уменьшенный в 2^s раз или в 1.5 («Разрешение кадра»; плата растянет его обратно)
   const s = scaleShift(), W = espd.scaledSrc(out.width, s), H = espd.scaledSrc(out.height, s);
   if (!work || work.width !== W || work.height !== H) {
     work = new OffscreenCanvas(W, H);
@@ -1107,11 +1384,15 @@ function renderFrame() {
   const sz = srcSize();
   const r = region || { x: 0, y: 0, w: sz.w, h: sz.h };
   const mode = $("mode").value;
-  let sx = r.x, sy = r.y, sw = r.w, sh = r.h, dx = 0, dy = 0, dw = W, dh = H;
+  let sx = r.x, sy = r.y, sw = r.w, sh = r.h, dx = 0, dy = 0, dw = W, dh = H, strip = null;
   if (mode === "fit") {
     const s = Math.min(W / sw, H / sh);
     dw = Math.max(1, Math.round(sw * s)); dh = Math.max(1, Math.round(sh * s));
     dx = (W - dw) >> 1; dy = (H - dh) >> 1;
+    // полоса — по целым MCU JPEG (16 px): у кромки нет «звона», картинка внутри неё (края — чёрные). При ×1.5 плата
+    // растягивает пары пикселей в тройки по всему кадру — полосой не шлём
+    const bw = Math.min(W, ceil16(dw)), bh = Math.min(H, ceil16(dh));
+    if ((bw < W || bh < H) && s !== espd.FRAME_SCALE_3_2) strip = { x: (W - bw) >> 1, y: (H - bh) >> 1, w: bw, h: bh };
   } else if (mode === "fill") {
     if (sw * H > sh * W) { const cw = sh * W / H; sx += (sw - cw) / 2; sw = cw; }
     else { const ch = sw * H / W; sy += (sh - ch) / 2; sh = ch; }
@@ -1121,32 +1402,69 @@ function renderFrame() {
   wctx.imageSmoothingQuality = "high";
   const d = downscale(latest || video, sx, sy, sw, sh, dw, dh);
   wctx.drawImage(d.src, d.x, d.y, d.w, d.h, dx, dy, dw, dh);
-  if (!scene) noteScene?.drawPopup(wctx, W, H);  // свежее уведомление — поверх кадра (полосой или карточкой)
-  return s;
+  // свежее уведомление — поверх кадра (полосой или карточкой): оно и на полях, кадр уходит целиком
+  if (!scene && noteScene?.drawPopup(wctx, W, H) != null) return { x: 0, y: 0, w: W, h: H, s, key: `pop/${s}` };
+  const key = `${strip ? `${strip.x},${strip.y},${strip.w}×${strip.h}` : "full"}/${s}`;
+  if (strip && barsKey === key && barsCaps === caps) return { ...strip, s, key };
+  return { x: 0, y: 0, w: W, h: H, s, key };
 }
 
 // ---------- цикл трансляции ----------
 // Цикл движется событиями (новый кадр, ACK, ответ кодировщика), а не таймерами: страница обычно в фоне,
 // пока пользователь смотрит захватываемую вкладку, а у фоновой вкладки таймеры срабатывают раз в секунду.
+// Оставшиеся ожидания (темп fps, «нет нового кадра») — на таймере в Worker кодировщика.
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let frameWake = null;  // разбудить цикл: пришёл новый кадр
-const frameArrived = (ms) => new Promise((r) => { frameWake = r; setTimeout(r, ms); });
 
 const encoder = new Worker("./encoder.js", { type: "module" });
 let encId = 0;
 const encWait = new Map();
 encoder.onmessage = ({ data }) => { encWait.get(data.id)?.(data); encWait.delete(data.id); };
-function encodeRgba(pixels, w, h, q) {
+/** JPEG из RGBA w×h в Worker. maxBytes — подобрать q под размер на том же кадре (encoder.js): ответ {jpeg, q, tries, ms}.
+ *  «Цвет JPEG без прореживания» — свой кодер 4:4:4 в том же Worker; у платы 555 цвета сдвигаются в середину уровня. */
+function encodeRgba(pixels, w, h, q, maxBytes = 0, s444 = $("j444").checked) {
   const id = ++encId;
   return new Promise((res) => {
     encWait.set(id, res);
-    encoder.postMessage({ id, w, h, q, pixels }, [pixels]);
+    // плата 555 без дизера: цвета — в середину уровня перед JPEG (encoder.js, centerGrid)
+    encoder.postMessage({ id, w, h, q, pixels, maxBytes, qMin: Q_MIN, s444, grid: scenes.isBoard555() ? 555 : 0 },
+      [pixels]);
   });
 }
-function encodeJpeg(q) {
+/** Сон на таймере Worker: не урезается в фоновой вкладке, как setTimeout страницы. */
+function workerSleep(ms) {
+  const id = ++encId;
+  return new Promise((res) => { encWait.set(id, res); encoder.postMessage({ id, sleep: Math.max(0, Math.round(ms)) }); });
+}
+/** Ждать новый кадр видео (frameWake), но не дольше ms. */
+const frameArrived = (ms) => new Promise((r) => { frameWake = r; workerSleep(ms).then(r); });
+
+// Подбор q (П2 в research/redesign-240/reports/01-video.md): q из настроек — потолок. Кадр больше буфера платы
+// (CAPS.max_payload) перекодируется в Worker с меньшим q на том же кадре, не ниже Q_MIN. q, при котором кадр влез, —
+// потолок для следующих (плотный текст подряд не перекодируется каждый раз); поднимается на 1 за кадр, пока кадр
+// заметно меньше буфера.
+const Q_MIN = 30;
+/** Цвет и тон экрана — на весь work (превью «На плате» рисуется из него), в JPEG — область rect. */
+function encodeJpeg(q, rect) {
+  const { width: W, height: H } = work, f = toneFn("screen");
+  const full = rect.x === 0 && rect.y === 0 && rect.w === W && rect.h === H;
+  let px;
+  if (f) {
+    const img = wctx.getImageData(0, 0, W, H);
+    scenes.applyTone(img.data, f);
+    wctx.putImageData(img, 0, 0);
+    px = full ? img.data : scenes.cropRgba(img.data, W, rect);
+  } else {
+    px = wctx.getImageData(rect.x, rect.y, rect.w, rect.h).data;
+  }
+  return encodeRgba(px.buffer, rect.w, rect.h, q, caps.maxPayload);
+}
+/** JPEG всего work одним кодированием, без подбора q (цикл scenes-clock, captureRunClassic). Цвет и тон — и в work:
+ *  превью «На плате» рисуется из него. */
+function encodeJpegClassic(q) {
   const { width: w, height: h } = work, img = wctx.getImageData(0, 0, w, h), f = toneFn("screen");
-  if (f) {  // цвет и тон экрана «Экран» — и в кадр work: превью «На плате» рисуется из него
+  if (f) {
     scenes.applyTone(img.data, f);
     wctx.putImageData(img, 0, 0);
   }
@@ -1236,7 +1554,8 @@ $("toneBox").ontoggle = () => store.set("espd.ui.toneOpen", $("toneBox").open ? 
 
 $("btnRun").onclick = () => (running ? stop() : start());
 function updateButtons() {
-  $("btnRun").disabled = !(link && (stream || scene));
+  $("btnRun").disabled = probing || !(link && (stream || scene));
+  $("btnProbe").disabled = probing || !link?.alive;
   $("btnRun").textContent = running ? "Стоп" : "Старт";
   $("btnRun").className = running ? "" : "primary";
   $("outRun").textContent = running ? "" : !link ? "Плата не подключена — «Подключение»."
@@ -1358,6 +1677,7 @@ function outputCapture() {
     log(`на плате: захват «${trackLabel()}»`);
   }
   newFrame = true;
+  barsReset();  // на экране платы могло быть что угодно: первый кадр fit — на весь экран
   showOutput();
   updateButtons();
   feedLive("notify");
@@ -1368,9 +1688,10 @@ function outputCapture() {
 function outputScene() {
   const was = scene;
   scene = new scenes.Scene(store);
+  sceneTrFrom(was);
   const pop = was ?? noteScene;  // уведомление, которое сейчас показано поверх, — досмотреть
   if (pop) scene.pops = pop.pops;
-  if (!was) sent = null;  // на плате был кадр захвата — что на экране, неизвестно: уйдёт весь экран
+  if (!was) shown = null;  // на плате был кадр захвата — что на экране, неизвестно: уйдёт весь экран
   feedLive("media");
   feedLive("notify");
   showOutput();
@@ -1380,40 +1701,61 @@ function outputScene() {
   sceneLoop();  // идёт и без передачи: превью сцены на плате обновляется; при «Старт» — шлёт
 }
 
+// Цикл трансляции — свой у дисплея (espd.DISPLAYS.classicCapture): ILI9486 — цикл из ветки scenes-clock
+// (captureRunClassic), ST7789 — late latch (captureRun). Дисплей сменился посреди трансляции (подключили другую
+// плату, выбрали в «Настройках») — цикл заканчивается и запускается тот, что нужен.
+const classicCapture = () => !!disp.classicCapture;
 let captureLoopOn = false;
 async function captureLoop() {
   if (captureLoopOn) { frameWake?.(); return; }
   captureLoopOn = true;
-  try { await captureRun(); } finally { captureLoopOn = false; }
+  const classic = classicCapture();
+  try { await (classic ? captureRunClassic() : captureRun()); } finally { captureLoopOn = false; }
+  if (running && !scene && stream && classicCapture() !== classic) captureLoop();
 }
 
-async function captureRun() {
+/** Кадров захвата в полёте (без ACK): два — передача следующего идёт, пока плата выводит предыдущий; у платы с одним
+ *  приёмным буфером — один. Цикл scenes-clock (ILI9486) — всегда два, как было: прошивка ILI9486 принимает следующий
+ *  кадр, пока выводит предыдущий, даже если в CAPS.rx_buffers у неё 1. */
+const capWindow = () => (classicCapture() ? 2 : Math.max(1, Math.min(2, caps?.rxBuffers || 2)));
+let capFid = 0;     // frameId кадров захвата — сквозной между запусками: ACK старого кадра не примется за новый
+
+/** Цикл трансляции из ветки scenes-clock (только ILI9486): кадр рисуется и кодируется сразу, как пришёл новый кадр видео
+ *  и прошёл период fps, а уже потом ждёт места в окне ACK (2 кадра) — JPEG следующего кадра готовится, пока плата
+ *  выводит предыдущий. Кадр всегда на весь экран (без полос fit), q не подбирается под буфер на том же кадре:
+ *  не влез — q −10 и следующий кадр. Раз в секунду кадр уходит и без изменений (keepalive). q — от адаптивного
+ *  качества напрямую (ctl.update в report). */
+async function captureRunClassic() {
   qMax = quality = +$("q").value;
-  ctl = $("adapt").checked ? new espd.AdaptiveQuality(+$("fps").value, qMax, 40, qMax) : null;
-  let fid = 0, lastSend = -1e9;
+  resetCtl();
+  let lastSend = -1e9;
   let acc = newAcc(), tRep = performance.now();
   const capT = new Map();  // frameId -> время начала подготовки (для e2e)
 
-  while (running && !scene && stream) {  // на плату вывели сцену или захват закрыли — дальше шлёт sceneLoop или никто
+  while (running && !scene && stream && classicCapture()) {
     if (!link.alive) {
       setStatus("нет связи — переподключение", "warn");
       if (!(await reconnect())) { await sleep(1000); continue; }
     }
     const period = 1000 / Math.max(1, +$("fps").value);
-    let now = performance.now();
-    if (now - tRep >= 1000) { report(now - tRep, acc, capT); acc = newAcc(); tRep = now; }
+    const now = performance.now();
+    if (now - tRep >= 1000) {
+      report(now - tRep, acc, capT);
+      if (ctl) quality = ctl.q;  // как в scenes-clock: q — то, что решило адаптивное качество (и вверх, и вниз)
+      acc = newAcc(); tRep = now;
+    }
 
     // Картинка не менялась — ждём новый кадр; раз в секунду всё же обновить (keepalive)
-    if (!newFrame && now - lastSend < 1000) { acc.idle++; await frameArrived(1000 - (now - lastSend)); continue; }
+    if (!newFrame && now - lastSend < 1000) { await frameArrived(1000 - (now - lastSend)); acc.idle += performance.now() - now; continue; }
     // Не чаще целевого fps: ждём остаток периода (или следующий кадр — тогда проверим снова)
     if (now - lastSend < period - 1) { await frameArrived(period - (now - lastSend)); continue; }
     if (link.caps && link.caps !== caps) onRotated(link.caps);
     newFrame = false;
     const t0 = performance.now();
-    const s = renderFrame();
+    const s = renderFrame().s;  // полосу fit не шлём: кадр всегда на весь экран
     const w = work.width, h = work.height;
     const tr = performance.now();
-    const { jpeg, ms: encMs } = await encodeJpeg(quality);
+    const { jpeg, ms: encMs } = await encodeJpegClassic(quality);
     const payload = new Uint8Array(jpeg);
     const t1 = performance.now();
     if (payload.length > caps.maxPayload) {
@@ -1424,22 +1766,118 @@ async function captureRun() {
     }
     if (!(await link.waitWindow(2))) continue;
     const t2 = performance.now();
-    // поворот мог смениться, пока кадр кодировался — такой кадр не шлём
+    if (!running || scene || !stream) break;
+    // поворот или «Разрешение кадра» сменились, пока кадр кодировался — такой кадр не шлём
     if (w !== espd.scaledSrc(caps.width, s) || h !== espd.scaledSrc(caps.height, s)) continue;
+    const fid = capFid;
+    capFid = (capFid + 1) & 0xffff;
     try { acc.bytes += await link.sendFrame(fid, payload, w, h, espd.ENC_JPEG, s); }
     catch (e) { log(`отправка: ${e.message}`); continue; }
     const t3 = performance.now();
     capT.set(fid, t0);
-    fid = (fid + 1) & 0xffff;
     lastSend = t0;
     // превью — после отправки, вне критического пути; уменьшенный кадр растянут без сглаживания, как на плате
     outCtx.imageSmoothingEnabled = false;
     outCtx.drawImage(work, 0, 0, out.width, out.height);
     acc.sent++; acc.render += tr - t0; acc.enc += t1 - tr; acc.encW += encMs; acc.wait += t2 - t1; acc.send += t3 - t2;
+    acc.px += w * h; acc.q = quality; acc.rect = { x: 0, y: 0, w, h, s };
   }
 }
 
-const newAcc = () => ({ sent: 0, bytes: 0, wait: 0, send: 0, render: 0, enc: 0, encW: 0, idle: 0 });
+async function captureRun() {
+  qMax = quality = +$("q").value;
+  resetCtl();
+  let lastSend = -1e9, lastFid = -1, overWarn = false;
+  // последний кадр не получил ACK OK (потерян, ошибка приёма) — послать снова, даже если новых кадров нет:
+  // повтора раз в секунду больше нет, на статичной картинке кадр иначе так и не дошёл бы
+  let redo = false;
+  let acc = newAcc(), tRep = performance.now();
+  const capT = new Map();  // frameId -> время начала подготовки (для e2e)
+
+  // на плату вывели сцену или захват закрыли — дальше шлёт sceneLoop или никто; дисплей сменился на ILI9486 — captureRunClassic
+  while (running && !scene && stream && !classicCapture()) {
+    if (!link.alive) {
+      setStatus("нет связи — переподключение", "warn");
+      if (!(await reconnect())) { await sleep(1000); continue; }
+    }
+    const period = 1000 / Math.max(1, +$("fps").value);
+    const now = performance.now();
+    if (now - tRep >= 1000) { report(now - tRep, acc, capT); acc = newAcc(); tRep = now; }
+
+    // Картинка не менялась и последний кадр на плате — ждём новый кадр; раз в секунду просыпаемся ради отчёта
+    if (!newFrame && !redo) { await frameArrived(1000); acc.idle += performance.now() - now; continue; }
+    // Не чаще целевого fps: ждём остаток периода (или следующий кадр — тогда проверим снова)
+    if (now - lastSend < period - 1) { await frameArrived(period - (now - lastSend)); continue; }
+    // Late latch: сначала место в окне ACK, потом захват и JPEG — уходит самый свежий кадр, а не ждавший окна
+    if (!(await link.waitWindow(capWindow()))) continue;
+    acc.wait += performance.now() - now;
+    if (!running || scene || !stream) break;
+    if (link.caps && link.caps !== caps) onRotated(link.caps);
+    newFrame = false; redo = false;
+    const t0 = performance.now();
+    const rect = renderFrame();
+    const tr = performance.now();
+    const { jpeg, q, tries, ms: encMs } = await encodeJpeg(quality, rect);
+    const payload = new Uint8Array(jpeg);
+    const t1 = performance.now();
+    if (payload.length > caps.maxPayload) {  // не влез и при Q_MIN — ждём следующий кадр
+      if (!overWarn) log(`кадр ${(payload.length / 1024).toFixed(1)} КБ при q${q} больше буфера платы ${(caps.maxPayload / 1024).toFixed(0)} КБ — пропущен`);
+      overWarn = true;
+      continue;
+    }
+    overWarn = false;
+    // потолок q: опустился — запомнить; кадр заметно меньше буфера — понемногу вверх, к q из настроек (или к потолку
+    // адаптивного качества)
+    quality = payload.length < 0.8 * caps.maxPayload ? Math.min(ctl ? ctl.q : qMax, q + 1) : q;
+    acc.q = q;
+    // поворот или «Разрешение кадра» сменились, пока кодировали
+    if (work.width !== espd.scaledSrc(caps.width, rect.s) || work.height !== espd.scaledSrc(caps.height, rect.s)) continue;
+    const fid = capFid, full = rect.w === work.width && rect.h === work.height, sentCaps = caps;
+    capFid = (capFid + 1) & 0xffff;
+    const seq = full ? ++fullSeq : 0;
+    if (full && rect.key !== fullKey) { fullKey = rect.key; fullFrom = seq; barsKey = null; }
+    const ack = link.waitAck(fid, 2000);  // до отправки: ACK может прийти раньше, чем закончится sendFrame
+    // FRAME: w×h — пиксели payload, (x, y) — место на экране платы (полоса fit при растяжении 2^s — x << s)
+    const sx = rect.s === espd.FRAME_SCALE_3_2 ? 0 : rect.x << rect.s, sy = rect.s === espd.FRAME_SCALE_3_2 ? 0 : rect.y << rect.s;
+    try { acc.bytes += await link.sendFrame(fid, payload, rect.w, rect.h, espd.ENC_JPEG, rect.s, sx, sy); }
+    catch (e) { log(`отправка: ${e.message}`); redo = true; continue; }
+    const t3 = performance.now();
+    ack.then((st) => {
+      if (st === espd.ACK_OK) {
+        if (full && fullKey === rect.key && seq >= fullFrom && sentCaps === caps) { barsKey = rect.key; barsCaps = sentCaps; }
+      } else if (fid === lastFid && st !== espd.ACK_DECODE_ERROR) { redo = true; frameWake?.(); }
+    });
+    capT.set(fid, t0);
+    lastFid = fid;
+    lastSend = t0;
+    // превью — после отправки, вне критического пути
+    outCtx.imageSmoothingEnabled = false;
+    outCtx.drawImage(work, 0, 0, out.width, out.height);
+    acc.sent++; acc.render += tr - t0; acc.enc += t1 - tr; acc.encW += encMs; acc.send += t3 - t1;
+    acc.refit += tries - 1; acc.px += rect.w * rect.h; acc.rect = rect;
+  }
+}
+
+/** Почему fps такой — по отчёту за секунду (строка с переводом или ""). Плата — decode_us из ACK (декод + вывод
+ *  по SPI); канал — время в writer.write (USB) и ожидание окна ACK; ACK долго — плата держит ответ или медленно
+ *  принимает (подробно — «Подключение → Замер канала»). */
+function bottleneck(acc, dt, ackFps, decMs, devLoad, lat) {
+  if (!acc.sent || !running) return "";
+  const kb = acc.bytes / acc.sent / 1024, send = acc.send / dt, wait = acc.wait / dt, want = +$("fps").value;
+  let t;
+  if (devLoad > 0.85) t = `упор в плату: декод и вывод ${decMs.toFixed(0)} мс на кадр → не больше ~${(1000 / Math.max(1, decMs)).toFixed(0)} fps; ` +
+    `поможет «Разрешение кадра» (меньше пикселей) или режим fit без полей`;
+  else if (send > 0.6) t = `упор в канал: передача кадра ~${(acc.send / acc.sent).toFixed(0)} мс (${kb.toFixed(1)} КБ, ` +
+    `${(acc.bytes / dt * 1000 / 1024).toFixed(0)} КБ/с); помогут адаптивное качество, меньшее q или разрешение кадра`;
+  else if (wait > 0.6) t = `ждём ACK: ~${lat.toFixed(0)} мс от кадра до ответа при декоде ${decMs.toFixed(0)} мс — плата медленно принимает ` +
+    `или задерживает ACK (проверьте «Подключение → Замер канала»: КБ/с и PING)`;
+  else if (ackFps >= 0.9 * want) t = `запас есть: держим «Кадров/с» = ${want}`;
+  else if (acc.idle / dt > 0.5) t = "источник присылает мало новых кадров — картинка почти не меняется";
+  else t = `ПК: масштаб ${(acc.render / acc.sent).toFixed(1)} мс, JPEG ${(acc.enc / acc.sent).toFixed(1)} мс на кадр`;
+  return `узкое место: ${t}\n`;
+}
+
+const newAcc = () => ({ sent: 0, bytes: 0, wait: 0, send: 0, render: 0, enc: 0, encW: 0, idle: 0, refit: 0, px: 0, q: 0, rect: null });
 
 function report(dt, acc, capT) {
   const acks = link.takeAcks();
@@ -1452,52 +1890,65 @@ function report(dt, acc, capT) {
   const busy = (acc.wait + acc.send) / dt;
   const avg = (xs) => (xs.length ? xs.reduce((s, v) => s + v, 0) / xs.length : 0);
   const k = Math.max(acc.sent, 1);
-  const s = link.stats;
+  const s = link.stats, r = acc.rect;
+  const strip = r && work && (r.w !== work.width || r.h !== work.height);
+  const decMs = avg(ok.map((a) => a.ack.decodeUs / 1000));
+  const devLoad = ackFps * decMs / 1000;  // доля времени, когда плата декодирует и выводит (decode_us = декод + SPI)
+  // адаптивное качество — раз в секунду: при упоре в канал q вниз, с запасом — вверх; при упоре в плату не трогает
+  if (ctl) { ctl.update(ackFps, busy, devLoad, acc.send / dt); quality = Math.min(quality, ctl.q); }
+  const scaleNote = r && r.s ? ` → плата растягивает ${r.s === espd.FRAME_SCALE_3_2 ? "×1.5" : `×${1 << r.s}`}` : "";
   $("stats").textContent =
-    `отправлено ${(acc.sent * 1000 / dt).toFixed(1)} fps, ${(acc.bytes / dt * 1000 / 1024).toFixed(0)} КБ/с, q${quality}` +
-    (work ? `, кадр ${work.width}×${work.height}` : "") + (acc.sent ? ` ~${(acc.bytes / acc.sent / 1024).toFixed(1)} КБ` : "") + "\n" +
-    `ACK ${ackFps.toFixed(1)} fps, сброшено ${acks.length - ok.length}, канал занят ${(busy * 100).toFixed(0)}%\n` +
-    `задержка ~${avg(e2e).toFixed(0)} мс (до ACK), декод ${avg(ok.map((a) => a.ack.decodeUs / 1000)).toFixed(1)} мс\n` +
+    `отправлено ${(acc.sent * 1000 / dt).toFixed(1)} fps, ${(acc.bytes / dt * 1000 / 1024).toFixed(0)} КБ/с` +
+    (acc.sent ? `, q${acc.q}${acc.q < qMax ? ` (из ${qMax}${ctl && ctl.q < qMax ? `, адаптивно ≤${ctl.q}` : ""})` : ""}, ~${(acc.bytes / acc.sent / 1024).toFixed(1)} КБ` : "") +
+    (r ? `, кадр ${r.w}×${r.h}${strip ? ` @ ${r.x},${r.y} (без полей)` : ""}${scaleNote}` : "") + "\n" +
+    `ACK ${ackFps.toFixed(1)} fps, сброшено ${acks.length - ok.length}, канал занят ${(busy * 100).toFixed(0)}%, окно ${capWindow()}\n` +
+    `задержка ~${avg(e2e).toFixed(0)} мс (от подготовки кадра до ACK), декод ${decMs.toFixed(1)} мс, плата занята ${(devLoad * 100).toFixed(0)}%\n` +
+    bottleneck(acc, dt, ackFps, decMs, devLoad, avg(e2e)) +
     `область: ${describe(region)}\n` +
-    `масштаб ${(acc.render / k).toFixed(1)} мс, JPEG ${(acc.enc / k).toFixed(1)} мс (в Worker ${(acc.encW / k).toFixed(1)}), отправка ${(acc.send / k).toFixed(1)} мс, без изменений ${acc.idle}\n` +
+    `масштаб ${(acc.render / k).toFixed(1)} мс, JPEG ${(acc.enc / k).toFixed(1)} мс (в Worker ${(acc.encW / k).toFixed(1)}` +
+    `${acc.refit ? `, перекодировано ${acc.refit}` : ""}), отправка ${(acc.send / k).toFixed(1)} мс, без новых кадров ${(acc.idle / dt * 100).toFixed(0)}%\n` +
     (s ? `плата: ${s.fps.toFixed(1)} fps, CRC ${s.crcErrors}${link.kind === "wifi" ? `, потеряно UDP ${s.udpLost}` : ""}, heap ${(s.freeHeap / 1024).toFixed(0)} КБ` : "");
   setStatus(running ? `идёт: ${ackFps.toFixed(0)} fps · ${linkLabel()}` : `плата: ${caps.width}×${caps.height} · ${linkLabel()}`, "ok");
-  const devLoad = ackFps * avg(ok.map((a) => a.ack.decodeUs)) / 1e6;  // загрузка платы декодом + выводом
-  if (ctl) quality = ctl.update(ackFps, busy, devLoad, acc.send / dt);
 }
 
 // ---------- сцены ----------
-// Страница рисует сцену (scenes.js) в sceneWork и шлёт на плату только изменившиеся области (scenes.dirtyRects).
-// Области идут конвейером, как кадры захвата: в полёте (без ACK) до sceneWindow() частей — пока плата декодирует одну,
-// по каналу уже идёт следующая. sent — что будет на экране платы, когда дойдёт всё отправленное: следующий кадр
-// сравнивается с ним, поэтому ждущие ACK области не уходят повторно. Плата выбрасывает кадр, если следом пришёл более
-// свежий (ACK DROPPED), кадр или ACK может потеряться — такая область попадает в redo, затирается в sent
-// (scenes.forgetRect) и уходит снова со свежим содержимым при следующем сравнении.
+// Страница рисует сцену (scenes.js) в sceneWork, а scenes.Presenter решает, что и как уйдёт на плату. Режим — на каждый
+// кадр по Scene.frame: покой (изменившиеся области без потерь или JPEG, досылка), движение (тик fps, одна рамка JPEG
+// и чёткий текст без потерь), видео (весь кадр), оседание (финал движения — сразу без потерь). Части идут конвейером
+// в окне sceneWindow() без ожидания ACK каждой; вытесненное (ACK DROPPED) или потерянное откатывается и уходит снова
+// со следующим кадром. Без потерь — RAW565.
+// shown — что будет на экране платы, когда дойдёт отправленное (Presenter.expected). shown = null снаружи — экран
+// неизвестен (был захват, сменился режим «Сцены как видео»): уйдёт весь.
+let sceneWork = null, sceneCtx = null, shown = null, shownCaps = null, sceneFid = 0;
+let pres = null;            // scenes.Presenter
+let sceneAcc = null;        // счётчики за секунду для отчёта и адаптации
 
-// RAW565 — без потерь, но в 4–10 раз больше JPEG. Один FRAME RAW565 — до RAW_MAX (по UART 1.5 Мбод 12 КБ ≈ 80 мс);
-// область до RAW_SPLIT уходит несколькими такими кусками (секундные лампы Nixie 15–27 КБ, катушки «Кассеты»: иначе
-// JPEG каждую секунду, и досылка не успевает), крупнее — JPEG (смена скина, весь экран, карточка уведомления).
-const RAW_MAX = 12 * 1024, RAW_SPLIT = 32 * 1024;
-// Уведомление поверх встало на место (Scene.popSettled): его области — RAW565 до RAW_POP (полоса во всю ширину — ~100 КБ,
-// по UART ~0,7 с один раз), чтобы карточка сразу была чёткой; крупнее (сменилось и остальное) — как обычно.
-const RAW_POP = 128 * 1024;
-// Движение (Scene.anim: flip, выезд уведомления, спицы «Кассеты», плавная секундная): кадры подряд, сколько успевают
-// канал и плата, но не чаще SCENE_FPS (защита ПК от пустой работы). Промежуточные кадры живут десятки мс — RAW565 только до RAW_ANIM, остальное
-// JPEG не выше ANIM_Q: меньше байт — больше кадров. Чёткость вернёт досылка RAW565, когда область затихнет.
-const RAW_ANIM = 4 * 1024, ANIM_Q = 80, SCENE_FPS = 60;
-// Ушедшее JPEG на плате с пятнами (scenes.markTiles): через JPEG_QUIET мс без изменений его плитки досылаются RAW565,
-// не дольше FIX_BUDGET мс за виток цикла (во время движения — кусками до RAW_ANIM, по одному за кадр).
-// lossy — время отправки JPEG по плиткам, живёт вместе с sent (lossyFor).
-const JPEG_QUIET = 500, FIX_BUDGET = 400;
-// Не подтвердилось: DROPPED, потеря, ошибка приёма — снова сразу; DECODE_ERROR (кадр плате не по силам) — через REDO_SLOW.
-const REDO_SLOW = 300;
-let sceneWork = null, sceneCtx = null, sent = null, sentCaps = null, sceneFid = 0, lossy = null, lossyFor = null;
-let redo = [];  // {r, at, buf}: область r забыть в sent (buf — тот же sent) не раньше at
-let sceneAcks = { ok: 0, lost: 0 };  // ACK частей сцены — для отчёта раз в секунду
-
-const sceneSize = () => (caps ? [caps.width, caps.height] : [480, 320]);
+// до подключения — экран выбранного дисплея (ландшафт): превью сцены сразу в его размере
+const sceneSize = () => (caps ? [caps.width, caps.height] : [disp.w, disp.h]);
 /** Частей сцены в полёте: две — передача следующей идёт, пока плата выводит предыдущую; у платы с одним буфером — одна. */
 const sceneWindow = () => Math.max(1, Math.min(2, caps?.rxBuffers || 2));
+
+/** Связь Presenter со страницей: кодеры, окно ACK, отправка. */
+const sceneIo = {
+  // уменьшенный кадр — всегда 4:4:4: прореженный цвет ложился бы на экран квадратами от 32 px, и фон у снежинок мигал
+  jpeg: async (rgba, w, h, q, scale) => new Uint8Array((await encodeRgba(rgba.buffer, w, h, q, 0, scale > 0 || $("j444").checked)).jpeg),
+  maxPayload: () => caps?.maxPayload ?? 24 * 1024,
+  wake: () => sceneWake(),
+  /** Дождаться места в окне и отправить часть; ACK не ждём — Presenter разберёт его, когда придёт. */
+  async send(part) {
+    const can = () => running && scene && link?.alive && caps === shownCaps;
+    if (!can()) return null;
+    const tw = performance.now(), room = await link.waitWindow(sceneWindow());
+    if (sceneAcc) sceneAcc.wait += performance.now() - tw;
+    if (!room || !can()) return null;
+    const fid = sceneFid;
+    sceneFid = (sceneFid + 1) & 0xffff;
+    const ack = link.waitAck(fid, Math.max(600, 4 * (link.latMs || 0)));  // до отправки: ACK может прийти раньше
+    try { sceneAcc.bytes += await link.sendFrame(fid, part.payload, part.w, part.h, part.enc, part.scale, part.r.x, part.r.y); }
+    catch (e) { log(`отправка: ${e.message}`); return null; }
+    return { fid, ack };
+  },
+};
 
 function sceneSleep(ms) {
   if (sceneKick) { sceneKick = false; return Promise.resolve(); }
@@ -1511,33 +1962,90 @@ function sceneSleep(ms) {
 }
 
 /** Цикл сцены на плате: рисует её, обновляет превью и при «Старт» шлёт изменения. Один на страницу: смена сцены
- *  (применили правки) подхватывается на следующем витке; scene = null (на плату вернули захват) — цикл заканчивается. */
+ *  (применили правки) подхватывается на следующем витке; scene = null (на плату вернули захват) — цикл заканчивается.
+ *  Покой — спит до срока скина (и досылки); движение — тики fps: следующий тик через 1000 / fps, опоздали больше чем
+ *  на тик — пропущенные не догоняются; окно ACK занято — ждём место и рисуем самое свежее. */
 let sceneLoopOn = false;
+// --- переход между сценами (scenes.TRANSITIONS) ---
+// Сцена на плате сменилась (источник, скин или тема): последний кадр прежней — «откуда», новая рисуется как обычно —
+// «куда», а в sceneWork уходит их смесь. Пока идёт переход, кадр — движение во весь экран (kind "transition"),
+// последний — key: Presenter сразу досылает его без потерь.
+let sceneTr = null;  // {tr, from: OffscreenCanvas, to: OffscreenCanvas, t0, until}
+
+function sceneTrFrom(was) {
+  sceneTr = null;
+  const tr = scenes.TRANSITIONS.find((x) => x.id === $("sceneTr").value);
+  if (!tr || !was || !sceneWork) return;  // на плате был захват или ничего — переходить не от чего
+  if (`${was.sourceId}|${was.skinId}|${was.themeId}` === `${scene.sourceId}|${scene.skinId}|${scene.themeId}`) return;
+  const from = new OffscreenCanvas(sceneWork.width, sceneWork.height);
+  from.getContext("2d").drawImage(sceneWork, 0, 0);
+  const t0 = Date.now();
+  sceneTr = { tr, from, to: new OffscreenCanvas(sceneWork.width, sceneWork.height), t0, until: t0 + tr.dur };
+}
+
+function sceneTrApply(W, H, at) {
+  const s = sceneTr;
+  if (!s) return;
+  if (s.from.width !== W || s.from.height !== H) { sceneTr = null; return; }  // поворот посреди перехода — без него
+  const k = Math.min(1, Math.max(0, (at - s.t0) / s.tr.dur));
+  if (k >= 1) {  // финал — сама новая сцена; key: оседание сразу
+    sceneTr = null;
+    scene.frame = { ...scene.frame, key: true };
+    return;
+  }
+  const tc = s.to.getContext("2d");
+  tc.drawImage(sceneWork, 0, 0);
+  sceneCtx.save();
+  try { s.tr.draw(sceneCtx, s.from, s.to, k, W, H); } catch (e) { log(`переход «${s.tr.name}»: ${e.message}`); sceneTr = null; }
+  sceneCtx.restore();
+  scene.frame = { next: Math.ceil(1000 / (s.tr.fps || 30)), sharp: [], key: false,
+    motion: { until: s.until, fps: s.tr.fps || 30, rect: null, kind: "transition" } };
+}
+
 async function sceneLoop() {
   if (sceneLoopOn) { sceneWake(); return; }
   sceneLoopOn = true;
-  let acc = newSceneAcc(), tRep = performance.now(), warned = false, popWas = false, anim = false;
+  let tRep = performance.now(), tick = 0, prevAt = 0, lastScale = 0;
+  sceneAcc = newSceneAcc();
   try {
     while (scene) {
       const [W, H] = sceneSize();
       if (!sceneWork || sceneWork.width !== W || sceneWork.height !== H) {
         sceneWork = new OffscreenCanvas(W, H);
         sceneCtx = sceneWork.getContext("2d", { willReadFrequently: true });
-        sent = null;
+        shown = null;
         if (!caps) { out.width = W; out.height = H; }  // плата ещё не подключена — «На плате» показывает сцену в её размере
-        if (Math.min(W, H) < 240 && !warned) { warned = true; log(`сцены рассчитаны на экран 480×320, у платы ${W}×${H} — может выглядеть плохо`); }
       }
-      // движение: кадр рисуется, когда окно ACK свободно, — на плату уходит самое свежее, а не кадр, ждавший очереди
-      if (anim && running && link?.alive && !captureLoopOn) await link.waitWindow(sceneWindow());
-      if (!scene) break;
+      if (!pres) pres = new scenes.Presenter(W, H, sceneIo);
+      else if (pres.W !== W || pres.H !== H) pres.resize(W, H);
+      const live = () => running && link?.alive && !captureLoopOn;
+      const was = scene.frame?.motion;
+      // движение: кадр рисуется, когда в окне ACK есть место, — на плату уходит самое свежее, а не кадр, ждавший очереди
+      if (was && live()) {
+        const tw = performance.now();
+        await link.waitWindow(sceneWindow());
+        sceneAcc.wait += performance.now() - tw;
+        if (!scene) break;
+      }
+      const at = performance.now();
+      if (was) {
+        sceneAcc.motionMs += at - prevAt;
+        const P = 1000 / pres.fpsFor(was);
+        if (tick && at > tick + P) sceneAcc.skipped += Math.floor((at - tick) / P);
+      }
+      prevAt = at;
+      scene.motionLevel = pres.ladder.level;
+      const scale = sceneScale(scene);
+      scene.share = (espd.scaledSrc(W, scale) * espd.scaledSrc(H, scale)) / (W * H);
+      if (scale !== lastScale) { lastScale = scale; shown = null; }  // другое разрешение — весь экран заново
+      // в движении рисуем на момент показа: кадр дойдёт до экрана примерно через половину задержки ACK
+      const lead = was && link?.latMs ? Math.min(60, link.latMs / 2) : 0;
       const t = Date.now();
-      let due = t + scene.draw(sceneCtx, W, H, t);
-      anim = scene.anim;
-      // уведомление встало на место или только что ушло (под ним снова сцена) — эти области без JPEG. Пока стоит,
-      // RAW565 до RAW_POP — только без движения рядом: иначе каждый кадр анимации шёл бы RAW565
-      const popNow = scene.popSettled(t), exact = (popNow && (!popWas || !anim)) || (popWas && !scene.popping(t));
-      popWas = popNow;
+      let due = t + scene.draw(sceneCtx, W, H, t + lead);
       toneCanvas(sceneCtx, W, H, scene.toneId);  // цвет и тон скина — прямо в кадре: их увидят и сравнение с платой, и превью
+      sceneTrApply(W, H, t + lead);  // идёт переход между сценами — кадр поверх и scene.frame движения
+      scaleCanvas(sceneCtx, W, H, scale);
+      const fr = scene.frame;
       outCtx.drawImage(sceneWork, 0, 0, out.width, out.height);  // «На плате»: сцена видна и без «Старт»
       if (running && link) {
         if (captureLoopOn) { await sleep(30); continue; }  // захват досылает последний кадр — сцена после него
@@ -1546,15 +2054,30 @@ async function sceneLoop() {
           if (!(await reconnect())) { await sleep(1000); continue; }
         }
         if (link.caps && link.caps !== caps) onRotated(link.caps);
-        if (caps !== sentCaps) { sent = null; sentCaps = caps; }  // переподключение или поворот: что на экране — неизвестно
+        if (caps !== shownCaps) { shown = null; shownCaps = caps; }  // переподключение или поворот: что на экране — неизвестно
         if (W !== caps.width || H !== caps.height) continue;  // размер экрана сменился — перерисовать под новый
-        // не подтвердилось — повторить, как подойдёт срок redo; досылка RAW565 — когда затихнут плитки, ушедшие JPEG
-        const r = await pushScene(W, H, acc, due, exact ? RAW_POP : anim ? RAW_ANIM : RAW_SPLIT, anim);
-        due = Math.min(due, r.fixAt, r.redoAt);
+        if (shown === null) pres.reset();
+        const asVideo = $("sceneJpeg").checked;  // всё — JPEG, как в трансляции экрана; без досылки и оседания
+        const t0 = performance.now();
+        const r = await pres.push(sceneCtx.getImageData(0, 0, W, H).data, fr, { jpegOnly: asVideo, q: +$("q").value, scale });
+        shown = pres.expected;
+        if (r.parts) { sceneAcc.updates++; sceneAcc.ms += performance.now() - t0; }
+        if (fr?.motion) { sceneAcc.ticks++; sceneAcc.want = fr.motion.fps; }
+        else if (r.wake < Infinity) due = Math.min(due, Date.now() + r.wake);  // досылка, повтор отката
       }
-      due = Math.max(due, t + 1000 / SCENE_FPS);  // не чаще SCENE_FPS
+      if (fr?.motion) {
+        const P = 1000 / pres.fpsFor(fr.motion), now = performance.now();
+        tick = was && tick && at - tick < P ? tick + P : at + P;  // ровная сетка тиков; отстали больше чем на тик — с нуля
+        due = Date.now() + (tick - now);
+        const end = fr.motion.until - lead;  // движение кончится раньше тика — финал (оседание) рисуем вовремя
+        if (end < due) due = Math.max(end, Date.now());
+      } else tick = 0;
       const now = performance.now();
-      if (now - tRep >= 1000) { if (running && link && scene) sceneReport(now - tRep, acc); acc = newSceneAcc(); tRep = now; }
+      if (now - tRep >= 1000) {
+        if (running && link && scene) sceneReport(now - tRep, sceneAcc);
+        sceneAcc = newSceneAcc();
+        tRep = now;
+      }
       if (scene) await sceneSleep(due - Date.now());
     }
   } finally {
@@ -1562,101 +2085,35 @@ async function sceneLoop() {
   }
 }
 
-/** Отправить изменившиеся области (не дожидаясь ACK — только свободного места в окне), затем, пока есть время до due
- *  (не дольше FIX_BUDGET, но хотя бы одну часть), дослать RAW565 затихшие области, ушедшие раньше JPEG.
- *  fixAt — когда досылать дальше, redoAt — когда повторить неподтверждённое (мс, Date.now; Infinity — нечего).
- *  rawUpTo — области до стольких байт RAW565 уходят без JPEG; anim — кадр движения (JPEG не выше ANIM_Q). */
-async function pushScene(W, H, acc, due, rawUpTo = RAW_SPLIT, anim = false) {
-  const t0 = performance.now();
-  const px = sceneCtx.getImageData(0, 0, W, H).data;
-  sent ??= new Uint8ClampedArray(px.length);  // нули с альфой 0: не совпадут ни с одним пикселем сцены — уйдёт весь экран
-  if (lossyFor !== sent) { lossy = new Float64Array(Math.ceil(W / 16) * Math.ceil(H / 16)); lossyFor = sent; redo = []; }
-  /** Сроки досылки и повтора — на любом выходе: и после неудачной отправки повтор не должен ждать минуту. */
-  const done = () => {
-    let fixAt = Infinity, redoAt = Infinity;
-    for (const t of lossy) if (t && t < fixAt) fixAt = t;
-    for (const x of redo) redoAt = Math.min(redoAt, x.at);
-    return { fixAt: fixAt + JPEG_QUIET, redoAt };
-  };
-  // неподтверждённое, чей срок подошёл, — забыть в sent: сравнение ниже отправит его снова
-  const nowR = Date.now();
-  redo = redo.filter((x) => {
-    if (x.buf !== sent) return false;
-    if (x.at > nowR) return true;
-    scenes.forgetRect(sent, W, x.r);
-    return false;
-  });
-  /** Одна часть FRAME в окно ACK; false — слать дальше нельзя (стоп, нет связи, поворот). ACK разбирается потом. */
-  const send = async (part) => {
-    if (!running || !scene || !link.alive || caps !== sentCaps) return false;
-    if (!(await link.waitWindow(sceneWindow())) || !running || !scene || caps !== sentCaps) return false;
-    const fid = sceneFid, buf = sent;
-    sceneFid = (sceneFid + 1) & 0xffff;
-    const ack = link.waitAck(fid, 2000);  // до отправки: ACK может прийти раньше, чем закончится sendFrame
-    try { acc.bytes += await link.sendFrame(fid, part.payload, part.r.w, part.r.h, part.enc, 0, part.r.x, part.r.y); }
-    catch (e) { log(`отправка: ${e.message}`); redo.push({ r: part.r, at: 0, buf }); return false; }
-    scenes.copyRect(buf, px, W, part.r);
-    scenes.markTiles(lossy, W, part.r, part.enc === espd.ENC_JPEG ? Date.now() : 0);
-    ack.then((st) => {
-      if (st === espd.ACK_OK) { sceneAcks.ok++; return; }
-      sceneAcks.lost++;
-      if (buf !== sent) return;  // экран уже неизвестен — уйдёт целиком
-      redo.push({ r: part.r, at: Date.now() + (st === espd.ACK_DECODE_ERROR ? REDO_SLOW : 0), buf });
-      sceneWake();
-    });
-    return true;
-  };
-  const q = anim ? Math.min(ANIM_Q, +$("q").value) : +$("q").value;
-  const rects = scenes.dirtyRects(px, sent, W, H);
-  if (rects.length) {
-    acc.updates++;
-    for (const r of rects) {
-      for (const part of await encodeRect(px, W, r, rawUpTo, q)) {
-        if (part.enc === espd.ENC_RAW565) acc.raw++; else acc.jpeg++;
-        if (!(await send(part))) return done();
-      }
-    }
-    acc.ms += performance.now() - t0;
-  }
-  // досылка: плитки читаются из px — там, где отправка выше не удалась, уйдёт и свежее содержимое (тоже верно)
-  const stop = Math.min(due - 30, Date.now() + FIX_BUDGET);
-  const maxPx = Math.floor(Math.min(anim ? RAW_ANIM : RAW_MAX, caps.maxPayload) / 2);
-  let n = 0;
-  for (const r of scenes.lossyRects(lossy, W, H, Date.now() - JPEG_QUIET, maxPx)) {
-    if (n && Date.now() >= stop) break;
-    if (!(await send({ r, enc: espd.ENC_RAW565, payload: scenes.rgb565(px, W, r) }))) return done();
-    acc.fix++; n++;
-  }
-  return done();
-}
-
-/** Область -> части для FRAME: до rawUpTo байт — RAW565 (кусками до RAW_MAX), крупнее — JPEG качества q; JPEG
- *  не влез в буфер платы — пополам по высоте. */
-async function encodeRect(px, W, r, rawUpTo = RAW_SPLIT, q = +$("q").value) {
-  if (r.w * r.h * 2 <= rawUpTo) {
-    return scenes.rawParts(r, Math.floor(Math.min(RAW_MAX, caps.maxPayload) / 2))
-      .map((p) => ({ r: p, enc: espd.ENC_RAW565, payload: scenes.rgb565(px, W, p) }));
-  }
-  const { jpeg } = await encodeRgba(scenes.cropRgba(px, W, r).buffer, r.w, r.h, q);
-  if (jpeg.byteLength <= caps.maxPayload || r.h <= 16) return [{ r, enc: espd.ENC_JPEG, payload: new Uint8Array(jpeg) }];
-  const h1 = Math.max(16, Math.round(r.h / 32) * 16);  // по границе плиток 16 px
-  return [...await encodeRect(px, W, { ...r, h: h1 }, rawUpTo, q), ...await encodeRect(px, W, { x: r.x, y: r.y + h1, w: r.w, h: r.h - h1 }, rawUpTo, q)];
-}
-
-const newSceneAcc = () => ({ updates: 0, raw: 0, jpeg: 0, fix: 0, bytes: 0, ms: 0 });
+const newSceneAcc = () => ({ updates: 0, bytes: 0, ms: 0, wait: 0, ticks: 0, motionMs: 0, skipped: 0, want: 30 });
 
 function sceneReport(dt, acc) {
-  link.takeAcks();  // ACK областей разобраны в waitAck — общий список не копим
-  const s = link.stats, a = sceneAcks, fps = acc.updates * 1000 / dt;
-  sceneAcks = { ok: 0, lost: 0 };
+  const acks = link.takeAcks();  // ACK частей разбирает Presenter; здесь — время декода для модели и загрузка платы
+  let decUs = 0;
+  for (const a of acks) {
+    pres.observeAck(a.ack.frameId, a.ack.decodeUs, a.ack.status);
+    if (a.ack.status === espd.ACK_OK) decUs += a.ack.decodeUs;
+  }
+  const s = link.stats, ps = pres.takeStats(), devLoad = decUs / 1000 / dt;
+  const load = Math.max(devLoad, acc.motionMs ? acc.wait / acc.motionMs : 0);
+  pres.adapt({ motionMs: acc.motionMs, ticks: acc.ticks, want: acc.want, load });
+  const L = pres.ladder, fps = acc.updates * 1000 / dt, m = ps.modes, n = ps.parts;
+  const motionFps = acc.motionMs ? acc.ticks * 1000 / acc.motionMs : 0;
+  const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
   $("stats").textContent =
-    `сцена: ${scene.source.name} · ${scene.skin.name}, тема «${scene.theme.name}», ${sceneWork.width}×${sceneWork.height}\n` +
-    `кадров с изменениями ${fps.toFixed(1)}/с, областей ${acc.raw + acc.jpeg} (RAW565 ${acc.raw}, JPEG ${acc.jpeg} q${$("q").value})` +
-    (acc.fix ? `, дослано RAW565 после JPEG ${acc.fix}` : "") + "\n" +
-    `${(acc.bytes / dt * 1000 / 1024).toFixed(1)} КБ/с, ACK OK ${a.ok}, не подтверждено ${a.lost} (уйдёт снова)` +
-    (acc.updates ? `, кадр ~${(acc.ms / acc.updates).toFixed(0)} мс` : "") + "\n" +
+    `сцена: ${scene.source.name} · ${scene.skin.name}, тема «${scene.theme.name}», ${sceneWork.width}×${sceneWork.height}` +
+    (sceneScale(scene) ? ` (кадр ${espd.scaledSrc(sceneWork.width, sceneScale(scene))}×${espd.scaledSrc(sceneWork.height, sceneScale(scene))})` : "") + "\n" +
+    `кадров с изменениями ${fps.toFixed(1)}/с: покой ${m.idle}, движение ${m.motion}, видео ${m.video}, оседание ${m.settle}; ` +
+    `частей RAW565 ${n[scenes.ENC_RAW565]}, JPEG ${n[scenes.ENC_JPEG]}` +
+    (ps.fix ? `, дослано без потерь ${ps.fix}` : "") + "\n" +
+    (acc.motionMs ? `движение: ${motionFps.toFixed(1)} из ${pres.fpsFor({ fps: acc.want })} fps, пропущено тиков ${acc.skipped}, ` +
+      `~${(ps.motionFrames ? ps.motionBytes / ps.motionFrames / 1024 : 0).toFixed(1)} КБ/кадр, ступень ${pres.step} (≤${L.fps} fps, q${L.q}${L.half ? ", ½" : ""})\n` : "") +
+    `${(acc.bytes / dt * 1000 / 1024).toFixed(1)} КБ/с, окно ${sceneWindow()}, ACK OK ${ps.ok}, откат ${ps.lost}` +
+    (ps.settleMs.length ? `, оседание ~${avg(ps.settleMs).toFixed(0)} мс` : "") +
+    `, плата занята ${(devLoad * 100).toFixed(0)}%` + (acc.updates ? `, кадр ~${(acc.ms / acc.updates).toFixed(0)} мс` : "") + "\n" +
     (s ? `плата: ${s.fps.toFixed(1)} fps, CRC ${s.crcErrors}${link.kind === "wifi" ? `, потеряно UDP ${s.udpLost}` : ""}, heap ${(s.freeHeap / 1024).toFixed(0)} КБ` : "");
-  setStatus(`идёт: сцена ${fps.toFixed(0)} fps · ${linkLabel()}`, "ok");
+  const ask = scenes.fpsClass(acc.want), slow = acc.motionMs > 700 && motionFps < 0.93 * ask;  // выбрали больше, чем тянет плата
+  setStatus(`идёт: сцена ${fps.toFixed(0)} fps${slow ? ` из ${ask} — плата не успевает` : ""} · ${linkLabel()}`, "ok");
 }
 
 // --- источник: черновик сцены (draft) отдельно от того, что на плате ---
@@ -1688,6 +2145,7 @@ async function draftLoop() {
       if (pv.width !== W || pv.height !== H) { pv.width = W; pv.height = H; }
       const pc = pv.getContext("2d", { willReadFrequently: true }), delay = draft.draw(pc, W, H);
       toneCanvas(pc, W, H, draftToneId());  // превью — как на плате, с цветом и тоном скина
+      scaleCanvas(pc, W, H, sceneScale(draft));  // … и в разрешении из настроек
       await new Promise((r) => { draftWakeFn = r; setTimeout(r, Math.max(30, delay)); });
     }
   } finally {
@@ -1786,6 +2244,7 @@ $("srcCancel").onclick = () => {
 
 function buildSceneUi() {
   const th = $("sceneTheme"), pop = !!draft.source.overlay;
+  $("sceneTrRow").hidden = pop;  // уведомления поверх — не сцена, переход к ним не относится
   th.replaceChildren(...(pop ? [new Option("как у сцены", "")] : []), ...Object.entries(scenes.THEMES).map(([id, t]) => new Option(t.name, id)));
   th.value = pop ? draft.overlay.theme : draft.themeId;
   $("popRules").hidden = $("sceneHint").hidden = !pop;
@@ -1837,7 +2296,7 @@ function buildForm(box, defs, p, own, set, themed) {
     } else if (d.type === "range") {
       el = document.createElement("span");
       const r = document.createElement("input"), v = document.createElement("b");
-      Object.assign(r, { type: "range", min: d.min, max: d.max, value: p[d.key] });
+      Object.assign(r, { type: "range", min: d.min, max: d.max, step: d.step ?? 1, value: p[d.key] });
       v.textContent = p[d.key];
       r.oninput = () => { v.textContent = r.value; set(d.key, +r.value); };
       el.append(r, " ", v);
@@ -1901,10 +2360,15 @@ $("sceneFile").onchange = async () => {
 // ---------- живые данные сцен: /api/events ----------
 // «Сейчас играет» и «Уведомления» берут данные у start_web.py (Server-Sent Events). Соединение одно и открыто, пока выбрана
 // сцена с таким источником или включены уведомления поверх изображения. Тексты уведомлений и треков в журнал не пишем.
+// Ленты по заказу (сенсоры) сервер считает, только пока их просит сцена на плате или в редакторе: список — в
+// /api/events?want=, сменился — соединение открывается заново. Источник может просить несколько лент: source.feeds
+// (по умолчанию — [source.id]).
 
 const NOTES_MAX = 50;
-let events = null, eventsErr = false;
-const live = { status: {}, media: null, cover: null, coverId: null, coverWant: null, notes: [] };
+// лента -> имя события SSE; «status» — доступность источников
+const FEEDS = { sensors: "sensors" };
+let events = null, eventsErr = false, eventsWant = "";
+const live = { status: {}, media: null, cover: null, coverId: null, coverWant: null, notes: [], feeds: {} };
 const jget = (k, d) => { try { const v = JSON.parse(store.get(k)); return v && typeof v === "object" ? v : d; } catch { return d; } };
 let seenApps = jget("espd.notify.seen", {});  // {appId: имя}: приложения, от которых приходили уведомления
 if (Array.isArray(seenApps)) seenApps = {};
@@ -1952,6 +2416,13 @@ function popEdited() {
 /** Отдать то, что накоплено по источнику id («media» или «notify»), сцене на плате (или уведомлениям поверх захвата)
  *  и черновику в редакторе, и перерисовать. */
 function feedLive(id) {
+  if (id in FEEDS) {  // ленты — как есть, в форме события (сенсоры); нет данных — undefined
+    const data = eventsErr ? undefined : live.feeds[id];
+    for (const s of [scene, draft]) s?.feed(id, data);
+    sceneWake();
+    draftWakeFn?.();
+    return;
+  }
   const status = eventsErr ? { available: false, reason: "нет связи с start_web.py" } : live.status[id];
   const known = !!status;  // пока источник не ответил, сцена показывает «Подключение…», а не «пусто»
   const data = id === "media" ? { status, media: known ? live.media : null, cover: live.cover, coverId: live.coverId }
@@ -1965,24 +2436,51 @@ function feedLive(id) {
  *  поверх изображения. */
 function syncEvents() {
   const need = overlay().on || !!scene?.source.live || ((!!draft?.source.live || !!draft?.source.overlay) && draftShown());
+  const want = need ? wantFeeds() : "";
+  const resub = need && !!events && want !== eventsWant;  // нужны другие ленты — подписаться заново (данные не теряем)
+  if (resub) { events.close(); events = null; }
   if (need && !events) {
-    events = new EventSource("/api/events");  // сам переподключается; после обрыва сервер заново шлёт снимок
-    const again = () => { renderLive(); renderNotes(); feedLive("media"); feedLive("notify"); };
-    events.onopen = () => { if (eventsErr) { eventsErr = false; again(); } };
+    eventsWant = want;
+    // сам переподключается; после обрыва сервер заново шлёт снимок
+    events = new EventSource("/api/events" + (want ? `?want=${encodeURIComponent(want)}` : ""));
+    const again = () => { renderLive(); renderNotes(); feedAll(); };
+    events.onopen = () => {
+      if (eventsErr) { eventsErr = false; again(); }
+    };
     events.onerror = () => { if (!eventsErr) { eventsErr = true; again(); } };
     for (const [name, fn] of Object.entries({ status: onStatus, media: onMedia, notify: onNote, "notify-snapshot": onSnapshot })) {
       events.addEventListener(name, (e) => { try { fn(JSON.parse(e.data)); } catch {} });
     }
-    log("события ПК: подключение к start_web.py");
+    for (const [id, name] of Object.entries(FEEDS)) events.addEventListener(name, (e) => { try { onFeed(id, JSON.parse(e.data)); } catch {} });
+    if (!resub) log("события ПК: подключение к start_web.py");
   } else if (!need && events) {
     events.close();
     events = null;
     eventsErr = false;
+    eventsWant = "";
     for (const s of [scene, noteScene]) { s?.feed("media", undefined); s?.feed("notify", undefined); }  // ни закрытой обложки, ни текстов
     live.cover?.close();
-    Object.assign(live, { status: {}, media: null, cover: null, coverId: null, coverWant: null, notes: [] });  // чужие тексты в памяти не держим
+    Object.assign(live, { status: {}, media: null, cover: null, coverId: null, coverWant: null, notes: [], feeds: {} });  // чужие тексты в памяти не держим
     renderNotes();
   }
+  for (const id in FEEDS) feedLive(id);  // сцене, только что вышедшей на плату или в редактор, — уже накопленное
+}
+
+/** Ленты, которые просят сцена на плате и показанный черновик: "sensors" или "". */
+function wantFeeds() {
+  const w = new Set();
+  for (const s of [scene, draftShown() ? draft : null]) {
+    if (!s?.source.live) continue;
+    for (const f of s.source.feeds ?? [s.sourceId]) if (f in FEEDS) w.add(f);
+  }
+  return [...w].sort().join(",");
+}
+
+function feedAll() { for (const id of ["media", "notify", ...Object.keys(FEEDS)]) feedLive(id); }
+
+function onFeed(id, d) {
+  live.feeds[id] = d && typeof d === "object" ? d : undefined;
+  feedLive(id);
 }
 
 function onStatus(d) {
@@ -2028,14 +2526,20 @@ function addNote(d) {
   const str = (v, n) => String(v ?? "").slice(0, n);
   const n = { id: String(d.id), appId: str(d.appId, 200), app: str(d.app, 80), title: str(d.title, 300), body: str(d.body, 600),
     time: +d.time || Date.now(), recv: d.initial ? 0 : Date.now() };
+  if (d.important === true) n.important = true;  // POST /api/notify с important
+  if (d.local === true) n.local = true;  // из скрипта или хука (POST /api/notify), а не из центра уведомлений
   const next = scenes.mergeNote(live.notes, n, NOTES_MAX);
   if (next === live.notes) return false;
   live.notes = next;
-  loadIcon(n.appId);
+  if (!n.local) loadIcon(n.appId);  // у скриптов значка нет
   const key = scenes.noteKey(n);
   if (!(key in seenApps)) {
-    seenApps[key] = n.app || n.appId || "Без названия";
+    seenApps[key] = n.local ? "Скрипты (/api/notify)" : n.app || n.appId || "Без названия";
     store.set("espd.notify.seen", JSON.stringify(seenApps));
+    if (n.local) {  // свои уведомления отправлены нарочно — сразу разрешены (снять можно в списке приложений)
+      allowApps.add(key);
+      store.set("espd.notify.allow", JSON.stringify([...allowApps]));
+    }
     renderApps();
   }
   return true;
@@ -2136,7 +2640,8 @@ function renderLive() {
   box.hidden = !draft?.source.live && !ov;
   if (box.hidden) return;
   paintStatus($("liveStatus"), ov ? "notify" : draft.sourceId, ov ? "● Уведомления доступны" : "● Источник доступен");
-  $("liveNotifyHint").hidden = draft.sourceId !== "notify";
+  const id = draft.sourceId;
+  $("liveNotifyHint").hidden = id !== "notify";
 }
 
 /** Блок «Уведомления»: показ поверх изображения, состояние источника, приложения. */
@@ -2270,9 +2775,28 @@ $("wifiForget").onclick = () => wifiAction(async () => {
 
 // ---------- настройки на лету ----------
 
-$("q").oninput = () => { $("qv").textContent = $("q").value; qMax = quality = +$("q").value; if (ctl) ctl.q = ctl.qMax = qMax; };
-$("adapt").onchange = () => { ctl = $("adapt").checked ? new espd.AdaptiveQuality(+$("fps").value, qMax, 40, qMax) : null; quality = qMax; };
-$("fps").onchange = () => { if (ctl) ctl.target = +$("fps").value; };
+$("disp").replaceChildren(...espd.DISPLAYS.map((d) => new Option(espd.displayName(d), d.id)));
+$("disp").onchange = () => {
+  setDisplay($("disp").value);
+  log(`дисплей: ${espd.displayName(disp)}${caps && espd.displayForSize(caps.width, caps.height) !== disp ? ` (плата сообщает ${caps.width}×${caps.height})` : ""}`);
+};
+$("q").oninput = () => {
+  $("qv").textContent = $("q").value;
+  qMax = quality = +$("q").value;
+  store.set(dispKey("q"), $("q").value);
+  if (ctl) ctl.q = ctl.qMax = qMax;
+  newFrame = true; frameWake?.();
+};
+$("scale").onchange = () => { store.set(dispKey("scale"), $("scale").value); barsReset(); newFrame = true; frameWake?.(); sceneWake(); draftWakeFn?.(); };
+$("adapt").onchange = () => { store.set(dispKey("adapt"), $("adapt").checked ? "1" : "0"); resetCtl(); };
+$("j444").onchange = () => { store.set(dispKey("j444"), $("j444").checked ? "1" : "0"); newFrame = true; frameWake?.(); };
+$("fps").addEventListener("change", () => { if (ctl) ctl.target = +$("fps").value; });
+setDisplay(store.get("espd.display") || espd.DISPLAYS[0].id);
+$("sceneJpeg").checked = store.get("espd.sceneJpeg") !== "0";
+$("sceneTr").replaceChildren(new Option("без перехода", ""), ...scenes.TRANSITIONS.map((t) => new Option(t.name, t.id)));
+{ const v = store.get("espd.sceneTr"); $("sceneTr").value = v === "none" ? "" : scenes.TRANSITIONS.some((t) => t.id === v) ? v : "tiles"; }  // по умолчанию — плиточная волна (самая дешёвая)
+$("sceneTr").onchange = () => store.set("espd.sceneTr", $("sceneTr").value || "none");
+$("sceneJpeg").onchange = () => { store.set("espd.sceneJpeg", $("sceneJpeg").checked ? "1" : "0"); shown = null; sceneWake(); };  // перерисовать весь экран в новом режиме
 for (const rot of rotSels) rot.onchange = async () => {
   const want = +rot.value;
   for (const o of rotSels) o.value = want;  // оба списка (источник «Экран» и «Настройки») показывают одно
@@ -2282,9 +2806,7 @@ for (const rot of rotSels) rot.onchange = async () => {
   if (c.rotation !== want) { log("плата не подтвердила поворот"); for (const o of rotSels) o.value = c.rotation; return; }
   if (c !== caps) onRotated(c);
 };
-$("mode").onchange = () => { newFrame = true; };
-$("scale").value = store.get("scale") || "0";
-$("scale").onchange = () => { store.set("scale", $("scale").value); newFrame = true; };
+$("mode").onchange = () => { newFrame = true; frameWake?.(); };  // fit: полоса без полей — после кадра на весь экран
 
 // ---------- начало: раздел «Подключение», источник — последний выбранный ----------
 

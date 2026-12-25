@@ -64,10 +64,47 @@ wl._handle(ackPkt(7, espd.ACK_DROPPED));
 assert.equal(await waitOk, espd.ACK_DROPPED);
 assert.equal(await waitNone, null);
 
-// ×1.5: кадр 320×213 для экрана 480×320 (как proto.scaled_src), плата растягивает пару в 3 — кадр ложится в экран
-const outLen = (n, s) => (s === espd.FRAME_SCALE_3_2 ? 3 * (n >> 1) + 2 * (n & 1) : n << s);
-assert.deepEqual([espd.scaledSrc(480, 3), espd.scaledSrc(320, 3)], [320, 213]);
-for (let n = 16; n < 600; n++) assert.ok(outLen(espd.scaledSrc(n, 3), 3) <= n, `×1.5 ${n}`);
-assert.deepEqual([0, 1, 2].map((s) => espd.scaledSrc(480, s)), [480, 240, 120]);
-assert.equal(espd.CAPS_SCALE_3_2 & 0x07, 0);  // не пересекается с битами кодировок
-console.log(`OK: ${n} векторов + CRC/адаптация + Wi-Fi + UDP-фрагменты (${uf.frames.length}) + области x/y и waitAck + ×1.5`);
+// растяжение: кадр в 2^s раз меньше экрана (как proto.scaled_src)
+assert.deepEqual([0, 1, 2].map((s) => espd.scaledSrc(240, s)), [240, 120, 60]);
+// ×1.5 (ILI9486 480×320): 320×213
+assert.deepEqual([espd.scaledSrc(480, espd.FRAME_SCALE_3_2), espd.scaledSrc(320, espd.FRAME_SCALE_3_2)], [320, 213]);
+console.log(`OK: ${n} векторов + CRC/адаптация + Wi-Fi + UDP-фрагменты (${uf.frames.length}) + области x/y и waitAck + растяжение`);
+
+// DIAG: EspdDiag (reference/proto.h) — 6 × u32 LE, затем wifi_state, buf_kb = 26 Б
+{
+  const p = new Uint8Array(26), d = new DataView(p.buffer);
+  [120, 2, 3, 850, 98304, 61440].forEach((v, i) => d.setUint32(i * 4, v, true));
+  p.set([espd.WIFI_STOPPED, 24], 24);
+  const g = espd.parseDiag(p);
+  assert.deepEqual(
+    [g.framesRx, g.decodeErrors, g.nackSent, g.rxProcPeakUs, g.minFreeHeap, g.largestBlock, g.wifiState, g.bufKb],
+    [120, 2, 3, 850, 98304, 61440, espd.WIFI_STOPPED, 24]);
+  // payload внутри пакета (не с нуля буфера): разбор по byteOffset
+  const pkt = espd.parse(espd.buildRaw(espd.DIAG, p));
+  assert.equal(espd.parseDiag(pkt.payload).largestBlock, 61440);
+  console.log("OK: DIAG");
+}
+
+// DIAG прошивки ILI9486: 10 × u32 LE (ещё счётчики UART и пик кольца), затем wifi_state, buf_kb, buf_flags, buf_largest_kb = 44 Б
+{
+  const p = new Uint8Array(44), d = new DataView(p.buffer);
+  [120, 2, 5, 6, 7, 3, 4096, 850, 98304, 61440].forEach((v, i) => d.setUint32(i * 4, v, true));
+  p.set([espd.WIFI_STOPPED, 24, 4, 60], 40);
+  const g = espd.parseDiag(p);
+  assert.deepEqual(
+    [g.framesRx, g.decodeErrors, g.uartFifoOvf, g.nackSent, g.rxProcPeakUs, g.minFreeHeap, g.largestBlock, g.wifiState, g.bufKb, g.bufLargestKb],
+    [120, 2, 5, 3, 850, 98304, 61440, espd.WIFI_STOPPED, 24, 60]);
+  console.log("OK: DIAG 44 Б");
+}
+
+// дисплеи: профиль по размеру экрана из CAPS — при любом повороте
+{
+  assert.equal(espd.displayForSize(240, 240).ctrl, "ST7789");
+  assert.equal(espd.displayForSize(480, 320).ctrl, "ILI9486");
+  assert.equal(espd.displayForSize(320, 480).ctrl, "ILI9486");
+  assert.equal(espd.displayForSize(160, 128), null);
+  assert.equal(espd.displayById("нет такого"), espd.DISPLAYS[0]);
+  assert.equal(new Set(espd.DISPLAYS.map((d) => d.id)).size, espd.DISPLAYS.length);
+  for (const d of espd.DISPLAYS) assert.ok(d.q >= 40 && d.q <= 95 && d.baud > 0 && d.usb.length, d.id);
+  console.log("OK: дисплеи");
+}

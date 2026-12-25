@@ -1,20 +1,22 @@
 // Сцены: страница сама рисует картинку (часы и др.) и шлёт на плату только изменившиеся области.
 // Источник даёт состояние, скин его рисует. Тема — общие цвета всех скинов, параметры скина — по схеме params:
 // по ней страница строит форму настроек. Устройство и план — docs/scenes.md.
-// Модуль без DOM: рисует в переданный 2D-контекст, сравнение и RGB565 — над массивами (тесты — web/tests/scenes.test.mjs).
+// Модуль без DOM: рисует в переданный 2D-контекст, сравнение и RGB565 — над массивами (тесты — web/tests/scenes.test.mjs,
+// скины часов — web/tests/skins-clock.test.mjs).
 // Живые данные (музыка, уведомления) приходят со страницы через Scene.feed; обработка обложки и фильтр уведомлений — чистые функции.
 
 const SANS = 'system-ui, "Segoe UI", -apple-system, sans-serif';
 const MONO = 'ui-monospace, Consolas, "Cascadia Mono", "Courier New", monospace';
 
-// Тёмный фон — основа: у TN-панели ILI9486 узкие углы обзора, на светлых заливках видна засветка («Бумага» — для любителей).
+// Тёмный фон — основа: на светлых заливках видна засветка («Бумага» — для любителей).
 // dim — погашенные элементы и дорожки, card — подложки (карточки flip, колбы nixie), danger — важное (значок, рамка «Важные»).
+// Все цвета — точные уровни RGB565 (exact565): плоские заливки не дизерятся и на плате ровно такие же.
 export const THEMES = {
-  night: { name: "Ночь", bg: "#000000", fg: "#ffffff", muted: "#a7aeb8", dim: "#1e2228", card: "#16191e", accent: "#ffb000", accent2: "#4cc2ff", danger: "#ff3b3b", font: SANS },
-  amber: { name: "Янтарь", bg: "#000000", fg: "#ffb000", muted: "#a86f00", dim: "#2b1c00", card: "#1a1200", accent: "#ffd27a", accent2: "#ff6a00", danger: "#ff3000", font: SANS },
-  term: { name: "Терминал", bg: "#000000", fg: "#3dff6e", muted: "#1f9e40", dim: "#06260f", card: "#04170a", accent: "#b8ffcc", accent2: "#33ccff", danger: "#ff4040", font: MONO },
-  contrast: { name: "Контраст", bg: "#000000", fg: "#ffffff", muted: "#ffff00", dim: "#333333", card: "#202020", accent: "#ffff00", accent2: "#00ffff", danger: "#ff0000", font: SANS },
-  paper: { name: "Бумага", bg: "#f2efe6", fg: "#111111", muted: "#6b6760", dim: "#d9d4c7", card: "#e4dfd2", accent: "#c0392b", accent2: "#1f5fa8", danger: "#d0021b", font: SANS },
+  night: { name: "Ночь", bg: "#000000", fg: "#ffffff", muted: "#a5aeb5", dim: "#212029", card: "#181821", accent: "#ffae00", accent2: "#4ac3ff", danger: "#ff3c39", font: SANS },
+  amber: { name: "Янтарь", bg: "#000000", fg: "#ffae00", muted: "#a56d00", dim: "#291c00", card: "#181000", accent: "#ffd37b", accent2: "#ff6900", danger: "#ff3000", font: SANS },
+  term: { name: "Терминал", bg: "#000000", fg: "#39ff6b", muted: "#219e42", dim: "#082410", card: "#001808", accent: "#b5ffce", accent2: "#31cbff", danger: "#ff4142", font: MONO },
+  contrast: { name: "Контраст", bg: "#000000", fg: "#ffffff", muted: "#ffff00", dim: "#313431", card: "#212021", accent: "#ffff00", accent2: "#00ffff", danger: "#ff0000", font: SANS },
+  paper: { name: "Бумага", bg: "#efefe7", fg: "#101010", muted: "#6b6563", dim: "#d6d3c6", card: "#e7dfce", accent: "#bd3829", accent2: "#215da5", danger: "#ce0018", font: SANS },
 };
 
 // ---------- рисование ----------
@@ -240,7 +242,8 @@ export function parseCoords(s) {
 }
 
 /** Восход, полдень и закат (мс) в календарный день момента ms в точке lat, lon (градусы; север и восток — плюс).
- *  Уравнение восхода (как у NOAA), точность — пара минут. Полярный день или ночь — {polar: "day" | "night", noon}. */
+ *  Уравнение восхода (как у NOAA), точность — пара минут. Полярный день или ночь — {polar: "day" | "night", noon}.
+ *  noonElev — высота солнца в полдень, градусы. */
 export function sunTimes(ms, lat, lon) {
   const mid = new Date(ms);
   mid.setHours(12, 0, 0, 0);
@@ -251,11 +254,11 @@ export function sunTimes(ms, lat, lon) {
   const jt = js + 0.0053 * Math.sin(M * RAD) - 0.0069 * Math.sin(2 * L * RAD);
   const dec = Math.asin(Math.sin(L * RAD) * Math.sin(23.4397 * RAD));
   const cosW = (Math.sin(-0.833 * RAD) - Math.sin(lat * RAD) * Math.sin(dec)) / (Math.cos(lat * RAD) * Math.cos(dec));
-  const toMs = (j) => Math.round((j + 2451545 - 2440587.5) * DAY), noon = toMs(jt);
-  if (cosW < -1) return { polar: "day", noon };
-  if (cosW > 1) return { polar: "night", noon };
+  const toMs = (j) => Math.round((j + 2451545 - 2440587.5) * DAY), noon = toMs(jt), noonElev = 90 - Math.abs(lat - dec / RAD);
+  if (cosW < -1) return { polar: "day", noon, noonElev };
+  if (cosW > 1) return { polar: "night", noon, noonElev };
   const w = Math.acos(cosW) / RAD / 360;
-  return { rise: toMs(jt - w), noon, set: toMs(jt + w) };
+  return { rise: toMs(jt - w), noon, set: toMs(jt + w), noonElev };
 }
 
 /** Фаза Луны на момент ms: 0 — новолуние, 0.5 — полнолуние (средний синодический месяц, точность — около суток). */
@@ -280,7 +283,7 @@ function drawMoon(c, x, y, r, p, color) {
 }
 
 // ---------- яркие цвета, аватары, полосы ----------
-// На TN-панели не «плывут» только цвета, у которых хотя бы один канал 255 (docs/display-quality.md): приглушённое —
+// Не «плывут» только цвета, у которых хотя бы один канал 255: приглушённое —
 // контуром или точками полного цвета, а не серой заливкой.
 
 const VIVID = ["#ffb000", "#4cc2ff", "#ff5a5a", "#3dff6e", "#ff6ad5", "#b18cff", "#ffe14d", "#00e5ff"];
@@ -380,15 +383,14 @@ function drawDots(c, text, x, y, pitch, color, square, off) {
 }
 
 // ---------- скины часов ----------
-// draw(c, t, p, th, W, H, mem): t — состояние источника, p — параметры (цвета уже из темы, если свои не заданы),
-// mem — память скина между кадрами (анимация flip). Вернуть число — перерисовать через столько мс. Анимация считается
-// по времени (t.now), а не по номеру кадра, и возвращает 1 — «следующий кадр как можно скорее»: страница шлёт кадры
-// подряд, сколько успевают канал и плата (не чаще «Кадров/с»), пропущенные кадры просто не видны.
+// draw(c, t, p, th, W, H, mem): t — состояние источника (clockPart: now — мс эпохи, d, H, M, S, ms), p — параметры
+// (цвета уже из темы, если свои не заданы), mem — память скина между кадрами. Анимация считается по времени (t.now),
+// а не по номеру кадра. Ответ draw — контракт движения (docs/scenes.md, «Движение — событие»):
+//   undefined — как раньше, по period(p); число — перерисовать через столько мс;
+//   { next, motion: { until, fps, rect, kind }, sharp, key } — срок в покое; идущее движение (до until, мс эпохи;
+//   rect — [x, y, w, h] экрана, null — весь экран; kind — "anim" или "transition"); области с мелким текстом (sharp) —
+//   им без потерь; key — последний кадр перехода, плата должна получить его точно. Ответ собирает reply().
 // period(p) — как часто меняется картинка без анимации: 1000 — с секундами, 60000 — без.
-
-/** Следующий кадр раньше стольких мс — это движение (Scene.anim): кадры подряд, промежуточные — JPEG. */
-export const ANIM_MS = 100;
-
 const H24 = { key: "h24", type: "bool", label: "24 часа", def: true };
 
 /** Ячейки «Инфопанели»: всё считается на странице. */
@@ -425,216 +427,1183 @@ function infoSlot(kind, t, p) {
 }
 const COORDS = { key: "coords", type: "text", label: "Широта, долгота (дробь — через точку)", def: "55.75, 37.62" };
 
+// ---------- живые сцены: общие помощники ----------
+// Для любых источников: сглаживания, переходы значений, «хронопалитра», векторные цифры «Нить», сцена 240×240 в любом
+// экране, подписи не мельче 18 px и ответ скина по контракту движения. Правила — docs/scenes.md, «Правила оформления».
+
+const TAU = Math.PI * 2;
+const SERIF = 'Georgia, "Times New Roman", serif';
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+
+// Сглаживания: доля k 0..1 -> 0..1 (за пределами 0..1 — края). Back и spring перелетают за 1 и возвращаются.
+const easeOutCubic = (k) => 1 - (1 - clamp(k)) ** 3;
+const easeInOutCubic = (k) => { k = clamp(k); return k < 0.5 ? 4 * k ** 3 : 1 - (2 - 2 * k) ** 3 / 2; };
+const easeOutBack = (k) => { k = clamp(k) - 1; return 1 + 2.70158 * k ** 3 + 1.70158 * k ** 2; };
+/** Затухающая пружина: перелёт ~10 % и пара колебаний; к k = 1 — на месте. */
+const spring = (k) => (k <= 0 ? 0 : k >= 1 ? 1 : 1 - Math.exp(-7 * k) * Math.cos(9 * k));
+/** Падение с отскоками. */
+function easeOutBounce(k) {
+  k = clamp(k);
+  const n = 7.5625, d = 2.75;
+  if (k < 1 / d) return n * k * k;
+  if (k < 2 / d) return n * (k -= 1.5 / d) * k + 0.75;
+  if (k < 2.5 / d) return n * (k -= 2.25 / d) * k + 0.9375;
+  return n * (k -= 2.625 / d) * k + 0.984375;
+}
+
+/** Детерминированный «случай» 0..1 от целого: звёзды, окна, частицы не прыгают между кадрами. */
+function hash01(n) {
+  let x = Math.imul((n | 0) ^ 0x9e3779b9, 0x85ebca6b);
+  x ^= x >>> 13; x = Math.imul(x, 0xc2b2ae35); x ^= x >>> 16;
+  return (x >>> 0) / 4294967296;
+}
+
+/** Переход значения v под ключом key в mem: при смене запоминает прежнее (p) и момент (t0, мс эпохи).
+ *  Первый кадр — без перехода (t0 = −∞); часы пошли назад — переход забывается. */
+function track(mem, key, v, now) {
+  const m = (mem[key] ??= { v, p: v, t0: -Infinity });
+  if (m.t0 > now) m.t0 = -Infinity;
+  if (m.v !== v) { m.p = m.v; m.v = v; m.t0 = now; }
+  return m;
+}
+/** Доля 0..1 перехода m длительностью dur мс после задержки delay. */
+const prog = (m, now, dur, delay = 0) => clamp((now - m.t0 - delay) / dur);
+/** Переход m ещё идёт или ждёт задержки — движение для reply ({from, until, rect}), иначе null. */
+const moving = (m, now, dur, delay, rect, extra) => (m.t0 + delay + dur > now ? { from: m.t0 + delay, until: m.t0 + delay + dur, rect, ...extra } : null);
+
+// ---------- цвет: свечения, затухания и небо ----------
+// На IPS-панели ST7789 приглушённые цвета, свечение и переходы видны как есть; плавные переходы в RGB565
+// сглаживает дизеринг при отправке (rgb565). Акценты всё равно лучше насыщенные: на 1,3" издали читается цвет, а не оттенок.
+
+const hex = (a) => `#${a.map((v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, "0")).join("")}`;
+/** Тот же оттенок на полной яркости: один канал 255. */
+const vivid = (h) => { const x = rgb(h), m = Math.max(...x, 1); return hex(x.map((v) => (v * 255) / m)); };
+// Плата выводит 555 (CAPS_555 в espd.js): у зелёного тоже 5 бит. Тогда точные цвета, RAW565 и дизер обложек — на сетке
+// 555, а RAW565 — без дизера (каждый пиксель — ближайший уровень). Ставит страница по CAPS платы
+let board555 = false;
+export function setBoard555(on) { board555 = !!on; }
+export const isBoard555 = () => board555;
+
+/** Ближайший точный цвет RGB565 (R и B — (l << 3) | (l >> 2), G — (l << 2) | (l >> 4)): плоская заливка таким цветом
+ *  не дизерится — на плате ровно она, плитки не «шумят» и не уходят зря. Для заливок; градиенты и свечение — как есть. */
+function exact565(h) {
+  const [r, g, b] = rgb(h), q = (v, bits) => {
+    const l = Math.round((v * ((1 << bits) - 1)) / 255);
+    return bits === 5 ? (l << 3) | (l >> 2) : (l << 2) | (l >> 4);
+  };
+  return hex([q(r, 5), q(g, board555 ? 5 : 6), q(b, 5)]);
+}
+
+/** Градиент: kind — "Linear" | "Radial" | "Conic", args — как у createXGradient, stops — [[доля, цвет]].
+ *  Контекст без градиентов (заглушки в тестах) получает последний цвет. */
+function grad(c, kind, args, stops) {
+  const make = c[`create${kind}Gradient`];
+  if (typeof make !== "function") return stops[stops.length - 1][1];
+  const g = make.apply(c, args);
+  for (const [o, col] of stops) g.addColorStop(clamp(o), col);
+  return g;
+}
+const dash = (c, seg) => c.setLineDash?.(seg);
+
+// ---------- «хронопалитра»: акцент следует за небом ----------
+
+const HOME = { lat: 55.75, lon: 37.62 };  // без координат — Москва, как у COORDS по умолчанию
+
+/** Солнце в момент ms в точке co ({lat, lon}; null — Москва): e — «высота» −1..1 (0 — горизонт, 1 — полдень,
+ *  −1 — середина ночи), f — доля светового дня (ночью и в полярный день null), s — sunTimes. */
+export function solar(ms, co = null) {
+  const { lat, lon } = co || HOME, s = sunTimes(ms, lat, lon);
+  if (s.polar) return { e: s.polar === "day" ? 0.6 : -0.6, f: null, s };
+  if (ms >= s.rise && ms <= s.set) { const f = (ms - s.rise) / (s.set - s.rise); return { e: Math.sin(Math.PI * f), f, s }; }
+  const a = ms > s.set ? s.set : sunTimes(ms - DAY, lat, lon).set ?? s.set - DAY;
+  const b = ms > s.set ? sunTimes(ms + DAY, lat, lon).rise ?? s.rise + DAY : s.rise;
+  return { e: -Math.sin(Math.PI * clamp((ms - a) / (b - a))), f: null, s };
+}
+
+const SKY_KEYS = [  // высота солнца, акцент, парный акцент
+  [-1, "#5a4bff", "#00d8ff"],    // ночь — индиго
+  [-0.3, "#8c4bff", "#00d8ff"],  // поздние сумерки — фиолет
+  [-0.1, "#ff3d8e", "#8c5cff"],  // синий час — роза
+  [0, "#ff5a1e", "#ff3d8e"],     // восход и закат — киноварь
+  [0.22, "#ff9000", "#ff4a4a"],  // золотой час
+  [0.5, "#ffb000", "#00ccff"],   // день — золото, парный — небо
+  [1, "#ffb000", "#00ccff"],
+];
+const chronoMemo = new Map();
+
+/** «Хронопалитра»: акцент по высоте солнца — индиго ночью, роза в сумерки, золото днём. co — {lat, lon} или null
+ *  (Москва). {acc, acc2, night: 0..1 — насколько темно, e — высота солнца}. Цвета насыщенные (один канал 255);
+ *  пересчёт раз в 20 с. Приборные сцены (ВЛИ, лампы, радар) держат свой физический цвет. */
+export function chrono(ms, co = null) {
+  const key = `${Math.floor(ms / 20000)}|${co ? `${co.lat},${co.lon}` : ""}`;
+  let v = chronoMemo.get(key);
+  if (v) return v;
+  const { e } = solar(ms, co);
+  let i = 0;
+  while (i < SKY_KEYS.length - 2 && e > SKY_KEYS[i + 1][0]) i++;
+  const [e0, a0, b0] = SKY_KEYS[i], [e1, a1, b1] = SKY_KEYS[i + 1], k = clamp((e - e0) / (e1 - e0));
+  v = { e, acc: exact565(vivid(mix(a0, a1, k))), acc2: exact565(vivid(mix(b0, b1, k))), night: clamp(-e / 0.3) };
+  if (chronoMemo.size > 64) chronoMemo.clear();
+  chronoMemo.set(key, v);
+  return v;
+}
+
+/** Параметр «Цвета»: по небу (хронопалитра) или тема и свои цвета скина. */
+const PALETTE = { key: "palette", type: "select", label: "Цвета", options: [["sky", "по небу (хронопалитра)"], ["theme", "тема и свои"]], def: "sky" };
+
+/** Цвета живой сцены: ink — главный (цифры: свой или темы), acc и acc2 — акценты. «По небу» — акценты из хронопалитры
+ *  (координаты — p.coords, если есть), иначе — p.accent, p.accent2 и тема. Все — точные цвета RGB565. */
+function tones(p, th, now) {
+  const ink = exact565(p.color || th.fg);
+  if (p.palette === "sky") { const s = chrono(now, parseCoords(p.coords)); return { ink, acc: s.acc, acc2: s.acc2, night: s.night }; }
+  return { ink, acc: exact565(p.accent || th.accent), acc2: exact565(p.accent2 || th.accent2), night: 0 };
+}
+/** Страница под нагрузкой просит меньше движения (p.$motion = "reduced"): без вечного движения, не чаще 15 кадров/с. */
+const reduced = (p) => p.$motion === "reduced";
+
+// ---------- сцена, подписи, даты ----------
+
+/** Сцена в квадрате size×size по центру экрана W×H: масштаб, сдвиг и обрезка по квадрату ставятся в контекст, дальше
+ *  рисуется в координатах квадрата. box(x, y, w, h) — тот же прямоугольник в пикселях экрана (целые, в пределах экрана): для motion.rect и sharp. */
+function stage(c, W, H, size = 240) {
+  const s = Math.min(W, H) / size, ox = (W - size * s) / 2, oy = (H - size * s) / 2;
+  c.translate(ox, oy);
+  c.scale(s, s);
+  c.beginPath(); c.rect(0, 0, size, size); c.clip();
+  const box = (x, y, w, h) => {
+    const x0 = clamp(Math.floor(ox + x * s), 0, W - 1), y0 = clamp(Math.floor(oy + y * s), 0, H - 1);
+    const x1 = clamp(Math.ceil(ox + (x + w) * s), x0 + 1, W), y1 = clamp(Math.ceil(oy + (y + h) * s), y0 + 1, H);
+    return [x0, y0, x1 - x0, y1 - y0];
+  };
+  return { s, box };
+}
+
+/** Подпись, (x, y) — базовая линия: первый из вариантов texts (от длинного к короткому), что влезает в maxW кеглем px;
+ *  не влез ни один — последний, кегль меньше, но не ниже min (на 261 ppi мельче 18 px не читается), дальше — многоточие.
+ *  Возвращает ширину. */
+function label(c, th, texts, x, y, px, color, { weight = 600, fam = th.font, align = "center", maxW = 220, min = 18, italic = false } = {}) {
+  const set = (q) => { c.font = `${italic ? "italic " : ""}${weight} ${Math.max(6, Math.round(q))}px ${fam}`; };
+  const list = (Array.isArray(texts) ? texts : [texts]).map((s) => clean(s)).filter(Boolean);
+  if (!list.length) return 0;
+  set(px);
+  let s = list.find((v) => c.measureText(v).width <= maxW);
+  if (s === undefined) {
+    s = list[list.length - 1];
+    set(Math.max(Math.min(min, px), Math.floor(px * maxW / c.measureText(s).width)));
+    s = ellipsize(c, s, maxW);
+  }
+  c.fillStyle = color; c.textAlign = align;
+  c.fillText(s, x, y);
+  return c.measureText(s).width;
+}
+
+const WD = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
+const WD2 = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+const MON = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const MON3 = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+/** Дата вариантами от длинного к короткому — для label. */
+const dateLines = (d) => [`${WD[d.getDay()]}, ${d.getDate()} ${MON[d.getMonth()]}`, `${WD2[d.getDay()]}, ${d.getDate()} ${MON[d.getMonth()]}`,
+  `${d.getDate()} ${MON[d.getMonth()]}`, `${d.getDate()} ${MON3[d.getMonth()]}`];
+
+// ---------- ответ скина: контракт движения ----------
+// Движение — событие (смена минуты, переворот цифры: 0,4–1,2 с), в покое не меняется почти ничего. Движущееся — в одной
+// компактной рамке на весь переход, мелкий текст — вне её и в sharp. Вечное движение (until = Infinity) — только там,
+// где оно и есть смысл скина (Рой, Прилив), и небольшое: до ~25 % экрана, не чаще 30 кадров/с.
+
+const toSec = (now) => 1000 - (now % 1000) + 10;    // чуть позже границы секунды
+const toMin = (now) => 60000 - (now % 60000) + 10;  // … и минуты
+const unionBox = (a, b) => {
+  if (!a || !b) return null;
+  const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
+  return [x, y, Math.max(a[0] + a[2], b[0] + b[2]) - x, Math.max(a[1] + a[3], b[1] + b[3]) - y];
+};
+
+/** Ответ draw: next — мс до следующей смены в покое; moves — движения {from?, until, rect, fps?, kind?} (мс эпохи,
+ *  until = Infinity — без конца; rect — [x, y, w, h] экрана, null — весь экран). Идущие сейчас и те, что начнутся до их
+ *  конца (разряды с задержкой), — один переход: одна рамка с первого кадра, до конца перехода она не сжимается.
+ *  Ждущие позже — будят раньше (next). Конец перехода — key: true (последний кадр: плате — точно). sharp — области
+ *  с мелким текстом: им — без потерь. slow — p.$motion «reduced»: не чаще 15 кадров/с. */
+function reply(mem, now, next, moves = [], { sharp = null, slow = false } = {}) {
+  const live = moves.filter((m) => m && m.until > now), on = new Set(live.filter((m) => (m.from ?? -Infinity) <= now));
+  let until = Math.max(0, ...[...on].map((m) => m.until));
+  for (let grew = on.size > 0; grew;) {
+    grew = false;
+    for (const m of live) if (!on.has(m) && m.from < until) { on.add(m); until = Math.max(until, m.until); grew = true; }
+  }
+  for (const m of live) if (!on.has(m)) next = Math.min(next, m.from - now);
+  const out = {};
+  if (on.size) {
+    let rect, fps = 0, kind = "anim";
+    for (const m of on) {
+      rect = rect === undefined ? m.rect ?? null : unionBox(rect, m.rect ?? null);
+      fps = Math.max(fps, m.fps ?? 30);
+      if (m.kind === "transition") kind = "transition";
+    }
+    const loop = until === Infinity;
+    if (!loop && mem._moving && mem._rect !== undefined) rect = unionBox(mem._rect, rect);  // рамка перехода не сжимается
+    if (mem._kind === "transition" && kind !== "transition") out.key = true;  // переход кончился, а фоновое движение идёт
+    mem._rect = rect; mem._kind = kind; mem._moving = true;
+    out.motion = { until: loop ? Infinity : Math.ceil(until), fps: slow ? Math.min(fps, 15) : fps, rect, kind };
+    if (!loop) next = Math.min(next, until - now);
+  } else if (mem._moving) { mem._moving = false; mem._rect = undefined; mem._kind = undefined; out.key = true; }
+  out.next = Math.max(1, Math.ceil(next));
+  const sh = sharp?.filter(Boolean);
+  if (sh?.length) out.sharp = sh;
+  return out;
+}
+
+// ---------- «Нить»: однолинейные векторные цифры ----------
+// Цифра — одна линия из NIT_N точек, равномерно по длине: их можно морфить точка в точку, рассыпать на частицы,
+// рисовать трубкой, проволокой или точками. Знак — NIT_W × 1 высоты, точки — [x, y] в долях высоты.
+
+const NIT_W = 0.6, NIT_N = 72;
+const NIT = (() => {
+  const arc = (cx, cy, rx, ry, a0, a1, n = 24) =>
+    Array.from({ length: n + 1 }, (_, i) => { const a = (a0 + ((a1 - a0) * i) / n) * RAD; return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)]; });
+  const raw = {
+    0: arc(0.3, 0.5, 0.28, 0.48, -90, 270, 48),
+    1: [[0.1, 0.22], [0.36, 0.02], [0.36, 0.98]],
+    2: [...arc(0.3, 0.27, 0.26, 0.25, 198, 385), [0.03, 0.98], [0.58, 0.98]],
+    3: [...arc(0.29, 0.255, 0.235, 0.235, 205, 450), ...arc(0.29, 0.735, 0.275, 0.255, -90, 160)],
+    4: [[0.46, 0.98], [0.46, 0.02], [0.02, 0.68], [0.6, 0.68]],
+    5: [[0.55, 0.02], [0.12, 0.02], [0.08, 0.47], ...arc(0.3, 0.68, 0.27, 0.3, -140, 155, 28)],
+    6: [...arc(0.33, 0.52, 0.29, 0.5, -55, -180, 18), ...arc(0.3, 0.73, 0.27, 0.25, 180, -180, 30)],
+    7: [[0.02, 0.02], [0.58, 0.02], [0.2, 0.98]],
+    8: [...arc(0.3, 0.255, 0.22, 0.23, 90, 450, 30), ...arc(0.3, 0.735, 0.27, 0.255, -90, 270, 30)],
+  };
+  raw[9] = raw[6].map(([x, y]) => [NIT_W - x, 1 - y]).reverse();
+  const resample = (pts) => {
+    const L = [0];
+    for (let i = 1; i < pts.length; i++) L.push(L[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    const tot = L[L.length - 1], out = [];
+    for (let i = 0, j = 0; i < NIT_N; i++) {
+      const s = (tot * i) / (NIT_N - 1);
+      while (j < pts.length - 2 && L[j + 1] < s) j++;
+      const k = (s - L[j]) / (L[j + 1] - L[j] || 1);
+      out.push([lerp(pts[j][0], pts[j + 1][0], k), lerp(pts[j][1], pts[j + 1][1], k)]);
+    }
+    return out;
+  };
+  return Object.fromEntries(Object.entries(raw).map(([d, pts]) => [d, resample(pts)]));
+})();
+/** Цифра между a и b (точки «Нити»), k 0..1 (пружина может выйти за 1). */
+const nitMorph = (a, b, k) => a.map((q, i) => [lerp(q[0], b[i][0], k), lerp(q[1], b[i][1], k)]);
+/** Путь цифры pts от (x, y) высотой h; sx — сжатие по ширине. */
+function nitPath(c, pts, x, y, h, sx = 1) {
+  c.beginPath();
+  pts.forEach(([px, py], i) => (i ? c.lineTo(x + px * h * sx, y + py * h) : c.moveTo(x + px * h * sx, y + py * h)));
+}
+/** Цифра линией толщиной lw, концы скруглены. */
+function nitStroke(c, pts, x, y, h, lw, color, sx = 1) {
+  nitPath(c, pts, x, y, h, sx);
+  c.lineWidth = lw; c.strokeStyle = color; c.lineCap = "round"; c.lineJoin = "round"; c.stroke();
+}
+
+// ---------- сегменты и точки поштучно ----------
+
+/** Путь одного сегмента s («a»…«g») цифры в (x, y, w, h), толщина t: шестигранники, концы сходятся в углах. */
+function segPath(c, s, x, y, w, h, t) {
+  const L = x + t / 2, R = x + w - t / 2, T = y + t / 2, M = y + h / 2, B = y + h - t / 2, g = Math.max(0.8, t * 0.14), q = t / 2;
+  const hz = (x1, x2, yy) => { c.moveTo(x1, yy); c.lineTo(x1 + q, yy - q); c.lineTo(x2 - q, yy - q); c.lineTo(x2, yy); c.lineTo(x2 - q, yy + q); c.lineTo(x1 + q, yy + q); c.closePath(); };
+  const vt = (xx, y1, y2) => { c.moveTo(xx, y1); c.lineTo(xx + q, y1 + q); c.lineTo(xx + q, y2 - q); c.lineTo(xx, y2); c.lineTo(xx - q, y2 - q); c.lineTo(xx - q, y1 + q); c.closePath(); };
+  c.beginPath();
+  ({ a: () => hz(L + g, R - g, T), g: () => hz(L + g, R - g, M), d: () => hz(L + g, R - g, B), f: () => vt(L, T + g, M - g),
+    b: () => vt(R, T + g, M - g), e: () => vt(L, M + g, B - g), c: () => vt(R, M + g, B - g) })[s]();
+}
+
+/** Горящие клетки [col, row] строки цифр матрицей 5×7 (DOTS) от (col0, row0); шаг знака — 6 колонок. */
+function dotCells(str, col0 = 0, row0 = 0) {
+  const out = [];
+  [...str].forEach((ch, n) => DOTS[ch].split(" ").forEach((row, j) => [...row].forEach((v, i) => { if (v === "1") out.push([col0 + n * 6 + i, row0 + j]); })));
+  return out;
+}
+
+/** Время словами, как его говорят: [[текст, роль]] — роль "h" (час), "m" (минуты), "s" (служебное). 12-часовое. */
+export function timeWords(h, m) {
+  const NOM = ["", "час", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять", "десять", "одиннадцать", "двенадцать"];
+  const GEN = ["", "первого", "второго", "третьего", "четвёртого", "пятого", "шестого", "седьмого", "восьмого", "девятого", "десятого", "одиннадцатого", "двенадцатого"];
+  const N = ["", "одна", "две", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять", "десять", "одиннадцать", "двенадцать", "тринадцать",
+    "четырнадцать", "пятнадцать", "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать"];
+  const BEZ = ["", "минуты", "двух", "трёх", "четырёх", "пяти", "шести", "семи", "восьми", "девяти", "десяти", "одиннадцати", "двенадцати", "тринадцати",
+    "четырнадцати", "пятнадцати", "шестнадцати", "семнадцати", "восемнадцати", "девятнадцати", "двадцати"];
+  if (m === 0 && h === 0) return [["полночь", "h"]];
+  if (m === 0 && h === 12) return [["полдень", "h"]];
+  const h12 = h % 12 || 12, nx = (h12 % 12) + 1;
+  if (m === 0) return [["ровно", "s"], [NOM[h12], "h"]];
+  if (m === 15) return [["четверть", "m"], [GEN[nx], "h"]];
+  if (m === 30) return [["половина", "m"], [GEN[nx], "h"]];
+  if (m === 45) return [["без четверти", "m"], [NOM[nx], "h"]];
+  if (m >= 40) return [[`без ${BEZ[60 - m]}`, "m"], [NOM[nx], "h"]];
+  const num = m < 20 ? N[m] : (m < 30 ? "двадцать" : "тридцать") + (m % 10 ? ` ${N[m % 10]}` : "");
+  const a = m % 10, noun = m > 10 && m < 15 ? "минут" : a === 1 ? "минута" : a >= 2 && a <= 4 ? "минуты" : "минут";
+  return [[num, "m"], [noun, "s"], [GEN[nx], "h"]];
+}
+
+// Все скины рисуют в квадрате 240×240 (stage): экран платы — ST7789 240×240, ~261 ppi. Кегли: с одного взгляда
+// (время) — от 48 px, второстепенное — от 32 px, детали — от 18 px.
 const CLOCK_SKINS = [
   {
-    id: "big", name: "Крупные цифры",
+    // барабан: новая цифра выкатывается снизу с перелётом, перенос разряда бежит справа налево
+    id: "big", name: "Барабан",
     params: [
       H24,
-      { key: "seconds", type: "select", label: "Секунды", options: [["bar", "полоса"], ["digits", "цифры"], ["no", "нет"]], def: "bar" },
+      { key: "seconds", type: "select", label: "Секунды", options: [["bar", "шкала из 60 рисок"], ["digits", "цифры"], ["no", "нет"]], def: "bar" },
       { key: "date", type: "bool", label: "Дата", def: true },
-      { key: "blink", type: "bool", label: "Мигать двоеточием", def: true },
+      { key: "blink", type: "bool", label: "Двоеточие вспыхивает каждую секунду", def: true },
+      { key: "anim", type: "bool", label: "Новая цифра выкатывается", def: true },
       { key: "size", type: "range", label: "Размер цифр, %", min: 60, max: 100, def: 100 },
+      PALETTE, COORDS,
       { key: "color", type: "color", label: "Цвет цифр", theme: "fg" },
-      { key: "accent", type: "color", label: "Цвет даты и секунд", theme: "accent" },
+      { key: "accent", type: "color", label: "Цвет даты и секунд (тема и свои)", theme: "accent" },
     ],
     period: (p) => (p.seconds !== "no" || p.blink ? 1000 : 60000),
-    draw(c, t, p, th, W, H) {
-      const hm = `${P2(hour(t.H, p.h24))}:${P2(t.M)}`, secs = p.seconds === "digits";
-      const cy = p.date ? H * 0.42 : H * 0.48;
-      let px = fitPx(c, hm, W * 0.92 * (secs ? 0.8 : 1), H * 0.5, th, 600, true) * p.size / 100;
-      font(c, px, th, 600);
-      const wMain = digitsWidth(c, hm);
-      let wSec = 0;
-      if (secs) { font(c, px * 0.38, th, 600); wSec = digitsWidth(c, "00") + px * 0.08; font(c, px, th, 600); }
-      const x0 = Math.round((W - wMain - wSec) / 2), y = baseFor(c, cy);
-      const colon = p.blink && t.S % 2 ? th.dim : p.color;
-      drawDigits(c, hm, x0, y, (i, ch) => (ch === ":" ? colon : p.color));
-      if (secs) {
-        font(c, px * 0.38, th, 600);
-        drawDigits(c, P2(t.S), x0 + wMain + px * 0.08, y, () => p.accent);
-      }
-      if (p.date) {
-        const s = dateRu(t.d);
-        font(c, fitPx(c, s, W * 0.9, H * 0.085, th), th);
-        c.fillStyle = p.accent;
-        c.textAlign = "center";
-        c.fillText(s, Math.round(W / 2), Math.round(H * 0.8));
-      }
-      if (p.seconds === "bar") {
-        const bw = Math.round(W * 0.84), bh = Math.max(3, Math.round(H * 0.015)), bx = Math.round((W - bw) / 2), by = H - bh - Math.round(H * 0.05);
-        c.fillStyle = th.dim; c.fillRect(bx, by, bw, bh);
-        // полоса растёт непрерывно: перерисовка — когда она подросла на пиксель (~150 мс), уходит одна плитка
-        c.fillStyle = p.accent; c.fillRect(bx, by, Math.round(bw * (t.S * 1000 + (t.now % 1000)) / 60000), bh);
-        return Math.ceil(60000 / bw);
-      }
-    },
-  },
-  {
-    id: "seg", name: "7-сегмент",
-    params: [
-      H24,
-      { key: "seconds", type: "bool", label: "Секунды", def: false },
-      { key: "off", type: "bool", label: "Погашенные сегменты", def: true },
-      { key: "slant", type: "bool", label: "Наклон", def: true },
-      { key: "color", type: "color", label: "Цвет сегментов", theme: "accent" },
-    ],
-    period: (p) => (p.seconds ? 1000 : 60000),
-    draw(c, t, p, th, W, H) {
-      // ширина в долях высоты цифры: 4 цифры по 0.5, промежутки 0.12, двоеточие 0.26; секунды — вдвое меньше
-      const unit = 4 * 0.5 + 2 * 0.12 + 0.26 + (p.seconds ? 0.1 + 2 * 0.25 + 0.06 : 0);
-      const dh = Math.min(H * 0.62, (W * 0.9) / unit), dw = dh * 0.5, gap = dh * 0.12, t2 = dh * 0.13;
-      const off = p.off ? mix(th.bg, p.color, 0.1) : null;
-      let x = (W - unit * dh) / 2;
-      const y = (H - dh) / 2;
-      c.save();
-      if (p.slant) c.transform(1, 0, -0.07, 1, 0.07 * H / 2, 0);
-      const hh = P2(hour(t.H, p.h24)), mm = P2(t.M);
-      for (const [i, ch] of [...hh + mm].entries()) {
-        if (i === 2) {
-          const cx = x + dh * 0.13 - t2 / 2;
-          c.fillStyle = p.color;
-          c.fillRect(Math.round(cx), Math.round(y + dh * 0.3 - t2 / 2), Math.round(t2), Math.round(t2));
-          c.fillRect(Math.round(cx), Math.round(y + dh * 0.7 - t2 / 2), Math.round(t2), Math.round(t2));
-          x += dh * 0.26;
-        }
-        segDigit(c, +ch, x, y, dw, dh, t2, p.color, off);
-        x += dw + (i === 1 ? 0 : gap);
-      }
-      if (p.seconds) {
-        x += dh * 0.1 - gap;
-        const sh = dh * 0.5;
-        for (const ch of P2(t.S)) { segDigit(c, +ch, x, y + dh - sh, sh * 0.5, sh, t2 * 0.6, p.color, off); x += sh * 0.5 + dh * 0.06; }
-      }
-      c.restore();
-    },
-  },
-  {
-    id: "analog", name: "Аналог",
-    params: [
-      { key: "seconds", type: "bool", label: "Секундная стрелка", def: true },
-      { key: "sweep", type: "bool", label: "Плавный ход секундной", def: false },
-      { key: "numbers", type: "select", label: "Цифры", options: [["4", "12, 3, 6, 9"], ["12", "все"], ["no", "нет"]], def: "4" },
-      { key: "minutes", type: "bool", label: "Минутные метки", def: true },
-      { key: "date", type: "bool", label: "Число", def: true },
-      { key: "color", type: "color", label: "Цвет стрелок", theme: "fg" },
-      { key: "accent", type: "color", label: "Цвет секундной", theme: "accent" },
-    ],
-    period: (p) => (p.seconds ? 1000 : 60000),
-    draw(c, t, p, th, W, H) {
-      const cx = W / 2, cy = H / 2, r = Math.min(W, H) * 0.46;
-      const at = (a, rr) => [cx + Math.sin(a) * rr, cy - Math.cos(a) * rr];
-      c.lineCap = "round";
-      for (let i = 0; i < 60; i++) {
-        const big = i % 5 === 0;
-        if (!big && !p.minutes) continue;
-        const a = (i * Math.PI) / 30, l = big ? r * 0.12 : r * 0.04;
-        c.strokeStyle = big ? p.color : th.muted;
-        c.lineWidth = big ? Math.max(2, r * 0.035) : Math.max(1, r * 0.012);
-        c.beginPath(); c.moveTo(...at(a, r - l)); c.lineTo(...at(a, r)); c.stroke();
-      }
-      if (p.numbers !== "no") {
-        font(c, r * 0.17, th, 500);
-        c.fillStyle = th.muted; c.textAlign = "center";
-        for (let n = 1; n <= 12; n++) {
-          if (p.numbers === "4" && n % 3) continue;
-          const [x, y] = at((n * Math.PI) / 6, r * 0.72);
-          c.fillText(String(n), Math.round(x), baseFor(c, y));
-        }
-      }
-      if (p.date) {
-        font(c, r * 0.12, th, 500);
-        const s = String(t.d.getDate());
-        c.fillStyle = th.accent2; c.textAlign = "center";
-        c.fillText(s, Math.round(cx + r * 0.42), baseFor(c, cy));
-      }
-      const hand = (a, len, w, color, tail = 0) => {
-        c.strokeStyle = color; c.lineWidth = w;
-        c.beginPath(); c.moveTo(...at(a + Math.PI, tail)); c.lineTo(...at(a, len)); c.stroke();
-      };
-      // плавный ход: секунды с долями — стрелка движется каждый кадр, сколько успеет канал
-      const sweep = p.seconds && p.sweep, sec = t.S + (sweep ? (t.now % 1000) / 1000 : 0);
-      hand(((t.H % 12) + t.M / 60) * (Math.PI / 6), r * 0.5, Math.max(4, r * 0.075), p.color);
-      hand((t.M + (p.seconds ? sec / 60 : 0)) * (Math.PI / 30), r * 0.8, Math.max(3, r * 0.05), p.color);
-      if (p.seconds) hand(sec * (Math.PI / 30), r * 0.88, Math.max(1.5, r * 0.018), p.accent, r * 0.15);
-      c.fillStyle = p.seconds ? p.accent : p.color;
-      c.beginPath(); c.arc(cx, cy, Math.max(3, r * 0.045), 0, Math.PI * 2); c.fill();
-      return sweep ? 1 : 0;
-    },
-  },
-  {
-    id: "flip", name: "Flip",
-    params: [
-      H24,
-      { key: "date", type: "bool", label: "Дата", def: true },
-      { key: "anim", type: "bool", label: "Переворот", def: true },
-      { key: "card", type: "color", label: "Цвет карточек", theme: "card" },
-      { key: "color", type: "color", label: "Цвет цифр", theme: "fg" },
-    ],
-    period: () => 60000,
     draw(c, t, p, th, W, H, mem) {
-      const vals = [P2(hour(t.H, p.h24)), P2(t.M)];
-      const gap = W * 0.04, cw = Math.min(W * 0.42, (H * 0.68) / 1.05), ch = Math.min(H * (p.date ? 0.62 : 0.72), cw * 1.05);
-      const x0 = (W - 2 * cw - gap) / 2, y0 = (H - ch) / 2 - (p.date ? H * 0.06 : 0);
-      const DUR = 480;
-      let again = 0;
-      mem.cards ??= [];
-      vals.forEach((v, i) => {
-        const m = (mem.cards[i] ??= { v, old: v, t0: 0 });
-        if (m.v !== v) { m.old = m.v; m.v = v; m.t0 = t.now; }
-        const k = p.anim ? Math.min(1, (t.now - m.t0) / DUR) : 1;
-        if (k < 1) again = 1;  // кадры переворота подряд — сколько успеет канал
-        flipCard(c, x0 + i * (cw + gap), y0, cw, ch, m.v, m.old, k * k * (3 - 2 * k), th, p);  // плавный разгон и торможение
-      });
-      if (p.date) {
-        const s = dateRu(t.d);
-        font(c, fitPx(c, s, W * 0.9, H * 0.08, th), th);
-        c.fillStyle = th.muted; c.textAlign = "center";
-        c.fillText(s, Math.round(W / 2), Math.round(y0 + ch + H * 0.11));
+      const { box } = stage(c, W, H), now = t.now, ms = t.ms, P = tones(p, th, now), moves = [], sharp = [];
+      if (p.date) { label(c, th, dateLines(t.d), 120, 40, 20, P.acc); sharp.push(box(6, 20, 228, 28)); }
+      font(c, 100, th, 800);
+      const cw = cell(c) * 0.94, px = Math.min(110, 226 / (cw / 100 * 4 + 0.22)) * p.size / 100;
+      font(c, px, th, 800);
+      const cellW = cw * px / 100, colon = 0.22 * px, cap = c.measureText("0").actualBoundingBoxAscent;
+      const cy = 120 + (p.date ? 6 : 0) - (p.seconds !== "no" ? 8 : 0), base = Math.round(cy + cap / 2), x0 = (240 - cellW * 4 - colon) / 2;
+      const xs = [x0, x0 + cellW, x0 + 2 * cellW + colon, x0 + 3 * cellW + colon], s = P2(hour(t.H, p.h24)) + P2(t.M), roll = px * 0.9;
+      c.textAlign = "center"; c.fillStyle = P.ink;
+      for (let i = 0; i < 4; i++) {
+        const m = track(mem, `d${i}`, s[i], now), delay = (3 - i) * 90, k = prog(m, now, 640, delay), cx = xs[i] + cellW / 2;
+        if (!p.anim || k >= 1 || m.p === m.v) { c.fillText(m.v, cx, base); continue; }
+        moves.push(moving(m, now, 640, delay, box(xs[i] - 3, base - cap - 6, cellW + 6, cap + 12)));
+        c.save();
+        c.beginPath(); c.rect(xs[i] - 3, base - cap - 3, cellW + 6, cap + 6); c.clip();  // окно барабана — ровно по цифре
+        c.fillText(m.p, cx, base - roll * easeInOutCubic(k * 1.25));
+        c.fillText(m.v, cx, base + roll * (1 - easeOutBack(k)));
+        c.restore();
       }
-      return again;
+      // двоеточие: вспышка в начале секунды и затухание за полсекунды
+      const flash = p.blink && !reduced(p), f = flash && ms < 500 ? Math.exp(-ms / 240) : 0, ccx = x0 + 2 * cellW + colon / 2, r = px * 0.06 * (1 + 0.15 * f);
+      c.fillStyle = f ? mix(P.acc, "#ffffff", f * 0.75) : P.acc;
+      for (const fy of [0.28, 0.72]) { c.beginPath(); c.arc(ccx, base - cap * fy, r, 0, TAU); c.fill(); }
+      if (flash) moves.push({ from: now - ms, until: now - ms + 500, rect: box(ccx - px * 0.1, base - cap - 4, px * 0.2, cap + 8) });
+      if (p.seconds === "bar") {  // прошедшие — риски, будущие — точки, текущая — выше и цветом цифр
+        const ty = 216;
+        for (let i = 0; i < 60; i++) {
+          const x = 30 + i * 3;
+          if (i === t.S) { c.fillStyle = P.ink; c.fillRect(x, ty - 16, 2, 16); continue; }
+          c.fillStyle = P.acc;
+          if (i < t.S) c.fillRect(x, ty - 7, 2, 7);
+          else { const hh = i % 5 ? 2 : 4; c.fillRect(x, ty - hh, 2, hh); }
+        }
+      } else if (p.seconds === "digits") {
+        label(c, th, `:${P2(t.S)}`, 120, 222, 32, P.acc, { weight: 700, min: 32 });
+        sharp.push(box(76, 194, 88, 34));
+      }
+      return reply(mem, now, p.seconds !== "no" || p.blink ? toSec(now) : toMin(now), moves, { sharp, slow: reduced(p) });
     },
   },
   {
-    id: "nixie", name: "Nixie",
+    // вакуумно-люминесцентный индикатор: сегмент загорается со вспышкой, гаснет с послесвечением люминофора
+    id: "seg", name: "ВЛИ",
     params: [
       H24,
       { key: "seconds", type: "bool", label: "Секунды", def: true },
-      { key: "stack", type: "bool", label: "Видны погашенные цифры", def: true },
-      { key: "color", type: "color", label: "Цвет свечения", theme: "accent" },
+      { key: "date", type: "bool", label: "Число, месяц и день недели", def: true },
+      { key: "off", type: "bool", label: "Погашенные сегменты пунктиром", def: true },
+      { key: "slant", type: "bool", label: "Наклон", def: true },
+      { key: "mesh", type: "bool", label: "Сетка катода", def: true },
+      { key: "tint", type: "select", label: "Свечение", options: [["vfd", "бирюзовый люминофор"], ["theme", "свой цвет"]], def: "vfd" },
+      { key: "color", type: "color", label: "Свой цвет свечения", theme: "accent" },
     ],
     period: (p) => (p.seconds ? 1000 : 60000),
-    draw(c, t, p, th, W, H) {
-      const ds = P2(hour(t.H, p.h24)) + P2(t.M) + (p.seconds ? P2(t.S) : "");
-      const n = ds.length, pairs = n / 2, dot = W * 0.035;
-      const tw = Math.min((W * 0.94 - (pairs - 1) * dot) / n * 0.92, H * 0.42), tg = tw * 0.08, th2 = Math.min(H * 0.72, tw * 2.1);
-      const total = n * tw + (n - pairs) * tg + (pairs - 1) * dot;
-      let x = (W - total) / 2;
-      const y = (H - th2) / 2, glass = mix(th.bg, p.color, 0.05), edge = mix(th.bg, p.color, 0.22);
-      const px = th2 * 0.62, base = y + th2 * 0.5;
-      [...ds].forEach((d, i) => {
-        roundRect(c, x, y, tw, th2, tw * 0.4);
-        c.fillStyle = glass; c.fill();
-        c.strokeStyle = edge; c.lineWidth = 1.5; c.stroke();
-        c.strokeStyle = mix(th.bg, p.color, 0.08); c.lineWidth = 1;  // сетка-анод
-        for (let gx = x + 5; gx < x + tw - 3; gx += 6) { c.beginPath(); c.moveTo(Math.round(gx) + 0.5, y + th2 * 0.12); c.lineTo(Math.round(gx) + 0.5, y + th2 * 0.88); c.stroke(); }
-        font(c, px, th, 300, SANS);
-        c.textAlign = "center";
-        const bx = Math.round(x + tw / 2), by = baseFor(c, base);
-        if (p.stack) {
-          c.strokeStyle = mix(th.bg, p.color, 0.13); c.lineWidth = 1;
-          for (const o of "0123456789") if (o !== d) c.strokeText(o, bx, by);
+    draw(c, t, p, th, W, H, mem) {
+      // прибор светится сам: стекло всегда тёмное, при любой теме
+      const { box } = stage(c, W, H), now = t.now, ms = t.ms, moves = [], sharp = [], BG = "#000000";
+      c.fillStyle = BG; c.fillRect(0, 0, 240, 240);
+      const ON = exact565(p.tint === "theme" ? p.color : "#00ffd0"), FLASH = mix(ON, "#ffffff", 0.85), GLOW = rgba(ON, 0.75);
+      const row = p.seconds || p.date, top = row ? 30 : 72;
+      const ghost = () => { if (!p.off) return; dash(c, [1, 3]); c.lineWidth = 1; c.strokeStyle = ON; c.stroke(); dash(c, []); };
+      const lit = (col, blur) => { c.shadowColor = GLOW; c.shadowBlur = blur; c.fillStyle = col; c.fill(); c.shadowBlur = 0; };
+      // цифра посегментно: у каждого сегмента свой момент включения или выключения; движение — пока что-то вспыхивает или гаснет
+      const digit = (key, ch, x, y, w, h, thick, blur) => {
+        const on = SEG[ch] ?? "", st = (mem[key] ??= {});
+        let last = -Infinity;
+        for (const sg of "abcdefg") {
+          const want = on.includes(sg), o = (st[sg] ??= { on: want, t0: -Infinity });
+          if (o.t0 > now) o.t0 = -Infinity;
+          if (o.on !== want) { o.on = want; o.t0 = now; }
+          last = Math.max(last, o.t0);
+          const age = now - o.t0;
+          let col = null;
+          if (o.on) col = age < 60 ? FLASH : age < 260 ? mix(FLASH, ON, (age - 60) / 200) : ON;
+          else if (age < 400) { const v = Math.exp(-age / 140); if (v > 0.07) col = mix(BG, ON, v * 0.85); }
+          segPath(c, sg, x, y, w, h, thick);
+          if (col) lit(col, blur); else ghost();
         }
-        c.lineJoin = "round";
-        c.strokeStyle = mix(th.bg, p.color, 0.3); c.lineWidth = Math.max(3, px * 0.12); c.strokeText(d, bx, by);
-        c.strokeStyle = mix(th.bg, p.color, 0.6); c.lineWidth = Math.max(2, px * 0.06); c.strokeText(d, bx, by);
-        c.fillStyle = mix(p.color, "#ffffff", 0.35); c.fillText(d, bx, by);
-        x += tw;
-        if (i % 2 === 1 && i < n - 1) {
-          c.fillStyle = p.color;
-          for (const fy of [0.38, 0.62]) { c.beginPath(); c.arc(x + dot / 2, y + th2 * fy, Math.max(2, dot * 0.16), 0, Math.PI * 2); c.fill(); }
-          x += dot;
-        } else x += tg;
+        return last + 400 > now ? { from: last, until: last + 400, rect: box(x - 12, y - 6, w + 24, h + 12) } : null;
+      };
+      c.save();
+      if (p.slant) c.transform(1, 0, -0.07, 1, 0.07 * 120, 0);
+      const X = [3, 57, 128, 182];
+      [...P2(hour(t.H, p.h24)) + P2(t.M)].forEach((ch, i) => moves.push(digit(`m${i}`, ch, X[i], top, 45, 96, 11, 10)));
+      // двоеточие: с секундами горит полсекунды и гаснет с послесвечением
+      const glow = p.seconds && !reduced(p), cv = !p.seconds || ms < 500 ? 1 : glow ? Math.exp(-(ms - 500) / 140) : 0;
+      for (const cy of [top + 30, top + 66]) {
+        c.beginPath(); c.moveTo(115, cy - 6); c.lineTo(121, cy); c.lineTo(115, cy + 6); c.lineTo(109, cy); c.closePath();
+        if (cv > 0.07) lit(cv >= 1 ? ON : mix(BG, ON, cv), 8); else ghost();
+      }
+      if (glow) moves.push({ from: now - ms + 500, until: now - ms + 900, rect: box(98, top + 18, 32, 60) });
+      // нижний ряд: число.месяц и секунды (одно из двух — по центру)
+      if (row) {
+        const both = p.seconds && p.date, dx = both ? 14 : 63, sx = both ? 170 : 93;
+        if (p.date) {
+          const dd = P2(t.d.getDate()), mo = P2(t.d.getMonth() + 1);
+          [dd[0], dd[1], mo[0], mo[1]].forEach((ch, i) => moves.push(digit(`d${i}`, ch, dx + [0, 27, 64, 91][i], 148, 22, 42, 5.5, 6)));
+          c.fillStyle = ON; c.beginPath(); c.arc(dx + 57, 187, 2.6, 0, TAU); c.fill();
+        }
+        if (p.seconds) [...P2(t.S)].forEach((ch, i) => moves.push(digit(`s${i}`, ch, sx + i * 30, 148, 24, 42, 5.5, 6)));
+      }
+      c.restore();
+      // сетка катода и нити накала поверх свечения
+      if (p.mesh) {
+        const y0 = top - 4, y1 = row ? 196 : top + 100;
+        c.fillStyle = rgba(BG, 0.34);
+        for (let y = y0; y < y1; y += 3) c.fillRect(0, y, 240, 1);
+        for (let x = 0; x < 240; x += 3) c.fillRect(x, y0, 1, y1 - y0);
+        c.fillStyle = rgba(BG, 0.75);
+        for (const y of [top + 25, top + 71, ...(row ? [171] : [])]) c.fillRect(4, y, 232, 1);
+      }
+      // день недели: сегодняшний горит, остальные — точки
+      if (p.date) {
+        const today = (t.d.getDay() + 6) % 7;
+        ["пн", "вт", "ср", "чт", "пт", "сб", "вс"].forEach((n, i) => {
+          const x = 22 + i * 32.6;
+          if (i === today) { c.shadowColor = GLOW; c.shadowBlur = 8; label(c, th, n, x, 226, 18, ON, { weight: 700, maxW: 30 }); c.shadowBlur = 0; }
+          else { c.fillStyle = ON; c.fillRect(Math.round(x) - 1, 219, 2, 2); }
+        });
+        sharp.push(box(4, 206, 232, 26));
+      }
+      return reply(mem, now, p.seconds ? toSec(now) : toMin(now), moves, { sharp, slow: reduced(p) });
+    },
+  },
+  {
+    // секундная — шагом (или плавно со шлейфом), риски вспыхивают за ней; 24-часовой подциферблат с дугой дня
+    id: "analog", name: "Хронограф",
+    params: [
+      { key: "seconds", type: "bool", label: "Секундная стрелка", def: true },
+      { key: "sweep", type: "bool", label: "Плавный ход со шлейфом (движение без остановки)", def: false },
+      { key: "minutes", type: "bool", label: "Минутные метки", def: true },
+      { key: "date", type: "bool", label: "Число и день недели", def: true },
+      { key: "sub24", type: "bool", label: "24-часовой подциферблат с дугой дня", def: true },
+      PALETTE, COORDS,
+      { key: "color", type: "color", label: "Цвет стрелок и меток", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет секундной (тема и свои)", theme: "accent" },
+      { key: "accent2", type: "color", label: "Цвет светомассы и подциферблата (тема и свои)", theme: "accent2" },
+    ],
+    period: (p) => (p.seconds ? 1000 : 60000),
+    draw(c, t, p, th, W, H, mem) {
+      const { box } = stage(c, W, H), now = t.now, ms = t.ms, P = tones(p, th, now), moves = [], sharp = [], BG = th.bg;
+      const cx = 120, cy = 120, ang = (turn) => turn * TAU - Math.PI / 2, at = (a, r) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+      const sweep = p.seconds && p.sweep && !reduced(p), sec = !p.seconds ? 0 : sweep ? t.S + ms / 1000 : t.S;
+      const secNow = sec, min = t.M + (p.seconds ? secNow / 60 : 0), hr = (t.H % 12) + min / 60;
+      if (p.sub24) {  // 24 часа: полночь внизу, день — дуга, сейчас — точка
+        const sx = 120, sy = 172, sr = 19, sol = solar(now, parseCoords(p.coords));
+        const a24 = (v) => { const q = new Date(v); return ((q.getHours() + q.getMinutes() / 60) / 24) * TAU + Math.PI / 2; };
+        c.strokeStyle = P.acc2; c.lineWidth = 2.5; c.lineCap = "round";
+        if (sol.s.rise) { c.beginPath(); c.arc(sx, sy, sr, a24(sol.s.rise), a24(sol.s.set)); c.stroke(); }
+        else if (sol.s.polar === "day") { c.beginPath(); c.arc(sx, sy, sr, 0, TAU); c.stroke(); }
+        c.fillStyle = P.acc2;
+        for (let i = 0; i < 24; i++) { const a = (i / 24) * TAU; c.fillRect(Math.round(sx + Math.cos(a) * sr), Math.round(sy + Math.sin(a) * sr), 1, 1); }
+        const a = a24(now);
+        c.fillStyle = P.ink; c.beginPath(); c.arc(sx + Math.cos(a) * (sr - 6), sy + Math.sin(a) * (sr - 6), 2.5, 0, TAU); c.fill();
+      }
+      if (p.date) {  // окно числа на 3 часах, день недели на 12
+        c.strokeStyle = P.acc2; c.lineWidth = 1.5;
+        roundRect(c, 156, 107, 36, 27, 3); c.stroke();
+        label(c, th, String(t.d.getDate()), 174, 128, 20, P.ink, { weight: 700, maxW: 32 });
+        label(c, th, WD2[t.d.getDay()], 120, 74, 20, P.acc, { maxW: 40 });
+        sharp.push(box(154, 105, 40, 31), box(98, 56, 44, 24));
+      }
+      const sa = ang(sec / 60);
+      if (sweep) {  // шлейф секундной
+        const span = 70 * RAD;
+        c.fillStyle = grad(c, "Conic", [sa - span, cx, cy], [[0, rgba(P.acc, 0)], [span / TAU, rgba(P.acc, 0.32)], [span / TAU + 0.001, rgba(P.acc, 0)], [1, rgba(P.acc, 0)]]);
+        c.beginPath(); c.moveTo(cx, cy); c.arc(cx, cy, 104, sa - span, sa); c.closePath(); c.fill();
+      }
+      for (let i = 0; i < 60; i++) {  // риски вспыхивают за секундной и остывают
+        const a = ang(i / 60), behind = (secNow - i + 60) % 60, gl = p.seconds && behind < 8 ? Math.exp(-behind / 1.8) : 0;
+        if (i % 5 === 0) {
+          c.strokeStyle = gl > 0.05 ? vivid(mix(P.ink, P.acc, gl)) : P.ink; c.lineWidth = i ? 3 : 4; c.lineCap = "butt";
+          c.beginPath(); c.moveTo(...at(a, 95)); c.lineTo(...at(a, 111)); c.stroke();
+        } else if (p.minutes) {
+          c.fillStyle = gl > 0.05 ? mix(P.acc, "#ffffff", gl * 0.6) : P.acc;
+          const [x, y] = at(a, 106); c.beginPath(); c.arc(x, y, 1.1 + 1.6 * gl, 0, TAU); c.fill();
+        }
+      }
+      const hand = (a, len, wd) => {  // стрелка-скелет со светомассой
+        const ux = Math.cos(a), uy = Math.sin(a), nx = -uy, ny = ux, b = len * 0.22;
+        c.beginPath(); c.moveTo(cx - ux * 9, cy - uy * 9);
+        c.lineTo(cx + ux * b + nx * wd, cy + uy * b + ny * wd); c.lineTo(cx + ux * len, cy + uy * len);
+        c.lineTo(cx + ux * b - nx * wd, cy + uy * b - ny * wd); c.closePath();
+        c.fillStyle = BG; c.fill(); c.strokeStyle = P.ink; c.lineWidth = 2; c.lineJoin = "round"; c.stroke();
+        c.strokeStyle = P.acc2; c.lineWidth = 2.5; c.lineCap = "round";
+        c.beginPath(); c.moveTo(cx + ux * len * 0.36, cy + uy * len * 0.36); c.lineTo(cx + ux * len * 0.82, cy + uy * len * 0.82); c.stroke();
+      };
+      hand(ang(hr / 12), 60, 8.5);
+      hand(ang(min / 60), 92, 6.5);
+      if (p.seconds) {
+        c.strokeStyle = P.acc; c.lineWidth = 1.6; c.lineCap = "round";
+        c.beginPath(); c.moveTo(...at(sa, -24)); c.lineTo(...at(sa, 102)); c.stroke();
+        c.beginPath(); c.arc(...at(sa, -17), 4, 0, TAU); c.stroke();
+      }
+      c.fillStyle = p.seconds ? P.acc : P.ink; c.beginPath(); c.arc(cx, cy, 4.5, 0, TAU); c.fill();
+      c.fillStyle = BG; c.beginPath(); c.arc(cx, cy, 1.6, 0, TAU); c.fill();
+      // шаг секундной — обычная перерисовка раз в секунду (тонкая стрелка и пара рисок), плавный ход — движение без конца
+      if (sweep) moves.push({ until: Infinity, rect: box(4, 4, 232, 232) });
+      return reply(mem, now, p.seconds ? toSec(now) : toMin(now), moves, { sharp, slow: reduced(p) });
+    },
+  },
+  {
+    // настоящий перекид: верхний лепесток падает с затенением, нижний ложится и пружинит; разряды — справа налево
+    id: "flip", name: "Перекидное табло",
+    params: [
+      H24,
+      { key: "seconds", type: "bool", label: "Секунды маленькими карточками", def: true },
+      { key: "date", type: "bool", label: "Дата", def: true },
+      { key: "anim", type: "bool", label: "Переворот", def: true },
+      PALETTE, COORDS,
+      { key: "card", type: "color", label: "Цвет карточек (тема и свои)", theme: "card" },
+      { key: "color", type: "color", label: "Цвет цифр (тема и свои) и даты", theme: "fg" },
+    ],
+    period: (p) => (p.seconds ? 1000 : 60000),
+    draw(c, t, p, th, W, H, mem) {
+      const { box } = stage(c, W, H), now = t.now, moves = [], sharp = [], sky = p.palette === "sky";
+      const CARD = sky ? chrono(now, parseCoords(p.coords)).acc : exact565(p.card), INK = exact565(sky ? th.bg : p.color);
+      const hDate = p.date ? 34 : 0, hSec = p.seconds ? 56 : 0, y0 = Math.round((240 - 84 - hDate - hSec) / 2);
+      const half = (x, y, w, h, ch, bottom, s, shade, px, blank) => {
+        const hy = y + h / 2;
+        c.save();
+        c.beginPath(); c.rect(x - 1, bottom ? hy + 1 : y - 1, w + 2, h / 2); c.clip();
+        c.translate(0, hy); c.scale(1, Math.max(0.001, s)); c.translate(0, -hy);
+        c.fillStyle = shade ? mix(CARD, "#000000", shade) : CARD;
+        roundRect(c, x, y, w, h, Math.max(3, w * 0.1)); c.fill();
+        if (!blank) {
+          font(c, px, th, 800); c.textAlign = "center";
+          c.fillStyle = INK; c.fillText(ch, x + w / 2, hy + c.measureText("0").actualBoundingBoxAscent / 2);
+        }
+        c.restore();
+      };
+      const card = (key, ch, x, y, w, h, px, F, B, delay, still = false) => {
+        const m = track(mem, key, ch, now), tau = now - m.t0 - delay;
+        if (!p.anim || still || m.p === m.v || tau >= F + B) { half(x, y, w, h, m.v, 0, 1, 0, px); half(x, y, w, h, m.v, 1, 1, 0, px); return null; }
+        if (tau < 0) { half(x, y, w, h, m.p, 0, 1, 0, px); half(x, y, w, h, m.p, 1, 1, 0, px); }
+        else {
+          half(x, y, w, h, m.v, 0, 1, 0, px);  // за падающим лепестком — уже новая верхушка
+          if (tau < F) {
+            const phi = Math.PI * (tau / F) ** 1.5;  // падает с ускорением
+            half(x, y, w, h, m.p, 1, 1, 0.35 * Math.sin(phi), px);
+            if (phi < Math.PI / 2) half(x, y, w, h, m.p, 0, Math.cos(phi), 0.65 * Math.sin(phi), px);
+            else half(x, y, w, h, m.v, 1, -Math.cos(phi), 0.6 * Math.sin(phi), px);
+          } else {
+            const k = (tau - F) / B, s = 1 - 0.16 * Math.abs(Math.sin(k * TAU * 0.75)) * (1 - k);
+            half(x, y, w, h, "", 1, 1, 0.7, px, true);
+            half(x, y, w, h, m.v, 1, s, 0, px);
+          }
+        }
+        return { from: m.t0 + delay, until: m.t0 + delay + F + B, rect: box(x - 2, y - 2, w + 4, h + 4) };
+      };
+      // разряды срываются справа налево; на смене минуты секунды встают на «00» сразу — переворачиваются только минуты
+      // и успевают до следующей секунды (≤ 970 мс): у каждого перехода своя компактная рамка, между ними — точный кадр
+      const s = P2(hour(t.H, p.h24)) + P2(t.M), X = [7, 62, 128, 183];
+      for (let i = 0; i < 4; i++) moves.push(card(`c${i}`, s[i], X[i], y0, 50, 84, 66, 380, 260, (3 - i) * 110));
+      c.fillStyle = p.color;
+      for (const y of [y0 + 30, y0 + 54]) { c.beginPath(); c.arc(120, y, 3.5, 0, TAU); c.fill(); }
+      if (p.date) { label(c, th, dateLines(t.d), 120, y0 + 84 + 26, 20, p.color); sharp.push(box(6, y0 + 88, 228, 28)); }
+      if (p.seconds) {
+        const ss = P2(t.S), ys = y0 + 84 + hDate + 10;
+        moves.push(card("s0", ss[0], 89, ys, 30, 46, 36, 240, 160, 70, t.S === 0), card("s1", ss[1], 121, ys, 30, 46, 36, 240, 160, 0, t.S === 0));
+      }
+      return reply(mem, now, p.seconds ? toSec(now) : toMin(now), moves, { sharp, slow: reduced(p) });
+    },
+  },
+  {
+    // лампы ИН-14: проволочные цифры «Нить», стопка погашенных катодов, сетка анода; при смене катоды прокручиваются
+    id: "nixie", name: "Газоразрядные лампы",
+    params: [
+      H24,
+      { key: "seconds", type: "bool", label: "Неоновые точки вспыхивают каждую секунду", def: true },
+      { key: "stack", type: "bool", label: "Видны погашенные катоды", def: true },
+      { key: "date", type: "bool", label: "Дата", def: true },
+      { key: "anim", type: "bool", label: "Прокрутка катодов при смене", def: true },
+      { key: "tint", type: "select", label: "Свечение", options: [["neon", "неон"], ["theme", "свой цвет"]], def: "neon" },
+      { key: "color", type: "color", label: "Свой цвет свечения", theme: "accent" },
+    ],
+    period: (p) => (p.seconds ? 1000 : 60000),
+    draw(c, t, p, th, W, H, mem) {
+      const { box } = stage(c, W, H), now = t.now, ms = t.ms, moves = [], sharp = [], BG = "#000000";  // стекло ламп — тёмное при любой теме
+      c.fillStyle = BG; c.fillRect(0, 0, 240, 240);
+      const NEON = exact565(p.tint === "theme" ? p.color : "#ff6a00"), CORE = exact565(mix(NEON, "#ffffff", 0.72)), WIRE = exact565(mix(NEON, "#ffffff", 0.25));
+      const GLASS = exact565(mix(BG, NEON, 0.3)), MESH = exact565(mix(BG, NEON, 0.13)), DEAD = exact565(mix(BG, NEON, 0.22));
+      const s = P2(hour(t.H, p.h24)) + P2(t.M), X = [7, 61, 129, 183], ty = p.date ? 30 : 46, tw = 50, tH = 138, gh = 84, sx = 0.78, gy = ty + 30;
+      for (let i = 0; i < 4; i++) {
+        const x = X[i], gx = x + (tw - gh * NIT_W * sx) / 2;
+        c.save();  // стекло, сетка анода, блик, ножки
+        roundRect(c, x, ty, tw, tH, [25, 25, 7, 7]);
+        c.strokeStyle = GLASS; c.lineWidth = 1.2; c.stroke();
+        c.clip();
+        c.strokeStyle = MESH; c.lineWidth = 1;
+        for (let k = -tH; k < tw + tH; k += 6) {
+          c.beginPath(); c.moveTo(x + k, ty + 14); c.lineTo(x + k + tH * 0.58, ty + tH - 10); c.stroke();
+          c.beginPath(); c.moveTo(x + k, ty + tH - 10); c.lineTo(x + k + tH * 0.58, ty + 14); c.stroke();
+        }
+        c.restore();
+        c.strokeStyle = mix(BG, WIRE, 0.4); c.lineWidth = 1.5; c.lineCap = "round";
+        c.beginPath(); c.arc(x + 25, ty + 25, 19, Math.PI * 1.08, Math.PI * 1.38); c.stroke();
+        c.fillStyle = GLASS;
+        for (let q = 0; q < 4; q++) c.fillRect(x + 12 + q * 9, ty + tH + 2, 2, 7);
+        // какой катод горит: при смене — прокрутка с мерцанием
+        const m = track(mem, `n${i}`, s[i], now), delay = (3 - i) * 120, tau = now - m.t0 - delay;
+        let dig = m.v, b = 1;
+        if (p.anim && m.p !== m.v && tau < 520) {
+          if (tau < 0) dig = m.p;
+          else { const n = Math.floor(tau / 45); dig = String(Math.floor(hash01(n * 31 + i * 7 + m.t0) * 10)); b = 0.55 + 0.45 * hash01(n * 13 + i); }
+          moves.push({ from: m.t0 + delay, until: m.t0 + delay + 520, rect: box(x - 6, ty - 6, tw + 12, tH + 18) });
+        }
+        if (p.stack) for (let k = 0; k <= 9; k++) if (String(k) !== dig) nitStroke(c, NIT[k], gx, gy, gh, 1, DEAD, sx);
+        c.save();
+        c.shadowColor = NEON; c.shadowBlur = 16 * b;
+        nitStroke(c, NIT[dig], gx, gy, gh, 6, rgba(NEON, 0.5 * b), sx);
+        c.shadowBlur = 6 * b;
+        nitStroke(c, NIT[dig], gx, gy, gh, 2.8, b < 1 ? mix(BG, WIRE, b) : WIRE, sx);
+        c.shadowBlur = 0;
+        nitStroke(c, NIT[dig], gx, gy, gh, 1.2, CORE, sx);
+        c.restore();
+      }
+      // неоновые точки ИН-3: вспышка в начале секунды
+      const pulse = p.seconds && !reduced(p), pb = pulse ? (ms < 600 ? 0.3 + 0.7 * Math.exp(-ms / 380) : 0.3) : 0.65;
+      for (const y of [ty + 50, ty + 90]) {
+        c.strokeStyle = GLASS; c.lineWidth = 1; c.beginPath(); c.arc(120, y, 5.5, 0, TAU); c.stroke();
+        c.save(); c.shadowColor = NEON; c.shadowBlur = 10 * pb;
+        c.fillStyle = mix(BG, WIRE, pb); c.beginPath(); c.arc(120, y, 2.6, 0, TAU); c.fill(); c.restore();
+      }
+      if (pulse) moves.push({ from: now - ms, until: now - ms + 600, rect: box(110, ty + 40, 20, 60) });
+      if (p.date) { const y = ty + tH + 38; label(c, th, dateLines(t.d), 120, y, 20, WIRE, { weight: 500 }); sharp.push(box(6, y - 20, 228, 26)); }
+      return reply(mem, now, p.seconds ? toSec(now) : toMin(now), moves, { sharp, slow: reduced(p) });
+    },
+  },
+  {
+    // матрица 5×7, часы над минутами: при смене горящие точки перелетают дугой, лишние осыпаются, недостающие падают сверху
+    id: "matrix", name: "Пересыпание",
+    params: [
+      H24,
+      { key: "seconds", type: "select", label: "Секунды", options: [["digits", "мелкой матрицей"], ["no", "нет"]], def: "digits", compat: { row: "digits" } },
+      { key: "date", type: "bool", label: "Число, месяц и день недели", def: true },
+      { key: "off", type: "bool", label: "Погашенные точки", def: true },
+      { key: "square", type: "bool", label: "Квадратные точки", def: false },
+      { key: "anim", type: "bool", label: "Точки перелетают при смене", def: true },
+      PALETTE, COORDS,
+      { key: "color", type: "color", label: "Цвет точек (тема и свои)", theme: "accent" },
+      { key: "accent", type: "color", label: "Цвет даты и секунд (тема и свои)", theme: "fg" },
+    ],
+    period: (p) => (p.seconds !== "no" ? 1000 : 60000),
+    draw(c, t, p, th, W, H, mem) {
+      const { box } = stage(c, W, H), now = t.now, moves = [], sharp = [], secs = p.seconds !== "no";
+      const sky = p.palette === "sky" ? chrono(now, parseCoords(p.coords)) : null;
+      const MAIN = sky ? sky.acc : exact565(p.color), DATE = sky ? sky.acc2 : exact565(p.accent), SEC = exact565(sky ? th.fg : p.accent);
+      const group = (key, str, cols, rows, ox, oy, pitch, rad, col, dur, cells) => {
+        const pos = (cr) => [ox + cr[0] * pitch + pitch / 2, oy + cr[1] * pitch + pitch / 2];
+        let g = mem[key];
+        if (!g || g.t0 > now || g.oy !== oy || g.ox !== ox) g = mem[key] = { str, ox, oy, lit: new Set(cells.map(String)), parts: [], stay: [], t0: -Infinity, span: 0 };
+        if (g.str !== str) {  // разбор смены: какие точки летят, какие падают сверху, какие осыпаются
+          const nu = new Set(cells.map(String)), oldOnly = [...g.lit].filter((k) => !nu.has(k)).map((k) => k.split(",").map(Number));
+          const newOnly = cells.filter((cr) => !g.lit.has(String(cr))).sort((a, b) => a[0] - b[0]);
+          g.stay = [...g.lit].filter((k) => nu.has(k)).map((k) => k.split(",").map(Number));
+          g.parts = [];
+          for (const n of newOnly) {
+            let bi = -1, bd = Infinity;
+            oldOnly.forEach((o, i) => { if (o) { const dd = Math.hypot(o[0] - n[0], (o[1] - n[1]) * 1.3); if (dd < bd) { bd = dd; bi = i; } } });
+            if (bi >= 0) { g.parts.push({ type: "move", a: pos(oldOnly[bi]), b: pos(n), delay: oldOnly[bi][0] * 22 }); oldOnly[bi] = null; }
+            else g.parts.push({ type: "drop", b: pos(n), h: 40 + 50 * hash01(n[0] * 17 + n[1]), delay: n[0] * 22 });
+          }
+          for (const o of oldOnly) if (o) g.parts.push({ type: "fall", a: pos(o), delay: o[0] * 15, vx: (hash01(o[0] * 7 + o[1]) - 0.5) * 0.05 });
+          // срок и рамка движения: всё, что пролетят точки, падающие — до низа экрана
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, span = 0;
+          const add = (x, y) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
+          for (const q of g.parts) {
+            if (q.type === "move") { add(...q.a); add(...q.b); add(q.b[0], Math.min(q.a[1], q.b[1]) - 28); span = Math.max(span, q.delay + dur); }
+            else if (q.type === "drop") { add(...q.b); add(q.b[0], q.b[1] - q.h); span = Math.max(span, q.delay + dur); }
+            else { const ft = Math.sqrt(Math.max(0, 250 - q.a[1]) / 0.0009); add(...q.a); add(q.a[0] + q.vx * ft, 240); span = Math.max(span, q.delay + ft); }
+          }
+          g.span = span; g.rect = x0 < x1 + 1 ? box(x0 - rad - 2, y0 - rad - 2, x1 - x0 + 2 * rad + 4, y1 - y0 + 2 * rad + 4) : null;
+          g.lit = nu; g.str = str; g.t0 = now;
+        }
+        c.fillStyle = col;
+        if (p.off) for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) { const [x, y] = pos([i, j]); c.fillRect(Math.round(x), Math.round(y), 1, 1); }
+        const dot = (x, y) => {
+          if (p.square) c.fillRect(x - rad, y - rad, 2 * rad, 2 * rad);
+          else { c.beginPath(); c.arc(x, y, rad, 0, TAU); c.fill(); }
+        };
+        const tau = now - g.t0;
+        if (!p.anim || tau >= g.span) { for (const k of g.lit) dot(...pos(k.split(",").map(Number))); return null; }
+        for (const cr of g.stay) dot(...pos(cr));
+        for (const q of g.parts) {
+          const k = clamp((tau - q.delay) / dur);
+          if (q.type === "move") {
+            const e = easeInOutCubic(k), lift = Math.min(28, Math.hypot(q.b[0] - q.a[0], q.b[1] - q.a[1]) * 0.45);
+            dot(lerp(q.a[0], q.b[0], e), lerp(q.a[1], q.b[1], e) - Math.sin(Math.PI * k) * lift);
+          } else if (q.type === "drop") { if (k > 0) dot(q.b[0], q.b[1] - q.h * (1 - easeOutBounce(k))); }
+          else { const tt = Math.max(0, tau - q.delay), y = q.a[1] + 0.0009 * tt * tt; if (y < 250) dot(q.a[0] + q.vx * tt, y); }
+        }
+        return { from: g.t0, until: g.t0 + g.span, rect: g.rect };
+      };
+      const hh = P2(hour(t.H, p.h24)), mm = P2(t.M), side = p.date || secs;
+      moves.push(group("main", hh + mm, 11, 16, side ? 14 : 48, 16, 13, 5.3, MAIN, 650, [...dotCells(hh, 0, 0), ...dotCells(mm, 0, 9)]));
+      if (p.date) {
+        group("date", P2(t.d.getDate()), 11, 7, 175, 16, 5, 2.1, DATE, 380, dotCells(P2(t.d.getDate())));
+        label(c, th, MON3[t.d.getMonth()], 202, 78, 18, DATE, { maxW: 60 });
+        label(c, th, WD2[t.d.getDay()], 202, 102, 18, SEC, { maxW: 60 });
+        sharp.push(box(170, 60, 66, 48));
+      }
+      if (secs) moves.push(group("sec", P2(t.S), 11, 7, 175, 189, 5, 2.1, SEC, 380, dotCells(P2(t.S))));
+      return reply(mem, now, secs ? toSec(now) : toMin(now), moves, { sharp, slow: reduced(p) });
+    },
+  },
+  {
+    // небо по высоте солнца над силуэтом города: солнце по сезонной дуге, ночью — луна, звёзды и окна
+    id: "sun", name: "Небосвод",
+    params: [
+      H24, COORDS,
+      { key: "moon", type: "bool", label: "Луна в фазе", def: true },
+      { key: "stars", type: "bool", label: "Звёзды и падающие звёзды", def: true },
+      { key: "city", type: "bool", label: "Город с окнами", def: true },
+      PALETTE,
+      { key: "color", type: "color", label: "Цвет времени", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет восхода и заката (тема и свои)", theme: "accent" },
+      { key: "accent2", type: "color", label: "Цвет долготы дня (тема и свои)", theme: "accent2" },
+    ],
+    period: () => 1000,
+    draw(c, t, p, th, W, H, mem) {
+      const KEYS = [  // высота солнца, зенит, горизонт
+        [-1, "#000000", "#04031a"], [-0.25, "#000000", "#0d0838"], [-0.08, "#05052a", "#6a1a6a"],
+        [0, "#0d1660", "#ff5a2a"], [0.12, "#1438a0", "#ff9a3a"], [0.35, "#0a46c8", "#3aa8ff"], [1, "#0646d4", "#5cc0ff"],
+      ];
+      const { box } = stage(c, W, H), now = t.now, co = parseCoords(p.coords), sol = solar(now, co), e = sol.e, P = tones(p, th, now);
+      const moves = [], sharp = [], HZ = 146, night = e < 0.05;
+      let i = 0;
+      while (i < KEYS.length - 2 && e > KEYS[i + 1][0]) i++;
+      const k = clamp((e - KEYS[i][0]) / (KEYS[i + 1][0] - KEYS[i][0])), top = mix(KEYS[i][1], KEYS[i + 1][1], k), hor = mix(KEYS[i][2], KEYS[i + 1][2], k);
+      c.fillStyle = grad(c, "Linear", [0, 0, 0, HZ], [[0, top], [0.6, mix(top, hor, 0.35)], [1, hor]]);
+      c.fillRect(0, 0, 240, HZ);
+      const star = p.stars ? clamp(-e / 0.15) : 0;
+      if (star > 0) {  // звёзды; каждая третья мерцает — шагом раз в секунду, а не непрерывно
+        for (let n = 0; n < 48; n++) {
+          const x = Math.floor(hash01(n) * 240), y = Math.floor(hash01(n + 99) * (HZ - 30)), big = hash01(n + 7) > 0.85;
+          const a = star * (n % 3 === 0 ? 0.55 + 0.45 * Math.sin(t.S * 1.7 + n) : 1);
+          if (a < 0.15) continue;
+          c.fillStyle = rgba(n % 5 === 0 ? "#ffe9b0" : "#d8e4ff", a);
+          if (big) { c.fillRect(Math.max(0, x - 1), y, 3, 1); c.fillRect(x, Math.max(0, y - 1), 1, 3); } else c.fillRect(x, y, 1, 1);
+        }
+        // падающая звезда — событие: в половине 20-секундных окон, 0,7 с
+        if (star > 0.6) for (const sl of [Math.floor(now / 20000), Math.floor(now / 20000) + 1]) {
+          if (hash01(sl) >= 0.5) continue;
+          const t0 = sl * 20000 + Math.floor(hash01(sl + 7) * 12000), sx = 30 + hash01(sl + 1) * 140, sy = 10 + hash01(sl + 5) * 50;
+          moves.push({ from: t0, until: t0 + 700, rect: box(sx - 30, sy - 14, 106, 46) });
+          const q = (now - t0) / 700;
+          if (q < 0 || q >= 1) continue;
+          const hx = sx + q * 70, hy = sy + q * 28;
+          c.strokeStyle = grad(c, "Linear", [hx - 26, hy - 10, hx, hy], [[0, "rgba(255,255,255,0)"], [1, `rgba(255,255,255,${(1 - q).toFixed(3)})`]]);
+          c.lineWidth = 1.2; c.beginPath(); c.moveTo(hx - 26, hy - 10); c.lineTo(hx, hy); c.stroke();
+        }
+      }
+      if (sol.f != null) {  // солнце по дуге: высота в полдень — по сезону
+        const elev = sol.s.noonElev * Math.sin(Math.PI * sol.f), x = 16 + sol.f * 208, y = HZ - 15 * Math.sqrt(Math.max(0, elev)) - 2;
+        const core = mix("#ff7a2a", "#fff6d8", clamp(elev / 12));
+        c.fillStyle = grad(c, "Radial", [x, y, 4, x, y, 40], [[0, rgba(core, 0.5)], [1, rgba(core, 0)]]);
+        c.fillRect(Math.max(0, x - 40), Math.max(0, y - 40), 80, Math.min(80, HZ - Math.max(0, y - 40)));
+        c.fillStyle = core; c.beginPath(); c.arc(x, y, 9, 0, TAU); c.fill();
+      }
+      if (p.moon && e < 0.08) drawMoon(c, 196, 34, 11, moonPhase(now), "#ffefce");
+      if (p.city) {  // силуэты на горизонте, ночью окна зажигаются и гаснут
+        for (let x = 0, b = 0; x < 240; b++) {
+          const bw = Math.min(240 - x, 7 + Math.floor(hash01(b * 3 + 1) * 13)), bh = 5 + Math.floor(hash01(b * 3 + 2) ** 1.6 * 30);
+          c.fillStyle = th.bg; c.fillRect(x, HZ - bh, bw, bh + 1);
+          if (hash01(b + 300) > 0.82) c.fillRect(x + Math.floor(bw / 2), HZ - bh - 7, 1, 7);
+          if (night) {
+            c.fillStyle = "#ffc339";  // точный RGB565
+            for (let wy = HZ - bh + 3; wy < HZ - 2; wy += 4) for (let wx = x + 2; wx < x + bw - 2; wx += 3) {
+              const id = b * 997 + wx * 13 + wy, per = 6000 + hash01(id) * 20000, ph = Math.floor((now + hash01(id + 1) * per) / per);
+              if (hash01(id * 3 + ph) < 0.22 * clamp(-e / 0.05 + 0.3)) c.fillRect(wx, wy, 1, 1);
+            }
+          }
+          x += bw + (hash01(b + 50) > 0.7 ? 2 : 0);
+        }
+      }
+      c.fillStyle = P.acc; c.fillRect(0, HZ, 240, 1);
+      label(c, th, hhmm(t.d, p.h24), 120, 206, 64, P.ink, { weight: 300, maxW: 228, min: 48 });
+      if (co && sol.s.rise) {
+        const wl = label(c, th, `↑ ${hhmm(new Date(sol.s.rise), p.h24)}`, 10, 232, 20, P.acc, { align: "left", maxW: 90 });
+        const wr = label(c, th, `${hhmm(new Date(sol.s.set), p.h24)} ↓`, 230, 232, 20, P.acc, { align: "right", maxW: 90 });
+        const dl = Math.round((sol.s.set - sol.s.rise) / 60000), room = 220 - wl - wr - 12;
+        if (room >= 54) label(c, th, `${Math.floor(dl / 60)} ч ${P2(dl % 60)}`, 120, 232, 18, P.acc2, { weight: 500, maxW: room });
+      } else {
+        const msg = !co ? "Укажите координаты" : sol.s.polar === "day" ? "Полярный день" : "Полярная ночь";
+        label(c, th, msg, 120, 232, 18, P.acc2, { weight: 500 });
+      }
+      sharp.push(box(4, 214, 232, 24));
+      return reply(mem, now, night && (star > 0 || p.city) ? toSec(now) : toMin(now), moves, { sharp, slow: reduced(p) });
+    },
+  },
+  {
+    // цифры-трубки «Нить» с бликом: одна цифра перетекает в другую точка в точку, с упругим перелётом и вздутием
+    id: "mercury", name: "Ртуть",
+    params: [
+      H24,
+      { key: "seconds", type: "bool", label: "Секунды", def: true },
+      { key: "date", type: "bool", label: "Дата", def: true },
+      PALETTE, COORDS,
+      { key: "color", type: "color", label: "Цвет подписей", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет ртути (тема и свои)", theme: "accent" },
+      { key: "accent2", type: "color", label: "Цвет числа (тема и свои)", theme: "accent2" },
+    ],
+    period: (p) => (p.seconds ? 1000 : 60000),
+    draw(c, t, p, th, W, H, mem) {
+      const { box } = stage(c, W, H), now = t.now, P = tones(p, th, now), moves = [], sharp = [], HI = exact565(mix(P.acc, "#ffffff", 0.7));
+      const tube = (key, ch, x, y, h, lw, dur) => {
+        const m = track(mem, key, ch, now), k = prog(m, now, dur);
+        const pts = k >= 1 ? NIT[m.v] : nitMorph(NIT[m.p], NIT[m.v], spring(k)), sw = k < 1 ? 1 + 0.35 * Math.sin(Math.PI * Math.min(1, k * 1.4)) : 1;
+        nitStroke(c, pts, x, y, h, lw * sw, P.acc);
+        nitStroke(c, pts, x - lw * 0.12, y - lw * 0.16, h, lw * 0.3 * sw, HI);
+        const pad = lw * 0.7 + h * 0.12;
+        moves.push(moving(m, now, dur, 0, box(x - pad, y - pad, h * NIT_W + 2 * pad, h + 2 * pad)));
+      };
+      const side = p.seconds || p.date, X = side ? [20, 96] : [44, 120], s = P2(hour(t.H, p.h24)) + P2(t.M);
+      for (let i = 0; i < 4; i++) tube(`m${i}`, s[i], X[i % 2], i < 2 ? 21 : 126, 94, 13, 950);
+      if (p.seconds) { const ss = P2(t.S); tube("s0", ss[0], 176, 102, 38, 5.5, 520); tube("s1", ss[1], 205, 102, 38, 5.5, 520); }
+      if (p.date) {
+        label(c, th, String(t.d.getDate()), 203, 52, 32, P.acc2, { weight: 700, maxW: 62, min: 32 });
+        label(c, th, MON3[t.d.getMonth()], 203, 76, 18, P.ink, { weight: 500, maxW: 62 });
+        label(c, th, WD2[t.d.getDay()], 203, 214, 18, P.ink, { weight: 500, maxW: 62 });
+        sharp.push(box(170, 22, 66, 60), box(170, 196, 66, 24));
+      }
+      return reply(mem, now, p.seconds ? toSec(now) : toMin(now), moves, { sharp, slow: reduced(p) });
+    },
+  },
+  {
+    // часовая система: окольцованная планета-час, планета-минута со спутником, комета-секунда с хвостом
+    id: "orbits", name: "Орбиты",
+    params: [
+      H24,
+      { key: "digits", type: "bool", label: "Время цифрами в центре", def: true },
+      { key: "glide", type: "bool", label: "Комета-секунда плывёт", def: true },
+      { key: "date", type: "bool", label: "Число и день недели", def: true },
+      PALETTE, COORDS,
+      { key: "color", type: "color", label: "Цвет минутной планеты и цифр", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет кометы (тема и свои)", theme: "accent" },
+      { key: "accent2", type: "color", label: "Цвет часовой планеты (тема и свои)", theme: "accent2" },
+    ],
+    period: () => 1000,
+    draw(c, t, p, th, W, H, mem) {
+      const { box } = stage(c, W, H), now = t.now, ms = t.ms, P = tones(p, th, now), moves = [], sharp = [], cx = 120, cy = 120, GL = 350;
+      const glide = p.glide && !reduced(p), sec = glide && ms < GL ? t.S - 1 + easeOutCubic(ms / GL) : t.S, min = t.M + t.S / 60, hr = (t.H % 12) + min / 60;
+      const ang = (turn) => turn * TAU - Math.PI / 2, at = (a, r) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+      c.fillStyle = P.ink;  // далёкие звёзды в углах
+      for (let n = 0; n < 40; n++) { const x = hash01(n + 500) * 240, y = hash01(n + 600) * 240; if (Math.hypot(x - cx, y - cy) > 116) c.fillRect(Math.floor(x), Math.floor(y), 1, 1); }
+      const orbit = (r, col, step) => {
+        c.fillStyle = col;
+        for (let a = 0; a < 360; a += step) { const [x, y] = at(a * RAD, r); c.fillRect(Math.round(x), Math.round(y), 1, 1); }
+        c.fillRect(cx, cy - r - 3, 1, 6);
+      };
+      orbit(56, P.acc2, 6); orbit(82, P.ink, 4); orbit(108, P.acc, 3);
+      const [hx, hy] = at(ang(hr / 12), 56);  // часовая планета с кольцом
+      c.strokeStyle = P.acc2; c.lineWidth = 1.5;
+      c.beginPath(); c.ellipse(hx, hy, 13, 3.8, -0.35, Math.PI, TAU); c.stroke();
+      c.fillStyle = P.acc2; c.beginPath(); c.arc(hx, hy, 7, 0, TAU); c.fill();
+      c.beginPath(); c.ellipse(hx, hy, 13, 3.8, -0.35, 0, Math.PI); c.stroke();
+      const [mx, my] = at(ang(min / 60), 82), mm = track(mem, "min", t.M, now), rk = prog(mm, now, 900);
+      if (rk < 1) {  // на смене минуты от планеты расходится волна
+        c.strokeStyle = rgba(P.ink, 1 - rk); c.lineWidth = 2 * (1 - rk) + 0.5;
+        c.beginPath(); c.arc(mx, my, 7 + 34 * easeOutCubic(rk), 0, TAU); c.stroke();
+        moves.push(moving(mm, now, 900, 0, box(mx - 44, my - 44, 88, 88)));
+      }
+      c.fillStyle = P.ink; c.beginPath(); c.arc(mx, my, 6, 0, TAU); c.fill();
+      const sa = (t.S / 60) * TAU * 4;  // спутник — шагом вместе с секундами
+      c.fillStyle = P.acc; c.beginPath(); c.arc(mx + Math.cos(sa) * 12, my + Math.sin(sa) * 12, 2, 0, TAU); c.fill();
+      for (let n = 22; n >= 0; n--) {  // комета-секунда
+        const [x, y] = at(ang(sec / 60) - n * 1.5 * RAD, 108);
+        c.fillStyle = P.acc; c.beginPath(); c.arc(x, y, n ? 2.6 * (1 - n / 24) + 0.4 : 4, 0, TAU); c.fill();
+      }
+      if (glide) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let a = ang((t.S - 1) / 60) - 34 * RAD; a <= ang(t.S / 60) + 0.01; a += 3 * RAD) {
+          const [x, y] = at(a, 108); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+        }
+        moves.push({ from: now - ms, until: now - ms + GL, rect: box(x0 - 6, y0 - 6, x1 - x0 + 12, y1 - y0 + 12) });
+      }
+      const hh = track(mem, "hour", t.H, now), hk = prog(hh, now, 1400);
+      if (hk < 1) {  // новый час — волна из центра на весь экран
+        c.strokeStyle = rgba(P.acc2, 1 - hk); c.lineWidth = 2;
+        c.beginPath(); c.arc(cx, cy, 30 + 90 * easeOutCubic(hk), 0, TAU); c.stroke();
+        moves.push(moving(hh, now, 1400, 0, box(0, 0, 240, 240), { fps: 24 }));
+      }
+      if (p.digits) { label(c, th, hhmm(t.d, p.h24), cx, cy + 14, 40, P.ink, { weight: 700, maxW: 104, min: 32 }); sharp.push(box(66, 96, 108, 24)); }
+      if (p.date) {
+        label(c, th, WD2[t.d.getDay()], cx, p.digits ? cy - 30 : cy - 6, 18, P.acc2, { maxW: 60 });
+        label(c, th, `${t.d.getDate()} ${MON3[t.d.getMonth()]}`, cx, p.digits ? cy + 42 : cy + 22, 18, P.acc, { maxW: 84 });
+        sharp.push(box(76, cy - 50, 88, 24), box(76, cy + 2, 88, 46));
+      }
+      return reply(mem, now, toSec(now), moves, { sharp, slow: reduced(p) });
+    },
+  },
+  {
+    // время, как его говорят: «без четверти десять»; при смене старые буквы улетают вверх, новые поднимаются следом
+    id: "words", name: "Словами",
+    params: [
+      { key: "date", type: "bool", label: "Дата", def: true },
+      { key: "part", type: "bool", label: "Часть суток: утра, дня, вечера, ночи", def: true },
+      { key: "digits", type: "bool", label: "Время цифрами в углу", def: true },
+      H24,
+      PALETTE, COORDS,
+      { key: "color", type: "color", label: "Цвет слов", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет часа (тема и свои)", theme: "accent" },
+      { key: "accent2", type: "color", label: "Цвет даты (тема и свои)", theme: "accent2" },
+    ],
+    period: () => 60000,
+    draw(c, t, p, th, W, H, mem) {
+      const { box } = stage(c, W, H), now = t.now, P = tones(p, th, now), moves = [], sharp = [], h = t.H, m = t.M, key = `${h}:${m}`;
+      const ROLE = { h: { max: 60, italic: true }, m: { max: 40, italic: false }, s: { max: 28, italic: true } };
+      if (mem.key !== key || mem.t0 > now) {  // раскладка строк — один раз на минуту
+        const lines = timeWords(h, m).map(([s, r]) => {
+          const R = ROLE[r], f = (px) => `${R.italic ? "italic " : ""}400 ${px}px ${SERIF}`;
+          c.font = f(100);
+          const px = Math.max(18, Math.min(R.max, Math.floor((100 * 212) / c.measureText(s).width)));
+          c.font = f(px);
+          const xs = [];
+          for (let i = 0; i <= s.length; i++) xs.push(c.measureText(s.slice(0, i)).width);
+          return { s, r, px, font: f(px), xs };
+        });
+        let y = 0;
+        lines.forEach((L) => { L.y = y + ROLE[L.r].max * 0.8; y += ROLE[L.r].max * 1.08; });
+        lines.forEach((L) => { L.y = Math.round(L.y + 122 - y / 2); });
+        mem.old = mem.lines || [];
+        mem.t0 = mem.lines && mem.t0 <= now ? now : -Infinity;
+        mem.lines = lines; mem.key = key;
+        const span = Math.max(0, ...mem.old.map((L) => L.s.length * 14 + 260), ...lines.map((L) => 140 + L.s.length * 22 + 420));
+        let rect;
+        const same = (a, b) => a && b && a.s === b.s && a.y === b.y && a.px === b.px;
+        for (const [list, other] of [[mem.old, lines], [lines, mem.old]]) list.forEach((L, i) => {
+          if (!same(L, other[i])) { const r = box(8, L.y - L.px - 18, 228, L.px * 1.3 + 36); rect = rect === undefined ? r : unionBox(rect, r); }
+        });
+        mem.span = span; mem.rect = rect ?? null;
+      }
+      const tau = now - mem.t0, live = tau < mem.span, same = (a, b) => a && b && a.s === b.s && a.y === b.y && a.px === b.px;
+      const col = (L) => (L.r === "h" ? P.acc : P.ink);
+      c.textAlign = "left";
+      if (live) mem.old.forEach((L, i) => {  // старые буквы улетают вверх по одной
+        if (same(L, mem.lines[i])) return;
+        c.font = L.font; c.fillStyle = col(L);
+        [...L.s].forEach((ch, j) => {
+          const k = clamp((tau - j * 14) / 260);
+          if (k >= 1) return;
+          c.globalAlpha = 1 - k; c.fillText(ch, 14 + L.xs[j], L.y - 14 * easeOutCubic(k));
+        });
+        c.globalAlpha = 1;
       });
+      mem.lines.forEach((L, i) => {  // новые поднимаются следом
+        c.font = L.font; c.fillStyle = col(L);
+        if (!live || same(L, mem.old[i])) { c.fillText(L.s, 14, L.y); return; }
+        [...L.s].forEach((ch, j) => {
+          const k = clamp((tau - 140 - j * 22) / 420);
+          if (k <= 0) return;
+          c.globalAlpha = Math.min(1, k * 1.6); c.fillText(ch, 14 + L.xs[j], L.y + 16 * (1 - easeOutCubic(k)));
+        });
+        c.globalAlpha = 1;
+      });
+      if (live) moves.push({ from: mem.t0, until: mem.t0 + mem.span, rect: mem.rect });
+      if (p.date) { label(c, th, dateLines(t.d), 14, 32, 18, P.acc2, { align: "left", fam: SERIF, italic: true, weight: 400, maxW: 212 }); sharp.push(box(4, 12, 232, 28)); }
+      const noon = m === 0 && (h === 0 || h === 12), part = h < 5 ? "ночи" : h < 12 ? "утра" : h < 17 ? "дня" : "вечера";
+      if (p.part && !noon) label(c, th, part, 14, 226, 18, P.acc2, { align: "left", fam: SERIF, italic: true, weight: 400, maxW: 120 });
+      if (p.digits) label(c, th, hhmm(t.d, p.h24), 226, 226, 18, P.ink, { align: "right", maxW: 90 });
+      if (p.part || p.digits) sharp.push(box(4, 206, 232, 28));
+      return reply(mem, now, toMin(now), moves, { sharp, slow: reduced(p) });
+    },
+  },
+  {
+    // вода поднимается весь час и к :59 доходит до верха, на новом часе стекает; час — «Нитью» над водой и вырезом под ней
+    id: "tide", name: "Прилив",
+    params: [
+      H24,
+      { key: "waves", type: "bool", label: "Волны и пузыри (движение без остановки)", def: true },
+      { key: "date", type: "bool", label: "Дата", def: true },
+      PALETTE, COORDS,
+      { key: "color", type: "color", label: "Цвет цифр над водой", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет воды (тема и свои)", theme: "accent" },
+      { key: "accent2", type: "color", label: "Цвет гребня (тема и свои)", theme: "accent2" },
+    ],
+    period: () => 1000,
+    draw(c, t, p, th, W, H, mem) {
+      const { box } = stage(c, W, H), now = t.now, P = tones(p, th, now), moves = [], sharp = [], CUT = th.bg;
+      const waves = p.waves && !reduced(p), L0 = (t.M + (t.S + (waves ? t.ms / 1000 : 0)) / 60) / 60;
+      const hm = track(mem, "h", t.H, now), dk = prog(hm, now, 1800), L = dk < 1 ? lerp(1, L0, easeInOutCubic(dk)) : L0;
+      const base = 230 - L * 210, wt = waves ? now : 0;
+      const surf = (x, ph = 0, a = 1) => base + a * (3.2 * Math.sin(x * 0.045 + wt * 0.0021 + ph) + 1.8 * Math.sin(x * 0.11 - wt * 0.0034 + ph * 1.7));
+      const water = () => { c.beginPath(); c.moveTo(0, surf(0)); for (let x = 4; x <= 240; x += 4) c.lineTo(x, surf(x)); c.lineTo(240, 240); c.lineTo(0, 240); c.closePath(); };
+      const above = () => { c.beginPath(); c.moveTo(0, 0); c.lineTo(240, 0); for (let x = 240; x >= 0; x -= 4) c.lineTo(x, surf(x)); c.closePath(); };
+      // над водой — цветом цифр, под водой — вырезом из воды
+      const dual = (fn) => { c.save(); above(); c.clip(); fn(P.ink, false); c.restore(); c.save(); water(); c.clip(); fn(CUT, true); c.restore(); };
+      c.strokeStyle = P.acc2; c.lineWidth = 1.5; c.beginPath();
+      for (let x = 0; x <= 240; x += 4) { const y = surf(x, 2.1, 1.3) - 6; x ? c.lineTo(x, y) : c.moveTo(x, y); }
+      c.stroke();
+      water(); c.fillStyle = P.acc; c.fill();
+      const hs = P2(hour(t.H, p.h24)), gh = 126, gx = [20, 20 + gh * NIT_W + 14], gy = 58;
+      dual((col, under) => {
+        for (let i = 0; i < 2; i++) {
+          nitStroke(c, NIT[hs[i]], gx[i], gy, gh, 15, col);
+          if (!under) nitStroke(c, NIT[hs[i]], gx[i], gy, gh, 10, CUT);
+        }
+      });
+      if (waves) {  // пузыри поднимаются у поверхности и лопаются
+        c.strokeStyle = CUT; c.lineWidth = 1.3;
+        for (let n = 0; n < 8; n++) {
+          const sp = 0.012 + hash01(n) * 0.015, y = base + 26 - ((now * sp + hash01(n + 9) * 400) % 22), x = 16 + hash01(n + 20) * 208 + 3 * Math.sin(now * 0.004 + n);
+          if (y > surf(x) + 5 && y < 236) { c.beginPath(); c.arc(x, y, 1.6 + hash01(n + 40) * 2.2, 0, TAU); c.stroke(); }
+        }
+        // рамка — полоса у поверхности (гребень, волна, пузыри: base − 14 … base + 31) с шагом 8 px: вода поднимается
+        // на шаг раз в ~2 мин, рамка между ними не меняется; 56 px — 23 % экрана
+        const y0 = Math.floor((base - 14) / 8) * 8;
+        moves.push({ until: Infinity, rect: box(0, y0, 240, 56), fps: 15 });
+      }
+      const fy = clamp(Math.round(base - 10), 34, 232);  // минуты держатся на уровне воды
+      dual((col) => label(c, th, P2(t.M), 211, fy, 32, col, { weight: 700, maxW: 52, min: 32 }));
+      if (p.date) {
+        dual((col) => label(c, th, dateLines(t.d).slice(1), 14, 28, 18, col, { align: "left", maxW: 160 }));
+        if (base > 60) sharp.push(box(4, 8, 168, 28));
+      }
+      moves.push(moving(hm, now, 1800, 0, box(0, 0, 240, 240), { fps: 24, kind: "transition" }));
+      return reply(mem, now, toSec(now), moves, { sharp, slow: reduced(p) });
+    },
+  },
+  {
+    // экран с люминофором P7: луч обходит круг, цифры-отметки вспыхивают под ним и остывают; секунды — цель на кольце
+    id: "radar", name: "Радар",
+    params: [
+      H24,
+      { key: "sweep", type: "select", label: "Луч", options: [["minute", "обходит круг в начале минуты"], ["always", "крутится всё время"]], def: "minute" },
+      { key: "date", type: "bool", label: "Дата", def: true },
+      { key: "tint", type: "select", label: "Свечение", options: [["p7", "люминофор P7"], ["theme", "свой цвет"]], def: "p7" },
+      { key: "color", type: "color", label: "Свой цвет отметок", theme: "accent" },
+    ],
+    period: () => 1000,
+    draw(c, t, p, th, W, H, mem) {
+      const { box } = stage(c, W, H), now = t.now, moves = [], sharp = [], cx = 120, cy = 120, PER = 4000, COOL = 900, TOP = -Math.PI / 2;
+      c.fillStyle = "#000000"; c.fillRect(0, 0, 240, 240);  // экран прибора — тёмный при любой теме
+      const GLOW = exact565(p.tint === "theme" ? p.color : "#b8ff3a"), FLASH = exact565(p.tint === "theme" ? mix(p.color, "#ffffff", 0.6) : "#8fdcff");
+      const norm = (a) => ((a % TAU) + TAU) % TAU, always = p.sweep === "always" && !reduced(p), t0 = now - (now % 60000), el = now - t0;
+      const active = always || el < PER, beam = always ? TOP + ((now % PER) / PER) * TAU : TOP + (Math.min(el, PER) / PER) * TAU;
+      const age = (x, y) => {  // сколько мс назад луч прошёл точку
+        const a = Math.atan2(y - cy, x - cx);
+        if (always) return (norm(beam - a) / TAU) * PER;
+        const reach = (norm(a - TOP) / TAU) * PER;
+        return el >= reach ? el - reach : Infinity;
+      };
+      c.fillStyle = GLOW;  // кольца и перекрестие точками
+      for (const r of [38, 74, 110]) for (let a = 0; a < 360; a += r > 100 ? 2 : 4) c.fillRect(Math.round(cx + Math.cos(a * RAD) * r), Math.round(cy + Math.sin(a * RAD) * r), 1, 1);
+      for (let k = -110; k <= 110; k += 4) { c.fillRect(cx + k, cy, 1, 1); c.fillRect(cx, cy + k, 1, 1); }
+      for (let i = 0; i < 60; i++) {  // риски по ободу, текущая секунда — длиннее
+        const a = (i / 60) * TAU + TOP, cur = i === t.S, r0 = cur ? 99 : i % 5 ? 106 : 102;
+        c.strokeStyle = cur ? FLASH : GLOW; c.lineWidth = cur ? 2 : 1;
+        c.beginPath(); c.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); c.lineTo(cx + Math.cos(a) * 110, cy + Math.sin(a) * 110); c.stroke();
+      }
+      if (active) {  // луч со шлейфом
+        const span = 75 * RAD;
+        c.fillStyle = grad(c, "Conic", [beam - span, cx, cy], [[0, rgba(GLOW, 0)], [span / TAU, rgba(GLOW, 0.3)], [span / TAU + 0.001, rgba(GLOW, 0)], [1, rgba(GLOW, 0)]]);
+        c.beginPath(); c.moveTo(cx, cy); c.arc(cx, cy, 110, beam - span, beam); c.closePath(); c.fill();
+        c.strokeStyle = FLASH; c.lineWidth = 1.5; c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + Math.cos(beam) * 110, cy + Math.sin(beam) * 110); c.stroke();
+      }
+      const blip = (x, y, big = 1) => {
+        const a = age(x, y), e = Math.exp(-a / COOL), b = e < 0.08 ? 0 : e;
+        c.fillStyle = a < 140 ? FLASH : GLOW;
+        c.beginPath(); c.arc(x, y, (1.5 + 1.4 * b) * big, 0, TAU); c.fill();
+      };
+      const s = P2(hour(t.H, p.h24)) + P2(t.M), gh = 58, X = [34, 77, 128, 171], gy = 91;
+      for (let i = 0; i < 4; i++) { const pts = NIT[s[i]]; for (let j = 0; j < NIT_N; j += 2) blip(X[i] + pts[j][0] * gh, gy + pts[j][1] * gh); }
+      blip(120, 106, 1.3); blip(120, 136, 1.3);
+      // цель-секунда на кольце и засечки прошлых секунд
+      const pos = (k) => { const a = ((t.S - k) / 60) * TAU + TOP; return [cx + Math.cos(a) * 90, cy + Math.sin(a) * 90]; };
+      for (let k = 6; k >= 0; k--) {
+        const [x, y] = pos(k), r = k ? 1.5 + 2.5 * Math.exp(-k * 1000 / 2600) : 4;
+        c.fillStyle = k ? GLOW : FLASH;
+        c.beginPath(); c.moveTo(x, y - r); c.lineTo(x + r, y); c.lineTo(x, y + r); c.lineTo(x - r, y); c.closePath(); c.fill();
+      }
+      { const [x, y] = pos(0); c.strokeStyle = GLOW; c.lineWidth = 1; c.beginPath(); c.arc(x, y, 7, 0, TAU); c.stroke(); }
+      if (p.date) { label(c, th, `${WD2[t.d.getDay()]} ${P2(t.d.getDate())}.${P2(t.d.getMonth() + 1)}`, 120, 190, 18, GLOW, { maxW: 110 }); sharp.push(box(62, 172, 116, 24)); }
+      moves.push(always ? { until: Infinity, rect: box(6, 6, 228, 228), fps: 20 } : { from: t0, until: t0 + PER + 2300, rect: box(6, 6, 228, 228), fps: 20 });
+      return reply(mem, now, toSec(now), moves, { sharp, slow: reduced(p) });
+    },
+  },
+  {
+    // цифры из ~600 частиц на пружинах: на смене частицы цифры взрываются вихрем и собираются в новую
+    id: "swarm", name: "Рой",
+    params: [
+      H24,
+      { key: "wave", type: "select", label: "Светлая волна по рою", options: [["10", "каждые 10 с"], ["1", "каждую секунду"], ["no", "нет"]], def: "10" },
+      { key: "date", type: "bool", label: "Дата", def: true },
+      PALETTE, COORDS,
+      { key: "color", type: "color", label: "Цвет волны", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет роя (тема и свои)", theme: "accent" },
+      { key: "accent2", type: "color", label: "Цвет искр (тема и свои)", theme: "accent2" },
+    ],
+    period: (p) => (p.wave === "no" ? 60000 : 1000),
+    draw(c, t, p, th, W, H, mem) {
+      const { box } = stage(c, W, H), now = t.now, P = tones(p, th, now), moves = [], sharp = [], STEP = 33, slow = reduced(p);
+      const s = P2(hour(t.H, p.h24)) + P2(t.M), gh = 76, X = [8, 64, 131, 187], gy = 82, tgt = [], per = slow ? 1 : 2;
+      // по две частицы на точку «Нити» с постоянным разбросом — штрих толще и «искрится» (под нагрузкой — по одной)
+      for (let i = 0; i < 4; i++) NIT[s[i]].forEach(([x, y], j) => {
+        for (let n = 0; n < per; n++) { const id = i * 1000 + j * 2 + n; tgt.push([X[i] + x * gh + (hash01(id) - 0.5) * 5, gy + y * gh + (hash01(id + 77) - 0.5) * 5, i]); }
+      });
+      for (const yy of [104, 136]) for (let k = 0; k < 10; k++) tgt.push([120 + Math.cos((k / 10) * TAU) * (k % 2 ? 4 : 1.5), yy + Math.sin((k / 10) * TAU) * (k % 2 ? 4 : 1.5), -1]);
+      if (!mem.ps || mem.tp > now || mem.ps.length !== tgt.length) {
+        mem.ps = tgt.map(([x, y], i) => ({ x, y, vx: 0, vy: 0, tone: hash01(i + 5) < 0.18, r: 1.1 + hash01(i + 9) * 1.1 }));
+        mem.tp = now; mem.zone = null;
+      }
+      for (let i = 0; i < 4; i++) {  // смена цифры: вихрь из её частиц в своей зоне (рамка движения на весь переход)
+        const m = track(mem, `d${i}`, s[i], now);
+        if (m.t0 !== now || mem[`k${i}`] === now) continue;
+        mem[`k${i}`] = now;
+        const z = [X[i] - 40, gy - 44, X[i] + gh * NIT_W + 40, gy + gh + 26];  // снизу — до даты: мелкий текст вне рамки
+        mem.zone = mem.zone ? [Math.min(mem.zone[0], z[0]), Math.min(mem.zone[1], z[1]), Math.max(mem.zone[2], z[2]), Math.max(mem.zone[3], z[3])] : z;
+        const ccx = X[i] + gh * NIT_W / 2, ccy = gy + gh / 2;
+        mem.ps.forEach((q, j) => {
+          if (tgt[j][2] !== i) return;
+          const dx = q.x - ccx, dy = q.y - ccy;
+          q.vx += -dy * 0.22 + dx * 0.12 + (hash01(j + now) - 0.5) * 7; q.vy += dx * 0.22 + dy * 0.12 - 3 - hash01(j * 3 + now) * 4;
+        });
+      }
+      // пружины шагами по 33 мс — по времени, а не по кадрам; долгий перерыв — сразу на место. Частицы не вылетают из зоны
+      const steps = Math.floor((now - mem.tp) / STEP), snap = steps > 90, z = mem.zone;
+      mem.tp = snap ? now : mem.tp + steps * STEP;
+      let busy = false;
+      mem.ps.forEach((q, j) => {
+        const [tx, ty] = tgt[j];
+        if (snap) { q.x = tx; q.y = ty; q.vx = q.vy = 0; }
+        for (let k = 0; k < steps && !snap && (q.x !== tx || q.y !== ty || q.vx || q.vy); k++) {
+          q.vx = (q.vx + (tx - q.x) * 0.05) * 0.86; q.vy = (q.vy + (ty - q.y) * 0.05) * 0.86;
+          q.x += q.vx; q.y += q.vy;
+          if (z) {
+            if (q.x < z[0] || q.x > z[2]) { q.x = clamp(q.x, z[0], z[2]); q.vx *= -0.5; }
+            if (q.y < z[1] || q.y > z[3]) { q.y = clamp(q.y, z[1], z[3]); q.vy *= -0.5; }
+          }
+          if (Math.abs(tx - q.x) < 0.2 && Math.abs(ty - q.y) < 0.2 && Math.abs(q.vx) + Math.abs(q.vy) < 0.05) { q.x = tx; q.y = ty; q.vx = q.vy = 0; }
+        }
+        if (q.x !== tx || q.y !== ty || q.vx || q.vy) busy = true;
+      });
+      if (busy && z) moves.push({ until: now + 2 * STEP, rect: box(z[0] - 4, z[1] - 4, z[2] - z[0] + 8, z[3] - z[1] + 8) });
+      else if (!busy) mem.zone = null;
+      const wp = p.wave === "1" ? 1000 : 10000, on = p.wave !== "no" && !slow, ws = now - (now % wp), wave = on && now - ws < 720, wx = (now - ws) * 0.36 - 20;
+      if (on) moves.push({ from: ws, until: ws + 720, rect: box(0, gy - 8, 240, gh + 16) }, { from: ws + wp, until: ws + wp + 720, rect: box(0, gy - 8, 240, gh + 16) });
+      mem.ps.forEach((q) => {
+        const w = wave ? Math.exp(-(((q.x - wx) / 11) ** 2)) : 0;
+        c.fillStyle = w > 0.35 ? P.ink : q.tone ? P.acc2 : P.acc;
+        c.beginPath(); c.arc(q.x, q.y, q.r + w * 0.8, 0, TAU); c.fill();
+      });
+      if (p.date) { label(c, th, dateLines(t.d), 120, 212, 18, P.acc2); sharp.push(box(6, 194, 228, 26)); }
+      return reply(mem, now, toMin(now), moves, { sharp, slow: reduced(p) });
     },
   },
   {
@@ -679,106 +1648,6 @@ const CLOCK_SKINS = [
           c.fillText(day, Math.round(cx), Math.round(H * 0.93));
         }
       });
-    },
-  },
-  {
-    id: "matrix", name: "Точечная матрица",
-    params: [
-      H24,
-      { key: "seconds", type: "select", label: "Секунды", options: [["row", "строка точек"], ["digits", "цифры"], ["no", "нет"]], def: "row" },
-      { key: "date", type: "bool", label: "Дата", def: true },
-      { key: "off", type: "bool", label: "Погашенные точки", def: true },
-      { key: "square", type: "bool", label: "Квадратные точки", def: false },
-      { key: "color", type: "color", label: "Цвет точек", theme: "accent" },
-      { key: "accent", type: "color", label: "Цвет даты и секунд", theme: "fg" },
-    ],
-    period: (p) => (p.seconds !== "no" ? 1000 : 60000),
-    draw(c, t, p, th, W, H) {
-      // в портрете часы над минутами (и секундами) — точки крупнее
-      const hh = P2(hour(t.H, p.h24)), mm = P2(t.M), ss = p.seconds === "digits" ? P2(t.S) : "";
-      const parts = H > W * 1.2 ? [hh, mm, ...(ss ? [ss] : [])] : [`${hh}:${mm}${ss ? `:${ss}` : ""}`];
-      const cols = Math.max(...parts.map(dotCols)), rowsN = 7 * parts.length + 2 * (parts.length - 1);
-      const row = p.seconds === "row", u = Math.min(W, H);
-      const dateH = p.date ? Math.round(u * 0.09) : 0, rowP = Math.max(4, Math.floor(W * 0.94 / 60)), rowH = row ? rowP * 2 : 0;
-      const pitch = Math.max(2, Math.floor(Math.min(W * 0.94 / cols, (H * 0.9 - dateH * 1.6 - rowH) / rowsN)));
-      let y = Math.round((H - rowsN * pitch - dateH * 1.6 - rowH) / 2);
-      parts.forEach((s, i) => drawDots(c, s, Math.round((W - dotCols(s) * pitch) / 2), y + i * 9 * pitch, pitch, p.color, p.square, p.off));
-      y += rowsN * pitch;
-      if (p.date) {
-        const ds = dateRu(t.d);
-        font(c, fitPx(c, ds, W * 0.9, dateH, th, 600), th, 600);
-        c.fillStyle = p.accent; c.textAlign = "center";
-        c.fillText(ds, Math.round(W / 2), baseFor(c, y + dateH * 0.8));
-        y += Math.round(dateH * 1.6);
-      }
-      if (row) {  // секунды — строка из 60 точек: прошедшие крупные, остальные мелкие
-        const x0 = Math.round((W - 60 * rowP) / 2);
-        c.fillStyle = p.accent;
-        for (let i = 0; i < 60; i++) {
-          c.beginPath(); c.arc(x0 + (i + 0.5) * rowP, y + rowP, i <= t.S ? rowP * 0.38 : Math.max(1, rowP * 0.12), 0, Math.PI * 2); c.fill();
-        }
-      }
-    },
-  },
-  {
-    id: "sun", name: "Солнце",
-    params: [
-      H24, COORDS,
-      { key: "moon", type: "bool", label: "Фаза Луны", def: true },
-      { key: "color", type: "color", label: "Цвет времени", theme: "fg" },
-      { key: "accent", type: "color", label: "Цвет солнца", theme: "accent" },
-      { key: "accent2", type: "color", label: "Цвет горизонта и Луны", theme: "accent2" },
-    ],
-    period: () => 60000,
-    draw(c, t, p, th, W, H) {
-      const u = Math.min(W, H), m = Math.round(u * 0.05), cx = W / 2, s = hhmm(t.d, p.h24), sp = Math.round(u * 0.06);
-      const tp = fitPx(c, s, W * 0.6, H * 0.24, th, 700, true);
-      font(c, tp, th, 700);
-      drawDigits(c, s, Math.round((W - digitsWidth(c, s)) / 2), baseFor(c, H - m - tp * 0.4), () => p.color);
-      const rowY = Math.round(H - m - tp * 0.95 - sp * 0.4), y0 = Math.round(rowY - sp * 1.5);
-      c.fillStyle = p.accent2;
-      c.fillRect(m, y0, W - 2 * m, 2);  // горизонт
-      const co = parseCoords(p.coords), sun = co && sunTimes(t.now, co.lat, co.lon);
-      let l = "", r = "", mid = "Укажите координаты", f = null;
-      if (sun?.polar) mid = sun.polar === "day" ? "Полярный день" : "Полярная ночь";
-      else if (sun) {
-        l = `↑ ${hhmm(new Date(sun.rise), p.h24)}`; r = `↓ ${hhmm(new Date(sun.set), p.h24)}`;
-        if (t.now < sun.rise) mid = `восход через ${durRu(sun.rise - t.now)}`;
-        else if (t.now > sun.set) { const nx = sunTimes(t.now + DAY, co.lat, co.lon); mid = nx.rise ? `восход через ${durRu(nx.rise - t.now)}` : "ночь"; }
-        else { f = (t.now - sun.rise) / (sun.set - sun.rise); mid = `день ${durRu(sun.set - sun.rise)}`; }
-      }
-      font(c, sp, th, 600);
-      c.fillStyle = p.color;
-      c.textAlign = "left"; c.fillText(l, m, rowY);
-      c.textAlign = "right"; c.fillText(r, W - m, rowY);
-      const side = Math.max(c.measureText(l).width, c.measureText(r).width);
-      font(c, sp * 0.9, th, 500);
-      c.textAlign = "center"; c.fillStyle = p.accent2;
-      c.fillText(ellipsize(c, mid, Math.max(20, W - 2 * m - 2 * side - 16)), Math.round(cx), rowY);
-      // дуга дня: пройденное — линией и солнцем, остальное — точками
-      const sr = Math.max(4, u * 0.045), rx = (W - 2 * m) / 2 - sp, ry = Math.max(10, Math.min(y0 - m - sr * 1.2, rx));
-      const pt = (a) => [cx - rx * Math.cos(a), y0 - ry * Math.sin(a)];
-      c.fillStyle = p.accent;
-      for (let i = 0; i <= 36; i++) {
-        if (f !== null && i / 36 <= f) continue;
-        const [x, y] = pt(Math.PI * i / 36);
-        c.beginPath(); c.arc(x, y, Math.max(1.5, u * 0.006), 0, Math.PI * 2); c.fill();
-      }
-      if (f !== null) {
-        c.strokeStyle = p.accent; c.lineWidth = Math.max(2, u * 0.012); c.lineCap = "round";
-        c.beginPath();
-        for (let i = 0; i <= 48; i++) { const [x, y] = pt(Math.PI * f * i / 48); i ? c.lineTo(x, y) : c.moveTo(x, y); }
-        c.stroke();
-        const [x, y] = pt(Math.PI * f);
-        c.beginPath(); c.arc(x, y, sr, 0, Math.PI * 2); c.fill();
-      }
-      if (p.moon) {
-        const ph = moonPhase(t.now), mr = Math.round(u * 0.05);
-        drawMoon(c, W - m - mr, m + mr, mr, ph, p.accent2);
-        font(c, sp * 0.8, th, 500);
-        c.fillStyle = p.accent2; c.textAlign = "right";
-        c.fillText(`${Math.round(moonLit(ph) * 100)}%`, W - m - 2 * mr - 6, baseFor(c, m + mr));
-      }
     },
   },
   {
@@ -904,7 +1773,7 @@ export function posterize(img, levels = 4) {
 
 /** Упорядоченный дизеринг (матрица Байера 4×4) до уровней RGB565 [R, G, B]: значения такие, что плата (отбрасывающая
  *  младшие биты) получает ровно выбранный уровень, а плавные переходы вместо полос дают мелкий узор. */
-export function dither(img, levels = [32, 64, 32]) {
+export function dither(img, levels = board555 ? [32, 32, 32] : [32, 64, 32]) {
   const { data: d, width: w, height: h } = img;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const t = (BAYER4[(y & 3) * 4 + (x & 3)] + 0.5) / 16, i = (y * w + x) * 4;
@@ -957,6 +1826,165 @@ function drawCover(c, mem, st, th, mode, x, y, w, h, radius = 0, vis = h) {
   c.restore();
 }
 
+// ---------- живые скины: общие помощники (lv…) ----------
+// Скины из прототипов 240×240 (research/redesign-240) рисуют в квадрате 240×240 «единиц» по центру экрана (lvBox): на
+// плате 240×240 единица — пиксель. Время — st.now (мс), а не номер кадра. Ответ draw — контракт движения
+// (docs/scenes.md, «Контракт движения»): {next, motion: {until, fps, rect, kind}, sharp, key}. Движение — событие
+// (новый трек, уведомление, смена фазы таймера): в покое почти ничего не меняется, движущееся — в одной области.
+
+const LV = 240, LV_TAU = Math.PI * 2;
+const LV_SANS = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+const LV_SERIF = 'Georgia, "Times New Roman", serif';
+const lvClamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+const lvLerp = (a, b, k) => a + (b - a) * k;
+const lvOut3 = (k) => 1 - (1 - lvClamp(k)) ** 3;
+const lvIn3 = (k) => lvClamp(k) ** 3;
+const lvInOut = (k) => { k = lvClamp(k); return k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2; };
+/** С небольшим перелётом в конце. */
+const lvBack = (k) => { k = lvClamp(k); return 1 + 2.4 * (k - 1) ** 3 + 1.4 * (k - 1) ** 2; };
+/** Затухающая пружина 0→1 за ms (с нулевой скоростью в начале); ровно 1, когда колебания меньше 0,4 %. */
+function lvSpring(ms, f = 2.2, z = 0.38) {
+  if (!(ms > 0)) return 0;
+  const s = ms / 1000, e = Math.exp(-z * f * LV_TAU * s);
+  if (e < 0.004) return 1;
+  const r = Math.sqrt(1 - z * z), wd = f * LV_TAU * r;
+  return 1 - e * (Math.cos(wd * s) + (z / r) * Math.sin(wd * s));
+}
+/** Через сколько мс пружина lvSpring(f, z) замирает. */
+const lvSettle = (f = 2.2, z = 0.38) => Math.ceil(1000 * Math.log(250) / (z * f * LV_TAU));
+/** Отскок около 0 — «глоток» значка при +1. */
+const lvBounce = (ms, dur = 900) => (ms < 0 || ms > dur ? 0 : Math.exp(-ms / 200) * Math.sin(ms / 1000 * LV_TAU * 3));
+/** Псевдослучайное 0..1 по номеру: картинка одна и та же при каждой отрисовке. */
+const lvRnd = (s) => { const x = Math.sin(s * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+const lvNum = (v) => (v === null || v === undefined || v === "" || typeof v === "boolean" || !Number.isFinite(+v) ? null : +v);
+/** Шаг времени между кадрами (с) по st.now: не больше 0,1 с, назад — 0. */
+function lvDt(mem, now) { const d = mem.lt === undefined ? 0 : lvClamp((now - mem.lt) / 1000, 0, 0.1); mem.lt = now; return d; }
+const lvToSec = (now) => 1000 - (now % 1000) + 15;
+const lvToMin = (now) => 60000 - (now % 60000) + 15;
+/** «сейчас», «5 мин», «3 ч», «вчера», «4 дн» — коротко, для строк шириной 240. */
+function lvAgo(ms) {
+  const m = Math.floor(Math.max(0, ms || 0) / 60000);
+  if (m < 1) return "сейчас";
+  if (m < 60) return `${m} мин`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `${h} ч` : h < 48 ? "вчера" : `${Math.floor(h / 24)} дн`;
+}
+const lvMmss = (sec) => { sec = Math.max(0, Math.ceil(sec)); return `${P2(Math.floor(sec / 60))}:${P2(sec % 60)}`; };
+const lvHm = (ms) => { const d = new Date(ms); return `${P2(d.getHours())}:${P2(d.getMinutes())}`; };
+const lvDeg = (v) => { const r = Math.round(v); return `${r < 0 ? "−" : ""}${Math.abs(r)}°`; };
+
+/** Квадрат 240×240 единиц на экране W×H (anchor: center, top, bottom): масштаб s, сдвиг ox, oy. r(x, y, w, h) —
+ *  область в пикселях экрана (для motion.rect и sharp). */
+function lvBox(W, H, anchor = "center") {
+  const s = Math.min(W, H) / LV, ox = Math.round((W - LV * s) / 2);
+  const oy = anchor === "top" ? 0 : anchor === "bottom" ? Math.round(H - LV * s) : Math.round((H - LV * s) / 2);
+  const r = (x, y, w, h) => {
+    const x0 = lvClamp(Math.floor(ox + x * s), 0, W), y0 = lvClamp(Math.floor(oy + y * s), 0, H);
+    const x1 = lvClamp(Math.ceil(ox + (x + w) * s), 0, W), y1 = lvClamp(Math.ceil(oy + (y + h) * s), 0, H);
+    return [x0, y0, x1 - x0, y1 - y0];
+  };
+  return { s, ox, oy, W, H, r };
+}
+/** Перейти в единицы квадрата (Scene уже обернул draw в save/restore). */
+function lvEnter(c, W, H, anchor) {
+  const b = lvBox(W, H, anchor);
+  if (b.ox || b.oy) c.translate(b.ox, b.oy);
+  if (b.s !== 1) c.scale(b.s, b.s);
+  return b;
+}
+/** Плоская заливка без дизера: цвет, точно представимый в RGB565 (R, B — 5 бит, G — 6), чтобы плата не рассыпала его в зерно. */
+function lv565(hex) {
+  const [r, g, b] = rgb(hex), R = r >> 3, G = board555 ? g >> 3 : g >> 2, B = b >> 3;
+  return `#${[(R << 3) | (R >> 2), board555 ? (G << 3) | (G >> 2) : (G << 2) | (G >> 4), (B << 3) | (B >> 2)].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+}
+/** Залить весь экран (не только квадрат) цветом col — в единицах квадрата. */
+function lvFill(c, b, col) { c.fillStyle = lv565(col); c.fillRect(-b.ox / b.s - 1, -b.oy / b.s - 1, b.W / b.s + 2, b.H / b.s + 2); }
+
+/** Ответ скина по контракту: next — мс до перерисовки; motion — {until, fps, rect, kind}; sharp — области мелкого
+ *  текста (пиксели экрана); key — кадр окончательный (по умолчанию — когда нет движения). */
+function lvRet(next, motion = null, sharp = null, key) {
+  const o = { next: Math.max(1, Math.round(motion ? Math.min(next, 1000 / (motion.fps || 30)) : next)) };
+  if (motion) o.motion = { kind: "anim", fps: 30, rect: null, ...motion, until: Math.round(motion.until) };
+  if (sharp?.length) o.sharp = sharp.filter((r) => r[2] > 0 && r[3] > 0);
+  o.key = key ?? !motion;
+  return o;
+}
+
+const lvFont = (c, px, weight = 600, fam = LV_SANS) => { c.font = `${weight} ${Math.max(6, Math.round(px))}px ${fam}`; };
+/** Курсив антиквой — «человеческие слова» рядом с инженерными цифрами. */
+const lvSerif = (c, px, weight = 400) => { c.font = `italic ${weight} ${Math.max(6, Math.round(px))}px ${LV_SERIF}`; };
+function lvText(c, s, x, y, col, align = "left") { c.fillStyle = col; c.textAlign = align; c.fillText(s, x, y); }
+/** Текст не шире maxW (многоточие); align — как у fillText. */
+function lvFit(c, s, x, y, maxW, col, align = "left") { lvText(c, ellipsize(c, s, maxW), x, y, col, align); }
+function lvCircle(c, x, y, r) { c.beginPath(); c.arc(x, y, Math.max(0, r), 0, LV_TAU); }
+function lvRR(c, x, y, w, h, r) { c.beginPath(); c.roundRect(x, y, Math.max(0, w), Math.max(0, h), Math.max(0, Math.min(r, w / 2, h / 2))); }
+/** Поворот без c.rotate (его нет в заглушке контекста тестов). */
+function lvRot(c, a) { const cs = Math.cos(a), sn = Math.sin(a); c.transform(cs, sn, -sn, cs, 0, 0); }
+/** Градиенты — с запасным сплошным цветом (заглушка контекста в тестах их не умеет). */
+function lvRadial(c, x, y, r, stops, fallback) {
+  if (!c.createRadialGradient) return fallback;
+  const g = c.createRadialGradient(x, y, 0, x, y, Math.max(0.1, r));
+  for (const [k, col] of stops) g.addColorStop(k, col);
+  return g;
+}
+function lvLinear(c, x0, y0, x1, y1, stops, fallback) {
+  if (!c.createLinearGradient) return fallback;
+  const g = c.createLinearGradient(x0, y0, x1, y1);
+  for (const [k, col] of stops) g.addColorStop(k, col);
+  return g;
+}
+/** Цвет, поднятый до читаемого на чёрном (тёмные синий и фиолетовый высветляются сильнее). */
+function lvReadable(hex, min = 0.55) {
+  const [r, g, b] = rgb(hex), L = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return L >= min ? hex : mix(hex, "#ffffff", (min - L) / (1 - L));
+}
+/** Чистый оттенок h (градусы) с насыщенностью s и яркостью v — #rrggbb. */
+function lvHue(h, s = 1, v = 1) {
+  const f = (n) => { const k = (n + h / 60) % 6; return Math.round(255 * v * (1 - s * Math.max(0, Math.min(k, 4 - k, 1)))); };
+  return `#${[f(5), f(3), f(1)].map((x) => x.toString(16).padStart(2, "0")).join("")}`;
+}
+/** Строка серая — запасной цвет приложения: VIVID по имени. */
+const lvAppColor = (n) => vividOf(n.app || n.appId || "?");
+/** Значок приложения: круг цвета приложения с первой буквой (буква — только если круг не меньше 7). */
+function lvGlyph(c, n, x, y, r, cut) {
+  if (cut) { c.fillStyle = cut; lvCircle(c, x, y, r + 2); c.fill(); }
+  c.fillStyle = lvAppColor(n); lvCircle(c, x, y, r); c.fill();
+  if (r >= 7) { lvFont(c, r * 1.25, 800); c.fillStyle = "#000000"; c.textAlign = "center"; c.fillText([...(n.app || "?")][0].toUpperCase(), x, y + r * 0.42); }
+}
+/** Расходящиеся кольца: n колец за period мс, a0 — начальная непрозрачность. */
+function lvRipples(c, x, y, r0, r1, t, period, n, col, lw = 2, a0 = 0.6) {
+  for (let i = 0; i < n; i++) {
+    const k = (t / period + i / n) % 1;
+    c.strokeStyle = rgba(col, lvClamp((1 - k) * a0)); c.lineWidth = lw;
+    lvCircle(c, x, y, r0 + (r1 - r0) * lvOut3(k)); c.stroke();
+  }
+}
+/** Число прокручивается при смене: старое уезжает вверх, новое въезжает снизу (k — 0..1). */
+function lvRoll(c, from, to, k, x, y, h) {
+  k = lvOut3(k);
+  if (k >= 1 || from === to) { c.fillText(to, x, y); return; }
+  c.save(); c.beginPath(); c.rect(x - 200, y - h, 400, h * 1.35); c.clip();
+  c.globalAlpha = 1 - k; c.fillText(from, x, y - h * k);
+  c.globalAlpha = k; c.fillText(to, x, y + h * (1 - k));
+  c.restore();
+}
+/** Заглушка живого источника без данных: off — недоступен, wait — данных нет, stale — давно не приходили.
+ *  Рисует в пикселях экрана (до lvEnter); возвращает ответ на минуту. */
+function lvIdle(c, st, th, W, H, what) {
+  if (st.mode === "off") placeholder(c, st, th, W, H, "Источник недоступен", st.reason, th.accent);
+  else if (st.mode === "stale") placeholder(c, st, th, W, H, "Нет данных", `Последние — ${agoRu(st.age)}`, th.accent, true);
+  else placeholder(c, st, th, W, H, "Нет данных", what, th.accent, true);
+  return lvRet(lvToMin(st.now));
+}
+/** Общая часть живых источников: data нет — wait, status.available === false — off, данные старше stale мс — stale. */
+function lvLiveBase(now, data, stale) {
+  const base = clockPart(now);
+  if (data?.status?.available === false) return { ...base, mode: "off", reason: clean(data.status.reason, 120) };
+  if (!data || typeof data !== "object") return { ...base, mode: "wait" };
+  const time = lvNum(data.time), age = time === null ? 0 : now - time;
+  return { ...base, mode: stale && age > stale ? "stale" : "ok", age, time: time ?? now };
+}
+
 // ---------- «Сейчас играет» ----------
 
 /** Позиция трека (с) на момент now: играет — досчитывается от замера (m.at), не дальше длительности. */
@@ -967,9 +1995,11 @@ export function mediaPos(m, now) {
   return Math.max(0, p);
 }
 
-const clockPart = (now) => { const d = new Date(now); return { now, d, H: d.getHours(), M: d.getMinutes(), S: d.getSeconds() }; };
+/** Состояние часов на момент now (мс эпохи): now — для плавной анимации, d, H, M, S и ms — местное время. */
+const clockPart = (now) => { const d = new Date(now); return { now, d, H: d.getHours(), M: d.getMinutes(), S: d.getSeconds(), ms: d.getMilliseconds() }; };
 
-/** data: {status: {available, reason, hint}, media: {...событие media}, cover: ImageBitmap|null, coverId}.
+/** data: {status: {available, reason, hint}, media: {...событие media; bands?: 16 уровней звука 0..1, colors?: цвета обложки},
+ *  cover: ImageBitmap|null, coverId}.
  *  mode: wait — данных ещё нет, off — источник недоступен, idle — ничего не играет, play — трек (играет или пауза). */
 function mediaState(now, data) {
   const base = clockPart(now), m = data?.media, status = data?.status;
@@ -978,11 +2008,12 @@ function mediaState(now, data) {
   const title = clean(m.title, 200);
   if (!title) return { ...base, mode: "idle" };
   return { ...base, mode: "play", title, artist: clean(m.artist, 200), album: clean(m.album, 200), app: clean(m.app, 40),
-    playing: !!m.playing, pos: mediaPos(m, now), dur: m.duration > 0 ? +m.duration : 0, cover: data.cover ?? null, coverId: data.coverId ?? null };
+    playing: !!m.playing, pos: mediaPos(m, now), dur: m.duration > 0 ? +m.duration : 0, cover: data.cover ?? null, coverId: data.coverId ?? null,
+    bands: lvBands(m.bands ?? data.bands), colors: [m.colors ?? data.colors].flat().filter((x) => /^#[0-9a-f]{6}$/i.test(x)).slice(0, 3) };
 }
 
 /** Заглушка вместо скина: заголовок и пояснение; clock — крупные часы, а заголовок с пояснением под ними.
- *  Для «нет данных», «недоступен», «пусто». Цвета яркие: приглушённое на TN-панели издали сливается с фоном. */
+ *  Для «нет данных», «недоступен», «пусто». Цвета яркие: приглушённое издали сливается с фоном. */
 function placeholder(c, st, th, W, H, title, sub = "", color = th.fg, clock = false) {
   const u = Math.min(W, H), cx = Math.round(W / 2), subColor = mix(th.muted, th.fg, 0.5);
   c.textAlign = "center";
@@ -1048,10 +2079,100 @@ const MEDIA_FLAGS = [
 ];
 const COVER_PROC = { key: "proc", type: "select", label: "Обработка обложки",
   options: [["raw", "как есть"], ["poster", "постер"], ["dither", "дизеринг"]], def: "raw" };
-/** Играет — перерисовка, когда полоса прогресса (до 480 px) подрастает на пиксель, но не реже раза в секунду (время);
- *  пауза или без плеера — раз в минуту. */
-const playStep = (st) => (st?.dur > 0 ? Math.max(100, Math.min(1000, Math.ceil(st.dur * 1000 / 480))) : 1000);
-const mediaPeriod = (p, st) => (st?.mode === "play" && st.playing ? playStep(st) : 60000);
+const mediaPeriod = (p, st) => (st?.mode === "play" && st.playing ? 1000 : 60000);
+
+// --- помощники живых скинов «Сейчас играет» (Аура, Винил, Кассета, Спектр, Караоке) ---
+
+function lvMediaIdle(c, st, th, W, H) { mediaIdle(c, st, th, W, H); return lvRet(lvToMin(st.now)); }
+
+/** Полоса прогресса h высотой: дорожка dim, пройденное — цветом обложки (на паузе — приглушённым). */
+function lvMediaBar(c, st, th, cols, x, y, w, h) {
+  c.fillStyle = th.dim; c.fillRect(x, y, w, h);
+  if (!(st.dur > 0)) return;
+  c.fillStyle = st.playing ? lvReadable(cols[0], 0.55) : th.muted;
+  c.fillRect(x, y, Math.max(h, Math.round(w * lvClamp(st.pos / st.dur))), h);
+}
+
+/** До трёх заметных оттенков картинки (RGBA data): секторы по 30°, как у vividColor; вес — насыщенность × яркость. */
+function lvHues(data) {
+  const bins = new Float64Array(12), hx = new Float64Array(12), hy = new Float64Array(12);
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i] / 255, g = data[i + 1] / 255, b = data[i + 2] / 255, mx = Math.max(r, g, b), ch = mx - Math.min(r, g, b);
+    if (ch < 0.15 || mx < 0.2) continue;
+    let h = mx === r ? ((g - b) / ch) % 6 : mx === g ? (b - r) / ch + 2 : (r - g) / ch + 4;
+    h = (h * 60 + 360) % 360;
+    const wt = ch * mx, k = Math.floor(h / 30) % 12;
+    bins[k] += wt; hx[k] += Math.cos(h * RAD) * wt; hy[k] += Math.sin(h * RAD) * wt;
+  }
+  const top = Math.max(...bins), order = [...bins.keys()].sort((a, b) => bins[b] - bins[a]).filter((k) => bins[k] > 0 && bins[k] >= 0.15 * top);
+  return order.slice(0, 3).map((k) => lvHue((Math.atan2(hy[k], hx[k]) / RAD + 360) % 360, 0.85, 1));
+}
+
+/** Три цвета обложки [главный, второй, третий]: data.colors от коллектора (если пришлёт), иначе оттенки самой обложки,
+ *  без обложки или серая — из темы. Кэш в mem по обложке и теме. */
+function lvCoverPal(mem, st, th) {
+  const key = `${st.coverId}|${(st.colors || []).join()}|${th.accent}|${th.accent2}`;
+  if (mem.pal?.key === key) return mem.pal.cols;
+  let cols = (st.colors || []).filter((x) => /^#[0-9a-f]{6}$/i.test(x)).slice(0, 3);
+  if (!cols.length && st.cover && typeof OffscreenCanvas !== "undefined") {
+    try {
+      const oc = new OffscreenCanvas(24, 24), x = oc.getContext("2d", { willReadFrequently: true });
+      x.drawImage(st.cover, 0, 0, 24, 24);
+      cols = lvHues(x.getImageData(0, 0, 24, 24).data);
+    } catch { cols = []; }
+  }
+  const c0 = cols[0] ?? th.accent;
+  cols = [c0, cols[1] ?? (cols.length ? mix(c0, th.accent2, 0.55) : th.accent2), cols[2] ?? mix(c0, th.danger, 0.5)].map(lv565);
+  mem.pal = { key, cols };
+  return cols;
+}
+
+/** Уровни спектра из данных: 16 чисел 0..1 (другая длина — пересчёт); нет или мусор — null. */
+function lvBands(a) {
+  if (!Array.isArray(a) || !a.length) return null;
+  const v = a.map((x) => lvClamp(lvNum(x) ?? 0));
+  return Array.from({ length: 16 }, (_, i) => v[Math.min(v.length - 1, Math.floor(i * v.length / 16))]);
+}
+
+/** Раскладка названия для «Караоке»: самый крупный кегль (40..22), при котором влезает в 2 строки (мелкий — в 3). */
+function lvTitleLayout(c, title) {
+  let px = 40, lines = [];
+  for (; px >= 22; px -= 2) {
+    lvFont(c, px, 800);
+    lines = wrapText(c, title, 208, 3);
+    if (lines.length <= (px > 28 ? 2 : 3) && !String(lines.at(-1) ?? "").endsWith("…")) break;
+  }
+  if (px < 22) { px = 22; lvFont(c, px, 800); lines = wrapText(c, title, 208, 3); }
+  return { px, lines: lines.length ? lines : [" "], lh: Math.round(px * 1.06) };
+}
+
+/** Название по буквам: fill — пройденная доля (буквы цвета acc), kIn — мс с начала входа (Infinity — стоит),
+ *  kOut — мс с начала ухода (-Infinity — не уходит). Внизу экрана, от левого края 16. */
+function lvKaraoke(c, L, fill, kIn, kOut, acc, dim) {
+  const total = L.lines.reduce((s, l) => s + [...l].length, 0), nf = fill * total, stag = Math.min(24, 700 / Math.max(1, total));
+  const y0 = 228 - (L.lines.length - 1) * L.lh;
+  lvFont(c, L.px, 800); c.textAlign = "left";
+  let ci = 0;
+  L.lines.forEach((line, li) => {
+    const y = y0 + li * L.lh, chars = [...line];
+    for (let i = 0; i < chars.length; i++, ci++) {
+      const ch = chars[i];
+      if (ch === " ") continue;
+      const kin = kIn === Infinity ? 1 : lvBack((kIn - 380 - ci * stag) / 420), kout = kOut === -Infinity ? 0 : lvIn3((kOut - ci * 9) / 260);
+      const a = lvClamp(kin) * (1 - kout);
+      if (a <= 0.01) continue;
+      const x = 16 + c.measureText(chars.slice(0, i).join("")).width, dy = (1 - kin) * -18 - kout * 22, f = lvClamp(nf - ci);
+      c.globalAlpha = a;
+      c.fillStyle = f >= 1 ? acc : dim;
+      c.fillText(ch, x, y + dy);
+      if (f > 0 && f < 1) {
+        c.save(); c.beginPath(); c.rect(x, y - L.px - 20, c.measureText(ch).width * f, L.px + 40); c.clip();
+        c.fillStyle = acc; c.fillText(ch, x, y + dy); c.restore();
+      }
+    }
+  });
+  c.globalAlpha = 1;
+}
 
 const MEDIA_SKINS = [
   {
@@ -1124,85 +2245,251 @@ const MEDIA_SKINS = [
     },
   },
   {
-    id: "vinyl", name: "Пластинка",
-    params: [...MEDIA_FLAGS, COVER_PROC,
-      { key: "color", type: "color", label: "Цвет названия и диска", theme: "fg" },
-      { key: "accent", type: "color", label: "Цвет исполнителя, дорожек и тонарма", theme: "accent" }],
+    id: "aura", name: "Аура обложки",
+    params: [{ key: "live", type: "bool", label: "Живой фон, пока играет", def: true }, COVER_PROC,
+      { key: "color", type: "color", label: "Цвет названия", theme: "fg" }],
     period: mediaPeriod,
     draw(c, st, p, th, W, H, mem) {
-      // пластинка без вращения: обложка — «яблоко» в центре; игла к концу трека ближе к центру, на паузе тонарм отведён
-      if (st.mode !== "play") return mediaIdle(c, st, th, W, H);
-      const u = Math.min(W, H), m = Math.round(u * 0.05), land = W >= H, zone = drawProgress(c, st, p, th, W, H, m);
-      const bottom = zone < H - m ? zone - m : H - m, areaH = bottom - m;
-      const R = Math.round(land ? Math.min(areaH / 2, W * 0.22) : Math.min((W - 2 * m) / 2.3, areaH * 0.3));
-      const cx = land ? m + R : W / 2 - R * 0.1, cy = land ? m + areaH / 2 : m + R;
-      c.strokeStyle = p.color; c.lineWidth = 2;
-      c.beginPath(); c.arc(cx, cy, R - 1, 0, Math.PI * 2); c.stroke();
-      c.strokeStyle = p.accent; c.lineWidth = 1;
-      for (const k of [0.88, 0.77, 0.66]) { c.beginPath(); c.arc(cx, cy, R * k, 0, Math.PI * 2); c.stroke(); }
-      const L = Math.round(R * 0.46);
-      drawCover(c, mem, st, th, p.proc, cx - L, cy - L, 2 * L, 2 * L, L);
-      c.fillStyle = th.bg;
-      c.beginPath(); c.arc(cx, cy, Math.max(2, R * 0.04), 0, Math.PI * 2); c.fill();
-      const f = st.dur > 0 ? Math.min(1, st.pos / st.dur) : 0.3, px = cx + R * 1.12, py = cy - R * 0.92, rr = R * (0.84 - 0.2 * f);
-      const [ex, ey] = st.playing ? [cx + rr * Math.cos(0.15 * Math.PI), cy + rr * Math.sin(0.15 * Math.PI)] : [px, py + R * 1.2];
-      c.strokeStyle = p.accent; c.lineWidth = Math.max(3, R * 0.03); c.lineCap = "round";
-      c.beginPath(); c.moveTo(px, py); c.lineTo(ex, ey); c.stroke();
-      c.fillStyle = p.accent;
-      c.beginPath(); c.arc(px, py, Math.max(3, R * 0.06), 0, Math.PI * 2); c.fill();
-      c.fillStyle = p.color;
-      c.beginPath(); c.arc(ex, ey, Math.max(2, R * 0.035), 0, Math.PI * 2); c.fill();
-      const gap = Math.round(u * 0.025), specs = [{ text: st.title, px: u * 0.085, weight: 700, color: p.color, max: 2 },
-        { text: st.artist, px: u * 0.065, weight: 500, color: p.accent, max: 2 }, { text: p.album ? st.album : "", px: u * 0.055, weight: 500, color: p.accent, max: 1 }];
-      if (land) {
-        const x = m + Math.round(R * 2.25) + m, bl = fitBlocks(c, th, W - m - x, areaH, specs, gap);
-        drawBlocks(c, th, bl, x, m + (areaH - blockH(bl, gap)) / 2, gap);
-      } else {
-        const y = m + 2 * R + m, bl = fitBlocks(c, th, W - 2 * m, bottom - y, specs, gap);
-        drawBlocks(c, th, bl, W / 2, y + Math.max(0, (bottom - y - blockH(bl, gap)) / 2), gap, "center");
+      // верх экрана — медленная «лава» из цветов обложки (дышит с басом, если есть уровни); обложка и текст стоят
+      if (st.mode !== "play") return lvMediaIdle(c, st, th, W, H);
+      const b = lvEnter(c, W, H), cols = lvCoverPal(mem, st, th), live = p.live && st.playing;
+      if (st.playing) mem.at = st.now;  // на паузе аура замирает
+      const s = (mem.at ?? st.now) / 1000, bass = st.bands ? (st.bands[0] + st.bands[1] + st.bands[2]) / 3 : 0;
+      c.save();
+      c.globalCompositeOperation = "lighter";
+      [[cols[0], 60, 56, 0.21, 0.17, 120], [cols[1], 182, 50, 0.15, 0.23, 108], [cols[2], 120, 112, 0.19, 0.13, 116], [cols[0], 200, 120, 0.12, 0.19, 96]]
+        .forEach(([col, x0, y0, fx, fy, r], i) => {
+          const x = x0 + 40 * Math.sin(s * fx * 1.6 + i * 1.7), y = y0 + 22 * Math.cos(s * fy * 1.6 + i), rad = r * (1 + 0.1 * bass);
+          const g = lvRadial(c, x, y, rad, [[0, rgba(col, 0.5)], [1, rgba(col, 0)]], null);
+          if (g) { c.fillStyle = g; c.fillRect(0, 0, LV, 136); } else { c.fillStyle = rgba(col, 0.2); lvCircle(c, x, y, rad * 0.6); c.fill(); }
+        });
+      c.restore();
+      c.fillStyle = lvLinear(c, 0, 104, 0, 136, [[0, rgba(th.bg, 0)], [1, th.bg]], th.bg);
+      c.fillRect(0, 104, LV, 34);
+      c.fillStyle = th.bg; c.fillRect(0, 136, LV, 104);
+      c.save();  // обложка с цветной тенью
+      lvRR(c, 64, 10, 112, 112, 10); c.shadowColor = rgba(cols[1], 0.75); c.shadowBlur = 26 * b.s; c.fillStyle = th.bg; c.fill();
+      c.restore();
+      drawCover(c, mem, st, th, p.proc, 64, 10, 112, 112, 10);
+      lvFont(c, 24, 700); lvFit(c, st.title, 120, 160, 216, p.color, "center");
+      lvFont(c, 20, 500); lvFit(c, st.artist || st.album || " ", 120, 186, 216, lvReadable(cols[1], 0.6), "center");
+      lvMediaBar(c, st, th, cols, 16, 200, 208, 4);
+      lvFont(c, 18, 500);
+      lvText(c, fmtTime(st.pos), 16, 228, th.muted);
+      if (st.dur > 0) lvText(c, fmtTime(st.dur), 224, 228, th.muted, "right");
+      const sharp = [b.r(0, 140, LV, 54), b.r(0, 208, LV, 32)];
+      if (live) return lvRet(83, { until: st.now + 1000, fps: 12, rect: b.r(0, 0, LV, 136) }, sharp);
+      return lvRet(st.playing ? lvToSec(st.now) : 60000, null, sharp);
+    },
+  },
+  {
+    id: "vinyl", name: "Винил",
+    params: [COVER_PROC,
+      { key: "color", type: "color", label: "Цвет названия", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет тонарма", theme: "muted" }],
+    period: mediaPeriod,
+    draw(c, st, p, th, W, H, mem) {
+      // крутится только «яблоко» с обложкой (33⅓ об/мин); блик на дорожках неподвижен, как в жизни. Пауза — мотор
+      // тормозит по инерции, тонарм приподнимается; игла ползёт к центру — прогресс
+      if (st.mode !== "play") return lvMediaIdle(c, st, th, W, H);
+      const b = lvEnter(c, W, H), cols = lvCoverPal(mem, st, th), dt = lvDt(mem, st.now), RPM = 3.49;
+      const tw = st.playing ? RPM : 0, tl = st.playing ? 0 : 1;
+      mem.w ??= tw; mem.a ??= 0; mem.lift ??= tl;
+      mem.w += (tw - mem.w) * (1 - Math.exp(-dt / (st.playing ? 0.3 : 0.9)));
+      if (Math.abs(mem.w - tw) < 0.02) mem.w = tw;
+      mem.a = (mem.a + mem.w * dt) % LV_TAU;
+      mem.lift += (tl - mem.lift) * (1 - Math.exp(-dt / 0.15));
+      if (Math.abs(mem.lift - tl) < 0.01) mem.lift = tl;
+      const C = { x: 120, y: 96 }, R = 88, LBL = 33, P = { x: 206, y: 34 }, L = 100;
+      lvFill(c, b, mix(cols[0], th.bg, 0.84));
+      c.fillStyle = th.bg; c.fillRect(-b.ox / b.s - 1, 194, b.W / b.s + 2, 60);
+      c.save(); c.shadowColor = "rgba(0,0,0,0.7)"; c.shadowBlur = 14 * b.s; c.shadowOffsetY = 4 * b.s;
+      c.fillStyle = "#0e0e11"; lvCircle(c, C.x, C.y, R); c.fill(); c.restore();
+      c.lineWidth = 1; c.strokeStyle = "rgba(255,255,255,0.045)";
+      for (let r = LBL + 6; r < R - 3; r += 2.5) { lvCircle(c, C.x, C.y, r); c.stroke(); }
+      c.strokeStyle = "#000000"; c.lineWidth = 1.6;
+      for (const r of [50, 63, 76]) { lvCircle(c, C.x, C.y, r); c.stroke(); }
+      c.strokeStyle = "rgba(255,255,255,0.16)"; c.lineWidth = 1; lvCircle(c, C.x, C.y, R - 0.5); c.stroke();
+      if (c.createConicGradient) {  // неподвижный блик
+        const cg = c.createConicGradient(-Math.PI / 4, C.x, C.y);
+        for (const [k, a] of [[0, 0], [0.07, 0.13], [0.14, 0], [0.5, 0], [0.57, 0.1], [0.64, 0], [1, 0]]) cg.addColorStop(k, `rgba(255,255,255,${a})`);
+        c.fillStyle = cg; c.beginPath(); c.arc(C.x, C.y, R - 2, 0, LV_TAU); c.arc(C.x, C.y, LBL + 3, 0, LV_TAU, true); c.fill();
       }
+      c.save(); c.translate(C.x, C.y); lvRot(c, mem.a);
+      if (st.cover) drawCover(c, mem, st, th, p.proc, -LBL, -LBL, 2 * LBL, 2 * LBL, LBL);
+      else {  // без обложки — «яблоко» цветов темы с полосой
+        c.fillStyle = cols[0]; lvCircle(c, 0, 0, LBL); c.fill();
+        c.fillStyle = cols[1]; c.fillRect(-LBL, -6, 2 * LBL, 12);
+      }
+      c.fillStyle = rgba(cols[2], 0.9); c.fillRect(-2, -LBL, 4, 9);  // метка на «яблоке»: вращение видно и на однотонной обложке
+      c.restore();
+      c.fillStyle = "#000000"; lvCircle(c, C.x, C.y, 2.5); c.fill();
+      // тонарм: точка на окружности радиуса rn на расстоянии L от оси
+      const needleAt = (rn) => {
+        const dx = C.x - P.x, dy = C.y - P.y, d = Math.hypot(dx, dy), a = (L * L - rn * rn + d * d) / (2 * d), h = Math.sqrt(Math.max(0, L * L - a * a));
+        const mx = P.x + (a * dx) / d, my = P.y + (a * dy) / d;
+        return { x: mx + (h * dy) / d, y: my - (h * dx) / d };
+      };
+      const prog = st.dur > 0 ? lvClamp(st.pos / st.dur) : 0.3, N = needleAt(lvLerp(84, 42, prog)), lift = mem.lift;
+      const ang = Math.atan2(N.y - P.y, N.x - P.x), ux = Math.cos(ang), uy = Math.sin(ang), sh = 2 + 6 * lift, up = 3 * lift;
+      c.lineCap = "round";
+      c.strokeStyle = "rgba(0,0,0,0.55)"; c.lineWidth = 5;
+      c.beginPath(); c.moveTo(P.x + sh, P.y + sh); c.lineTo(N.x + sh, N.y + sh); c.stroke();
+      c.fillStyle = "#26282e"; lvCircle(c, P.x, P.y, 13); c.fill(); c.strokeStyle = "#3c3f46"; c.lineWidth = 1.5; c.stroke();
+      c.fillStyle = mix(p.accent, th.bg, 0.4); lvCircle(c, P.x - ux * 17, P.y - uy * 17, 8); c.fill();  // противовес
+      c.strokeStyle = p.accent; c.lineWidth = 4;
+      c.beginPath(); c.moveTo(P.x - ux * 10, P.y - uy * 10); c.lineTo(N.x - up * ux, N.y - up); c.stroke();
+      c.save(); c.translate(N.x - up * ux, N.y - up); lvRot(c, ang); c.fillStyle = p.accent; lvRR(c, -4, -5, 15, 10, 2); c.fill(); c.restore();
+      c.fillStyle = p.accent; lvCircle(c, P.x, P.y, 5); c.fill();
+      c.lineCap = "butt";
+      lvFont(c, 22, 700); lvFit(c, st.title, 16, 216, 208, p.color);
+      const tm = st.playing ? fmtTime(st.pos) : "пауза";
+      lvFont(c, 18, 500); const tmW = c.measureText(tm).width;
+      lvText(c, tm, 224, 236, th.muted, "right");
+      lvFit(c, st.artist || st.album || "", 16, 236, 200 - tmW, lvReadable(cols[1], 0.6));
+      const sharp = [b.r(0, 196, LV, 44)];
+      const lifting = mem.lift !== tl, spinning = mem.w > 0;
+      if (spinning || lifting) return lvRet(42, { until: st.now + 500, fps: 24, rect: lifting ? b.r(80, 14, 152, 186) : b.r(84, 60, 72, 72) }, sharp);
+      return lvRet(st.playing ? lvToSec(st.now) : 60000, null, sharp);
     },
   },
   {
     id: "tape", name: "Кассета",
-    params: [...MEDIA_FLAGS,
-      { key: "color", type: "color", label: "Цвет корпуса и названия", theme: "fg" },
-      { key: "accent", type: "color", label: "Цвет ленты и исполнителя", theme: "accent" }],
+    params: [{ key: "color", type: "color", label: "Цвет исполнителя", theme: "fg" }],
     period: mediaPeriod,
-    draw(c, st, p, th, W, H) {
-      // кассета: название на наклейке, лента перематывается с левой катушки на правую по ходу трека
-      if (st.mode !== "play") return mediaIdle(c, st, th, W, H);
-      const u = Math.min(W, H), m = Math.round(u * 0.05), zone = drawProgress(c, st, p, th, W, H, m);
-      const bottom = zone < H - m ? zone - m : H - m, areaH = bottom - m;
-      const bw = Math.round(Math.min(W - 2 * m, areaH * 1.6)), bh = Math.round(Math.min(areaH, bw / 1.6));
-      const bx = Math.round((W - bw) / 2), by = Math.round(m + (areaH - bh) / 2), lw = Math.max(2, Math.round(u * 0.008));
-      roundRect(c, bx, by, bw, bh, bw * 0.04);
-      c.strokeStyle = p.color; c.lineWidth = lw; c.stroke();
-      const pad = Math.round(bw * 0.06), lx = bx + pad, ly = by + pad, lW = bw - 2 * pad, lH = Math.round(bh * 0.42), ip = Math.round(lH * 0.08), g = Math.round(ip * 0.3);
-      c.strokeStyle = p.accent; c.lineWidth = Math.max(1, lw - 1);
-      c.strokeRect(lx, ly, lW, lH);
-      const bl = fitBlocks(c, th, lW - 2 * ip, lH - 2 * ip, [{ text: st.title, px: lH * 0.32, weight: 700, color: p.color, max: 1 },
-        { text: st.artist, px: lH * 0.24, weight: 500, color: p.accent, max: 1 }, { text: p.album ? st.album : "", px: lH * 0.19, weight: 500, color: p.accent, max: 1 }], g);
-      drawBlocks(c, th, bl, lx + ip, ly + ip + Math.max(0, (lH - 2 * ip - blockH(bl, g)) / 2), g);
-      const wy0 = ly + lH + pad * 0.5, wy1 = by + bh - pad, cy = (wy0 + wy1) / 2;
-      const rMax = Math.min((wy1 - wy0) / 2, bw * 0.19), rh = rMax * 0.38, f = st.dur > 0 ? Math.min(1, st.pos / st.dur) : 0.5;
-      [[bx + bw * 0.28, 1 - f], [bx + bw * 0.72, f]].forEach(([x, k]) => {
-        c.fillStyle = p.accent;
-        c.beginPath(); c.arc(x, cy, rh + (rMax - rh) * k, 0, Math.PI * 2); c.fill();
-        c.fillStyle = th.bg;
-        c.beginPath(); c.arc(x, cy, rh, 0, Math.PI * 2); c.fill();
-        c.strokeStyle = p.color; c.lineWidth = Math.max(2, rh * 0.14);
-        c.beginPath(); c.arc(x, cy, rh, 0, Math.PI * 2); c.stroke();
-        for (let i = 0; i < 3; i++) {  // спицы вращаются непрерывно, пока играет: позиция трека с долями секунды
-          const a = st.pos * 1.3 + i * Math.PI * 2 / 3;
-          c.beginPath(); c.moveTo(x + Math.cos(a) * rh * 0.35, cy + Math.sin(a) * rh * 0.35); c.lineTo(x + Math.cos(a) * rh, cy + Math.sin(a) * rh); c.stroke();
+    draw(c, st, p, th, W, H, mem) {
+      // лента перематывается с левой катушки на правую по ходу трека; скорость ленты постоянна, поэтому пустеющая
+      // катушка крутится всё быстрее. Двигаются только втулки в окошке
+      if (st.mode !== "play") return lvMediaIdle(c, st, th, W, H);
+      const b = lvEnter(c, W, H), cols = lvCoverPal(mem, st, th), dt = lvDt(mem, st.now);
+      const HUB = 11, FULL = 36, V = 20, f = st.dur > 0 ? lvClamp(st.pos / st.dur) : 0.5, A = FULL * FULL - HUB * HUB;
+      const r1 = Math.sqrt(HUB * HUB + A * (1 - f)), r2 = Math.sqrt(HUB * HUB + A * f);
+      mem.a1 = (mem.a1 ?? 0) + (st.playing ? (V / r1) * dt : 0); mem.a2 = (mem.a2 ?? 0) + (st.playing ? (V / r2) * dt : 0);
+      const edge = mix(th.card, th.fg, 0.12), ink = "#1f1b2a", paper = mix(cols[1], "#f1ede6", 0.84);
+      lvRR(c, 8, 12, 224, 146, 12); c.fillStyle = th.card; c.fill(); c.strokeStyle = edge; c.lineWidth = 1.5; c.stroke();
+      c.fillStyle = edge; for (const [x, y] of [[18, 22], [222, 22], [18, 148], [222, 148]]) { lvCircle(c, x, y, 3); c.fill(); }
+      lvRR(c, 22, 22, 196, 100, 6); c.fillStyle = paper; c.fill();  // наклейка цветов обложки
+      cols.forEach((col, i) => { c.fillStyle = col; c.fillRect(22, 104 + i * 5, 196, 5); });
+      lvSerif(c, 20, 600); lvFit(c, st.title, 34, 46, 172, ink);
+      c.fillStyle = rgba(ink, 0.25); c.fillRect(34, 52, 172, 1);
+      lvSerif(c, 18); lvText(c, "A", 30, 98, rgba(ink, 0.7));
+      const reel = (x, y, r, a) => {
+        c.fillStyle = "#3b2619"; lvCircle(c, x, y, r); c.fill();
+        c.fillStyle = "#ece8df"; lvCircle(c, x, y, HUB); c.fill();
+        c.fillStyle = "#0a0a0c"; lvCircle(c, x, y, 5.5); c.fill();
+        c.save(); c.translate(x, y); lvRot(c, a);
+        for (let i = 0; i < 6; i++) { lvRot(c, LV_TAU / 6); c.fillRect(-1.5, 5, 3, 4); }
+        c.restore();
+      };
+      c.save(); lvRR(c, 56, 58, 128, 40, 20); c.fillStyle = "#0a0a0c"; c.fill(); c.clip();
+      reel(84, 78, r1, mem.a1); reel(156, 78, r2, mem.a2);
+      c.fillStyle = "rgba(255,255,255,0.06)"; c.beginPath(); c.moveTo(70, 58); c.lineTo(96, 58); c.lineTo(76, 98); c.lineTo(50, 98); c.fill();
+      c.restore();
+      c.strokeStyle = edge; c.lineWidth = 1.5; lvRR(c, 56, 58, 128, 40, 20); c.stroke();
+      c.fillStyle = mix(th.card, th.fg, 0.06); c.beginPath(); c.moveTo(58, 158); c.lineTo(68, 134); c.lineTo(172, 134); c.lineTo(182, 158); c.fill();
+      c.fillStyle = th.bg; for (const x of [92, 148]) { lvCircle(c, x, 147, 4); c.fill(); }
+      const tm = fmtTime(st.pos);
+      lvFont(c, 18, 500); const tmW = c.measureText(tm).width;
+      lvText(c, tm, 226, 186, th.muted, "right");
+      lvFont(c, 20, 700); lvFit(c, st.artist || " ", 14, 186, 200 - tmW, p.color);
+      lvFont(c, 18, 500); lvFit(c, st.album || "", 14, 210, 212, th.muted);
+      lvMediaBar(c, st, th, cols, 14, 224, 212, 3);
+      const sharp = [b.r(0, 166, LV, 74)];
+      if (st.playing) return lvRet(50, { until: st.now + 1000, fps: 20, rect: b.r(56, 58, 128, 40) }, sharp);
+      return lvRet(60000, null, sharp);
+    },
+  },
+  {
+    id: "spectrum", name: "Спектр",
+    params: [COVER_PROC, { key: "color", type: "color", label: "Цвет названия", theme: "fg" }],
+    period: mediaPeriod,
+    draw(c, st, p, th, W, H, mem) {
+      // 16 светодиодных столбиков цветов обложки: быстрый рост, мягкий спад, пики падают с ускорением. Уровни звука —
+      // data.media.bands (16 чисел 0..1); пока их нет — спокойная волна, пока играет (не притворяется звуком)
+      if (st.mode !== "play") return lvMediaIdle(c, st, th, W, H);
+      const b = lvEnter(c, W, H), cols = lvCoverPal(mem, st, th), dt = lvDt(mem, st.now), real = !!st.bands;
+      const SEGN = 17, SH = 5, SG = 1, BW = 10, BG = 3, X0 = 16, BASE = 200;
+      if (mem.segKey !== cols.join()) {
+        mem.segKey = cols.join();
+        mem.seg = Array.from({ length: SEGN }, (_, j) => { const f = j / (SEGN - 1); return lvReadable(f < 0.5 ? mix(cols[2], cols[0], f * 2) : mix(cols[0], cols[1], (f - 0.5) * 2), 0.42); });
+      }
+      mem.lv ??= new Array(16).fill(0); mem.pk ??= new Array(16).fill(0); mem.pv ??= new Array(16).fill(0); mem.ph ??= new Array(16).fill(0);
+      const t = st.now / 1000;
+      drawCover(c, mem, st, th, p.proc, 16, 14, 58, 58, 8);
+      lvFont(c, 20, 700); lvFit(c, st.title, 86, 32, 138, p.color);
+      lvFont(c, 18, 500); lvFit(c, st.artist || st.album || " ", 86, 54, 138, lvReadable(cols[1], 0.6));
+      lvFit(c, st.dur > 0 ? `${fmtTime(st.pos)} / ${fmtTime(st.dur)}` : fmtTime(st.pos), 86, 74, 138, th.muted);
+      let moving = false;
+      for (let i = 0; i < 16; i++) {
+        const target = !st.playing ? 0 : real ? st.bands[i] : 0.18 + 0.42 * (0.5 + 0.5 * Math.sin(t * 2.4 - i * 0.42)) * (0.75 + 0.25 * Math.sin(t * 0.9));
+        mem.lv[i] = target > mem.lv[i] ? target : Math.max(target, mem.lv[i] - 1.6 * dt);
+        if (mem.lv[i] >= mem.pk[i]) { mem.pk[i] = mem.lv[i]; mem.pv[i] = 0; mem.ph[i] = 0.25; }
+        else if ((mem.ph[i] -= dt) <= 0) { mem.pv[i] += 2.4 * dt; mem.pk[i] = Math.max(mem.lv[i], mem.pk[i] - mem.pv[i] * dt); }
+        if (mem.lv[i] < 0.004 && mem.pk[i] < 0.004) mem.lv[i] = mem.pk[i] = 0; else moving = true;
+        const lit = Math.round(mem.lv[i] * SEGN), pk = Math.min(SEGN - 1, Math.round(mem.pk[i] * SEGN)), x = X0 + i * (BW + BG);
+        for (let j = 0; j < SEGN; j++) {
+          c.fillStyle = j < lit ? mem.seg[j] : j === pk && pk > 0 ? th.fg : th.dim;
+          c.fillRect(x, BASE - (j + 1) * (SH + SG), BW, SH);
         }
-      });
-      c.strokeStyle = p.color; c.lineWidth = lw;  // скос внизу корпуса
-      c.beginPath();
-      c.moveTo(bx + bw * 0.2, by + bh); c.lineTo(bx + bw * 0.25, by + bh - pad * 0.8); c.lineTo(bx + bw * 0.75, by + bh - pad * 0.8); c.lineTo(bx + bw * 0.8, by + bh);
-      c.stroke();
-      return st.playing ? 1 : 0;
+        for (let j = 0; j < Math.min(3, lit); j++) {  // отражение
+          c.fillStyle = rgba(mem.seg[j], [0.28, 0.14, 0.06][j]);
+          c.fillRect(x, BASE + 2 + j * (SH + SG), BW, SH);
+        }
+      }
+      lvMediaBar(c, st, th, cols, 16, 226, 208, 3);
+      const sharp = [b.r(80, 12, 160, 70)];
+      if (moving || st.playing) return lvRet(real ? 33 : 66, { until: st.now + 500, fps: real ? 30 : 15, rect: b.r(X0, 96, 208, 126) }, sharp);
+      return lvRet(60000, null, sharp);
+    },
+  },
+  {
+    id: "karaoke", name: "Караоке",
+    params: [COVER_PROC, { key: "color", type: "color", label: "Цвет непройденных букв", theme: "muted" }],
+    period: mediaPeriod,
+    draw(c, st, p, th, W, H, mem) {
+      // название крупно, заливка цветом обложки ползёт по буквам с прогрессом трека. Смена трека: обложка
+      // переворачивается, буквы старого названия улетают, нового — падают по одной (~1,5 с), потом снова покой
+      if (st.mode !== "play") return lvMediaIdle(c, st, th, W, H);
+      const b = lvEnter(c, W, H), cols = lvCoverPal(mem, st, th), key = `${st.title}\u0001${st.artist}`;
+      const fill = st.dur > 0 ? lvClamp(st.pos / st.dur) : 0, acc = lvReadable(cols[1], 0.62);
+      if (mem.key !== undefined && mem.key !== key) { mem.prev = { L: mem.L, cover: mem.cover, cols: mem.cols, fill: mem.fill }; mem.chAt = st.now; }
+      if (mem.key !== key) { mem.key = key; mem.L = lvTitleLayout(c, st.title); }
+      mem.cover = st.cover; mem.cols = cols; mem.fill = fill;
+      const k = mem.chAt === undefined ? Infinity : st.now - mem.chAt, L = mem.L, prev = mem.prev;
+      const total = L.lines.reduce((s, l) => s + [...l].length, 0), stag = Math.min(24, 700 / Math.max(1, total));
+      const ptotal = prev ? prev.L.lines.reduce((s, l) => s + [...l].length, 0) : 0;
+      const END = Math.max(600, 380 + total * stag + 420, 260 + ptotal * 9);
+      // обложка: переворот 0–600 мс
+      const flip = lvClamp(k / 600), sx = Math.abs(Math.cos(lvInOut(flip) * Math.PI)), old = flip < 0.5 && prev;
+      if (flip >= 1) drawCover(c, mem, st, th, p.proc, 16, 16, 96, 96, 10);
+      else {
+        c.save(); c.translate(64, 64); c.scale(Math.max(0.02, sx), 1);
+        if (old) {
+          lvRR(c, -48, -48, 96, 96, 10); c.fillStyle = prev.cols[0]; c.fill();
+          if (prev.cover) { c.clip(); try { c.drawImage(prev.cover, -48, -48, 96, 96); } catch { /* обложку уже закрыли */ } }
+        } else drawCover(c, mem, st, th, p.proc, -48, -48, 96, 96, 10);
+        c.fillStyle = `rgba(0,0,0,${(1 - sx) * 0.6})`; lvRR(c, -48, -48, 96, 96, 10); c.fill();
+        c.restore();
+      }
+      // правая колонка въезжает 200–600 мс
+      const kc = k === Infinity ? 1 : lvOut3((k - 200) / 400);
+      c.save(); c.globalAlpha = kc; c.translate(0, (1 - kc) * 10);
+      lvFont(c, 20, 700);  // слово шире колонки — мельче, а не перенос посреди слова
+      if (Math.max(0, ...clean(st.artist).split(" ").map((w) => c.measureText(w).width)) > 100) lvFont(c, 18, 700);
+      c.fillStyle = acc; c.textAlign = "left";
+      wrapText(c, st.artist || " ", 100, 2).forEach((l, i) => c.fillText(l, 124, 32 + i * 22));
+      lvFont(c, 18, 500); c.fillStyle = th.muted;
+      wrapText(c, st.album, 100, 2).forEach((l, i) => c.fillText(l, 124, 80 + i * 20));
+      lvFit(c, st.dur > 0 ? `${fmtTime(st.pos)} / ${fmtTime(st.dur)}` : fmtTime(st.pos), 124, 118, 104, th.fg);
+      c.restore();
+      if (prev && k < END) lvKaraoke(c, prev.L, prev.fill, Infinity, k, acc, p.color);
+      lvKaraoke(c, L, fill, prev ? k : Infinity, -Infinity, acc, p.color);
+      const sharp = [b.r(118, 10, 122, 116)];
+      if (k < END) return lvRet(42, { until: mem.chAt + END, fps: 24, rect: b.r(0, 0, LV, LV) }, sharp);
+      if (!st.playing) return lvRet(60000, null, sharp);
+      lvFont(c, L.px, 800);
+      const tw = L.lines.reduce((s, l) => s + c.measureText(l).width, 0);  // заливка подрастает на пиксель
+      return lvRet(Math.min(lvToSec(st.now), lvClamp(st.dur * 1000 / Math.max(1, tw), 100, 1000)), null, sharp);
     },
   },
   {
@@ -1211,7 +2498,7 @@ const MEDIA_SKINS = [
       { key: "progress", type: "bool", label: "Полоса прогресса", def: true },
       { key: "color", type: "color", label: "Цвет часов и названия", theme: "fg" },
       { key: "accent", type: "color", label: "Цвет даты, исполнителя и полосы", theme: "accent" }],
-    period: (p, st) => (st?.mode === "play" && st.playing && p.progress ? playStep(st) : 60000),
+    period: (p, st) => (st?.mode === "play" && st.playing && p.progress ? 1000 : 60000),
     draw(c, st, p, th, W, H) {
       // крупные часы, под ними — что играет; ничего не играет — только часы и дата
       const u = Math.min(W, H), m = Math.round(u * 0.05), play = st.mode === "play", clockH = H * (play ? 0.46 : 0.66);
@@ -1246,7 +2533,7 @@ const MEDIA_SKINS = [
       { key: "accent", type: "color", label: "Цвет, если обложка серая", theme: "accent" }],
     period: mediaPeriod,
     draw(c, st, p, th, W, H, mem) {
-      // акцент — самый заметный яркий цвет обложки (чистый оттенок: на TN-панели не «плывёт»)
+      // акцент — самый заметный яркий цвет обложки (чистый оттенок)
       if (st.mode !== "play") return mediaIdle(c, st, th, W, H);
       const col = coverColor(mem, st) || p.accent, u = Math.min(W, H), m = Math.round(u * 0.05), land = W >= H, band = Math.max(4, Math.round(u * 0.025));
       const zone = drawProgress(c, st, { ...p, accent: col }, th, W, H, m), bottom = zone < H - m ? zone - m : H - m, gap = Math.round(u * 0.025);
@@ -1355,8 +2642,10 @@ export function mergeNote(list, n, max = 50) {
 /** «срочно, Звонок» -> ["срочно", "звонок"]. */
 export const keywords = (s) => String(s || "").split(/[,;\n]/).map((w) => w.trim().toLowerCase()).filter(Boolean);
 
-/** Уведомление важное: в приложении, заголовке или тексте есть одно из слов (без учёта регистра). */
+/** Уведомление важное: помечено важным (n.important — от скрипта, /api/notify) или в приложении, заголовке или тексте
+ *  есть одно из слов (без учёта регистра). */
 export function isImportant(n, words) {
+  if (n.important === true) return true;
   const t = `${n.app || ""} ${n.title || ""} ${n.body || ""}`.toLowerCase();
   return words.some((w) => t.includes(w));
 }
@@ -1369,7 +2658,8 @@ function notifyState(now, data) {
   if (!data?.items) return { ...base, mode: "wait" };
   const items = data.items.slice(-50).reverse().map((n) => {
     const title = clean(tidyTitle(n), 200), body = clean(n.body, 400);
-    return { app: clean(n.app || n.appId, 60), title: title || body, body: title ? body : "", time: +n.time || +n.recv || now, recv: +n.recv || 0 };
+    return { app: clean(n.app || n.appId, 60), appId: String(n.appId || ""), title: title || body, body: title ? body : "", time: +n.time || +n.recv || now,
+      recv: +n.recv || 0, important: n.important === true };
   });
   const day = new Date(now).toDateString();
   return { ...base, mode: "ok", items, allowed: data.allowed ?? 0, today: items.filter((n) => new Date(n.time).toDateString() === day).length };
@@ -1384,6 +2674,37 @@ function notifyIdle(c, st, th, W, H, text = "Нет новых уведомле�
 
 const HOLD = { key: "hold", type: "range", label: "Держать на экране, с", min: 5, max: 300, def: 30 };
 const SHOW_BODY = { key: "body", type: "bool", label: "Показывать текст", def: true };
+
+/** Слова «важного» по умолчанию — как у правил «Динамических уведомлений». */
+const LV_WORDS = "срочно, важно, позвони, звонок, urgent";
+
+/** Карточка «Стопки»: d — глубина (0 — передняя, < 0 — ещё падает сверху, > 1 — видна краем), k — мс с прихода. */
+function lvPileCard(c, th, p, n, d, now, k) {
+  const X = 12, Y0 = 14, CW = 216, CH = 168, col = lvAppColor(n), bg = mix(col, th.bg, 0.84);
+  const y = d < 0 ? Y0 + d * 210 : Y0 + d * 9, sc = d < 0 ? 1 : 1 - d * 0.05, w = CW * sc, x = X + (CW - w) / 2;
+  lvRR(c, x, y, w, CH, 16); c.fillStyle = bg; c.fill();
+  if (d > 1.05) { c.fillStyle = rgba("#000000", Math.min(0.7, (d - 1) * 0.3 + 0.25)); c.fill(); return; }
+  const imp = isImportant(n, keywords(LV_WORDS));
+  c.save(); lvRR(c, x, y, w, CH, 16); c.clip();
+  c.fillStyle = rgba(col, 0.7); c.fillRect(x, y, w, 2);
+  lvGlyph(c, n, x + 22, y + 22, 9);
+  lvFont(c, 18, 500);
+  const ago = imp ? "важное" : lvAgo(now - n.time), aw = c.measureText(ago).width;
+  lvText(c, ago, x + w - 16, y + 28, imp ? th.danger : th.muted, "right");
+  lvFont(c, 18, 700); lvFit(c, n.app || "Уведомление", x + 38, y + 28, Math.max(20, w - 38 - aw - 26), lvReadable(col, 0.6));
+  drawBadge(c, th, x + 38, y + 68, 22, n, whoOf(n), col, "icon");
+  lvFont(c, 22, 700); lvFit(c, n.title || n.app || "Уведомление", x + 70, y + 76, w - 86, p.color);
+  if (p.body !== false && n.body) {
+    lvFont(c, 18, 500); c.fillStyle = mix(p.color, th.bg, 0.15); c.textAlign = "left";
+    wrapText(c, n.body, w - 32, p.lines || 2).forEach((l, i) => c.fillText(l, x + 16, y + 110 + i * 20));
+  }
+  if (d > 0) { c.fillStyle = rgba("#000000", d * 0.45); c.fillRect(x, y, w, CH); }
+  c.restore();
+  if (imp && d < 0.5) {  // важное: обводка пульсирует первые 3 с после прихода, потом горит ровно
+    const a = k < 3000 ? 0.55 + 0.45 * Math.cos((k / 1000) * LV_TAU * 1.2) : 0.8;
+    lvRR(c, x + 1, y + 1, w - 2, CH - 2, 15); c.strokeStyle = rgba(th.danger, lvClamp(a)); c.lineWidth = 2; c.stroke();
+  }
+}
 
 const NOTIFY_SKINS = [
   {
@@ -1584,38 +2905,63 @@ const NOTIFY_SKINS = [
     },
   },
   {
-    id: "urgent", name: "Важные",
+    id: "urgent", name: "Важное",
     params: [HOLD,
-      { key: "words", type: "text", label: "Слова (через запятую)", def: "срочно, важно, позвони, звонок, urgent" },
-      { key: "blink", type: "bool", label: "Мигать рамкой", def: false },
+      { key: "words", type: "text", label: "Слова (через запятую)", def: LV_WORDS },
       SHOW_BODY,
       { key: "color", type: "color", label: "Цвет текста", theme: "fg" },
-      { key: "accent", type: "color", label: "Цвет рамки", theme: "danger" },
+      { key: "accent", type: "color", label: "Цвет «важного» и колец", theme: "danger" },
     ],
     period: () => 1000,
     draw(c, st, p, th, W, H) {
-      // только уведомления со словами из списка: карточка в толстой рамке; без них — часы и счётчик важных за сегодня
-      if (st.mode !== "ok" || !st.allowed) return notifyIdle(c, st, th, W, H);
-      const words = keywords(p.words), hot = st.items.filter((x) => isImportant(x, words)), n = hot[0];
-      const day = new Date(st.now).toDateString(), today = hot.filter((x) => new Date(x.time).toDateString() === day).length;
-      if (!n || !n.recv || st.now - n.recv >= p.hold * 1000) {
-        return placeholder(c, st, th, W, H, words.length ? "Важных нет" : "Слова не заданы", `Важных сегодня: ${today}`, p.accent, true);
+      // только важные (слова из списка или n.important от скрипта): весь экран, аватар выпрыгивает, кольца «звонка»
+      // первые ≤10 с; через «Держать на экране» — галочка «прочитано», текст уходит, остаются часы и счётчик за сегодня
+      if (st.mode !== "ok" || !st.allowed) { notifyIdle(c, st, th, W, H); return lvRet(lvToMin(st.now)); }
+      const words = keywords(p.words), hot = st.items.filter((x) => isImportant(x, words)), n = hot[0], now = st.now;
+      const day = new Date(now).toDateString(), today = hot.filter((x) => new Date(x.time).toDateString() === day).length;
+      const R = p.hold * 1000, k = n?.recv ? now - n.recv : Infinity, red = p.$motion === "reduced", END = R + 1700;
+      if (!n || k >= END) {
+        placeholder(c, st, th, W, H, words.length ? "Важных нет" : "Слова не заданы", `Важных сегодня: ${today}`, p.accent, true);
+        return lvRet(lvToMin(now));
       }
-      const u = Math.min(W, H), lw = Math.round(u * (p.blink && st.S % 2 ? 0.012 : 0.035)), m = Math.round(u * 0.05 + u * 0.035);
-      const w = W - 2 * m, hp = Math.round(u * 0.058), gap = Math.round(u * 0.03);
-      c.fillStyle = p.accent;
-      for (const [x, y, rw, rh] of [[0, 0, W, lw], [0, H - lw, W, lw], [0, 0, lw, H], [W - lw, 0, lw, H]]) c.fillRect(x, y, rw, rh);
-      font(c, hp * 0.9, th, 500);
-      const ago = agoRu(st.now - n.time), aw = c.measureText(ago).width;
-      c.textAlign = "right"; c.fillStyle = p.color;
-      c.fillText(ago, W - m, m + hp);
-      font(c, hp, th, 800);
-      c.textAlign = "left"; c.fillStyle = p.accent;
-      c.fillText(ellipsize(c, `ВАЖНО · ${n.app || "уведомление"}`, Math.max(20, w - aw - gap)), m, m + hp);
-      const top = m + hp * 1.6, body = p.body && n.body;
-      const bl = fitBlocks(c, th, w, H - m - top, [{ text: n.title, px: u * 0.11, weight: 700, color: p.color, max: body ? 2 : 4 },
-        { text: body ? n.body : "", px: u * 0.065, weight: 500, color: p.color, max: 3 }], gap);
-      drawBlocks(c, th, bl, m, top, gap);
+      const b = lvEnter(c, W, H), X = 120, Y = 84, col = lvAppColor(n), RING = Math.min(R, 10000);
+      const ke = red ? Infinity : k, gone = red ? 0 : lvIn3((k - R - 1200) / 500), enter = ke === Infinity ? 1 : lvSpring(ke, 2.2, 0.45);
+      const readK = lvClamp((k - R) / (red ? 1 : 700)), tk = (d) => (ke === Infinity ? 1 : lvOut3((ke - d) / 350));
+      c.save(); c.globalAlpha = 1 - gone; c.translate(0, -gone * 20);
+      if (!red && k > 300 && k < RING) lvRipples(c, X, Y, 38, 78, k - 300, 1800, 3, p.accent, 2, 0.55);
+      const r = 36 * enter;
+      if (r > 0.5) drawBadge(c, th, X, Y, r, n, whoOf(n), mix(col, th.bg, readK * 0.5), "initials");
+      if (readK > 0) {  // галочка «прочитано»
+        const ok = th.accent2;
+        c.fillStyle = rgba("#000000", 0.35 * readK); lvCircle(c, X, Y, r); c.fill();
+        c.strokeStyle = ok; c.lineWidth = 3; c.beginPath(); c.arc(X, Y, r + 4, -Math.PI / 2, -Math.PI / 2 + LV_TAU * lvOut3(readK)); c.stroke();
+        const ck = red ? 1 : lvOut3((k - R - 300) / 350);
+        if (ck > 0) {
+          const p1 = [X - 13, Y + 1], p2 = [X - 4, Y + 10], p3 = [X + 14, Y - 9];
+          c.lineWidth = 5; c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = "#ffffff";
+          c.beginPath(); c.moveTo(...p1);
+          if (ck < 0.4) c.lineTo(lvLerp(p1[0], p2[0], ck / 0.4), lvLerp(p1[1], p2[1], ck / 0.4));
+          else { c.lineTo(...p2); c.lineTo(lvLerp(p2[0], p3[0], (ck - 0.4) / 0.6), lvLerp(p2[1], p3[1], (ck - 0.4) / 0.6)); }
+          c.stroke(); c.lineCap = "butt"; c.lineJoin = "miter";
+        }
+      }
+      c.globalAlpha = (1 - gone) * tk(150);
+      lvFont(c, 18, 700);
+      const head = ellipsize(c, readK > 0.5 ? "прочитано" : `важное · ${n.app || "уведомление"}`, 190), hw = c.measureText(head).width, hx = 120 - (hw + 24) / 2;
+      lvGlyph(c, n, hx + 9, 21, 9);
+      lvText(c, head, hx + 24, 27, readK > 0.5 ? th.muted : p.accent);
+      const body = p.body && n.body;
+      c.globalAlpha = (1 - gone) * tk(250); lvFont(c, 26, 800); c.fillStyle = mix(p.color, th.muted, readK); c.textAlign = "center";
+      wrapText(c, n.title || n.app || "Важное", 216, body ? 1 : 2).forEach((l, i) => c.fillText(l, X, 154 + i * 30 + (1 - tk(250)) * 8));
+      if (body) {
+        c.globalAlpha = (1 - gone) * tk(350); lvFont(c, 18, 500); c.fillStyle = mix(mix(p.color, th.muted, 0.2), th.dim, readK);
+        wrapText(c, n.body, 204, 3).forEach((l, i) => c.fillText(l, X, 182 + i * 21 + (1 - tk(350)) * 8));
+      }
+      c.restore();
+      if (!red && k < 1000) return lvRet(33, { until: n.recv + 1000, fps: 30, rect: b.r(0, 0, LV, LV) });
+      if (!red && k >= R) return lvRet(33, { until: n.recv + END, fps: 30, rect: b.r(0, 0, LV, LV) });
+      if (!red && k < RING) return lvRet(50, { until: n.recv + RING, fps: 20, rect: b.r(36, 0, 168, 166) }, [b.r(0, 130, LV, 110)]);
+      return lvRet(Math.max(15, Math.min(n.recv + R - now, red && k >= R ? n.recv + END - now : Infinity)), null, [b.r(0, 0, LV, LV)]);
     },
   },
   {
@@ -1623,35 +2969,138 @@ const NOTIFY_SKINS = [
     params: [SHOW_BODY,
       { key: "lines", type: "select", label: "Строк текста", options: [[1, "1"], [2, "2"], [3, "3"]], def: 2 },
       { key: "color", type: "color", label: "Цвет заголовка и текста", theme: "fg" },
-      { key: "accent", type: "color", label: "Цвет приложения и рамок", theme: "accent" },
+      { key: "accent", type: "color", label: "Цвет «ещё N»", theme: "accent" },
     ],
     period: () => 1000,
-    draw(c, st, p, th, W, H) {
-      // последнее уведомление всегда на экране; за ним — контуры ещё 1–2 карточек, если есть более старые
-      if (st.mode !== "ok" || !st.items.length) return notifyIdle(c, st, th, W, H, "Нет уведомлений");
-      const n = st.items[0], more = st.items.length - 1, u = Math.min(W, H), m = Math.round(u * 0.05), o = Math.round(u * 0.03);
-      const layers = Math.min(2, more), x = m, y = m + layers * o, w = W - 2 * m - layers * o, h = H - 2 * m - layers * o, r = u * 0.04;
-      c.strokeStyle = p.accent; c.lineWidth = 2;
-      for (let i = layers; i >= 1; i--) { roundRect(c, x + i * o, y - i * o, w, h, r); c.stroke(); }
-      roundRect(c, x, y, w, h, r);
-      c.fillStyle = th.bg; c.fill(); c.stroke();
-      const pad = Math.round(u * 0.05), ix = x + pad, iw = w - 2 * pad, hp = Math.round(u * 0.058), gap = Math.round(u * 0.025);
-      font(c, hp * 0.85, th, 500);
-      const ago = agoRu(st.now - n.time), aw = c.measureText(ago).width;
-      c.textAlign = "right"; c.fillStyle = p.color;
-      c.fillText(ago, ix + iw, y + pad + hp);
-      font(c, hp, th, 700);
-      c.textAlign = "left"; c.fillStyle = p.accent;
-      c.fillText(ellipsize(c, n.app || "Уведомление", Math.max(20, iw - aw - 10)), ix, y + pad + hp);
-      const foot = more ? Math.round(hp * 1.5) : 0, top = y + pad + hp * 1.7, body = p.body && n.body;
-      const bl = fitBlocks(c, th, iw, y + h - pad - foot - top, [{ text: n.title, px: u * 0.095, weight: 700, color: p.color, max: body ? 2 : 4 },
-        { text: body ? n.body : "", px: u * 0.062, weight: 500, color: p.color, max: p.lines }], gap);
-      drawBlocks(c, th, bl, ix, top, gap);
-      if (more) {
-        font(c, hp * 0.85, th, 600);
-        c.fillStyle = p.accent; c.textAlign = "right";
-        c.fillText(`ещё ${more > 99 ? "99+" : more}`, ix + iw, y + h - pad);
+    draw(c, st, p, th, W, H, mem = {}) {
+      // свежее уведомление падает сверху на пружине и задвигает прежние назад (видны краями); важное — обводка
+      // цвета danger, первые 3 с пульсирует. Движение ~1 с на приход, потом кадр стоит
+      if (st.mode !== "ok" || !st.items?.length) { notifyIdle(c, st, th, W, H, "Нет уведомлений"); return lvRet(lvToMin(st.now)); }
+      const b = lvEnter(c, W, H), items = st.items, n0 = items[0], DROP = lvSettle(1.7, 0.42);
+      const k = n0.recv && p.$motion !== "reduced" ? st.now - n0.recv : Infinity, a = k === Infinity ? 1 : lvSpring(k, 1.7, 0.42);
+      for (let j = Math.min(3, items.length - 1); j >= 0; j--) lvPileCard(c, th, p, items[j], j - 1 + a, st.now, j === 0 ? k : Infinity);
+      const more = items.length - 1;
+      if (more > 0) {
+        lvFont(c, 18, 500);
+        const s = `ещё ${more > 99 ? "99+" : more}`;
+        lvText(c, s, 16, 232, p.accent);
+        let x = 16 + c.measureText(s).width + 14;
+        for (const n of [...new Map(items.slice(1).map((x) => [x.app, x])).values()].slice(0, 4)) { lvGlyph(c, n, x, 226, 6); x += 16; }
       }
+      const sharp = [b.r(0, 210, LV, 30)];
+      const pulse = isImportant(n0, keywords(LV_WORDS)) && k < 3000;
+      if (k < Math.max(DROP, pulse ? 3000 : 0)) return lvRet(33, { until: n0.recv + Math.max(DROP, pulse ? 3000 : 0), fps: 30, rect: b.r(0, 0, LV, 206) }, sharp);
+      return lvRet(Math.max(50, 60000 - ((st.now - n0.time) % 60000) + 15), null, sharp);
+    },
+  },
+  {
+    id: "chronicle", name: "Хроника",
+    params: [{ ...HOLD, label: "Новыми считать, с", def: 30 },
+      { key: "color", type: "color", label: "Цвет заголовков", theme: "fg" },
+      { key: "accent", type: "color", label: "Цвет счётчика", theme: "fg" }],
+    period: () => 1000,
+    draw(c, st, p, th, W, H, mem = {}) {
+      // лента на линии времени: новое раздвигает список, аватар выпрыгивает с кольцом цвета приложения. Когда
+      // уведомления затихли на «Новыми считать», «прочитано» идёт волной сверху вниз: точки гаснут, текст тускнеет
+      if (st.mode !== "ok" || !st.items?.length) { notifyIdle(c, st, th, W, H, "Нет уведомлений"); return lvRet(lvToMin(st.now)); }
+      const b = lvEnter(c, W, H), items = st.items, n0 = items[0], red = p.$motion === "reduced", now = st.now;
+      const IH = 46, TOP = 50, LX = 26, R0 = n0.recv ? n0.recv + p.hold * 1000 : -Infinity;
+      const kA = n0.recv && !red ? now - n0.recv : Infinity, open = kA === Infinity ? 1 : lvOut3(kA / 420);
+      const isNew = (i) => items[i].recv > 0 && n0.recv - items[i].recv < 600000;
+      const readAt = (i) => (red ? (now >= R0 ? 1 : 0) : lvClamp((now - R0 - i * 320) / 380));
+      const rk = (i) => (isNew(i) ? readAt(i) : 1);
+      const fresh = items.map((_, i) => i).filter(isNew), unread = fresh.filter((i) => rk(i) < 0.5).length;
+      if (mem.cnt !== unread) { mem.prev = mem.cnt ?? unread; mem.at = mem.cnt === undefined ? -Infinity : now; mem.cnt = unread; }
+      lvFont(c, 18, 500); lvText(c, `${P2(st.H)}:${P2(st.M)}`, 224, 32, th.muted, "right");
+      if (unread > 0) {
+        lvFont(c, 32, 800); c.fillStyle = p.accent; c.textAlign = "left";
+        const s = String(unread), w = c.measureText(s).width;
+        lvRoll(c, String(mem.prev), s, red ? 1 : (now - mem.at) / 300, 16, 34, 32);
+        lvSerif(c, 20); lvText(c, unread === 1 ? "новое" : "новых", 16 + w + 8, 33, th.muted);
+      } else { lvSerif(c, 22); lvText(c, "Всё прочитано", 16, 33, th.muted); }
+      c.fillStyle = th.dim; c.fillRect(LX - 1, TOP, 2, LV - TOP);
+      for (let i = 0; i < 5; i++) {
+        const n = items[i];
+        if (!n) break;
+        const y = TOP + (i === 0 ? (open - 1) * 8 : open * IH + (i - 1) * IH);
+        if (y + 42 > LV) break;  // только строки, что видны целиком
+        const r = rk(i), col = lvAppColor(n), first = i === 0 && kA !== Infinity;
+        c.save();
+        if (first) c.globalAlpha = lvClamp((kA - 120) / 260);
+        const ay = y + 17, ar = first ? 15 * lvSpring(kA - 60, 2.6, 0.4) : 15;
+        if (first && kA < 900) lvRipples(c, LX, ay, 15, 30, kA, 900, 1, col, 2, 0.8 * (1 - kA / 900));
+        c.fillStyle = th.bg; lvCircle(c, LX, ay, ar + 3); c.fill();
+        if (ar > 0.5) drawBadge(c, th, LX, ay, ar, n, whoOf(n), col, "icon");
+        const ago = lvAgo(now - n.time), agoX = 224 - 14 * (1 - lvOut3(r));
+        lvFont(c, 18, 500); const agoW = c.measureText(ago).width;
+        lvText(c, ago, agoX, y + 18, th.muted, "right");
+        lvFont(c, 20, 700); lvFit(c, n.title || n.app || "Уведомление", 48, y + 18, Math.max(20, agoX - agoW - 8 - 48), mix(p.color, th.muted, r));
+        if (r < 1) { c.fillStyle = col; lvCircle(c, 219, y + 12, 4 * (1 - lvIn3(r))); c.fill(); }
+        lvFont(c, 18, 500); lvFit(c, n.body || n.app || "", 48, y + 39, 180, mix(mix(p.color, th.muted, 0.35), mix(th.muted, th.bg, 0.3), r));
+        c.restore();
+      }
+      const waveEnd = R0 + fresh.length * 320 + 680;
+      if (kA < 1000) return lvRet(33, { until: n0.recv + 1000, fps: 30, rect: b.r(0, 0, LV, LV) });
+      if (!red && now >= R0 && now < waveEnd) return lvRet(33, { until: waveEnd, fps: 30, rect: b.r(0, 0, LV, LV) });
+      return lvRet(Math.max(15, Math.min(lvToMin(now), now < R0 ? R0 - now : Infinity)), null, [b.r(0, 0, LV, LV)]);
+    },
+  },
+  {
+    id: "orbs", name: "Значки",
+    params: [
+      { key: "span", type: "select", label: "Считать", options: [["today", "за сегодня"], ["hour", "за час"], ["all", "все"]], def: "today" },
+      { key: "words", type: "text", label: "Важные — со словами (через запятую)", def: LV_WORDS },
+      { ...HOLD, label: "Важное пульсирует, с", def: 30 },
+      { key: "color", type: "color", label: "Цвет подписей", theme: "muted" }],
+    period: () => 1000,
+    draw(c, st, p, th, W, H) {
+      // уведомления по приложениям: размер круга — сколько их. Новое влетает аватаром снизу, круг «глотает» его
+      // с отскоком, цифра прокручивается; у важного расходятся кольца, пока оно свежее
+      if (st.mode !== "ok" || !st.allowed) { notifyIdle(c, st, th, W, H); return lvRet(lvToMin(st.now)); }
+      const now = st.now, day = new Date(now).toDateString(), words = keywords(p.words);
+      const list = st.items.filter((n) => p.span === "all" || (p.span === "hour" ? now - n.time < 3600000 : new Date(n.time).toDateString() === day));
+      const by = new Map();
+      for (const n of list) {
+        const g = by.get(n.app) ?? { app: n.app, n, count: 0, imp: 0 };
+        g.count++;
+        if (n.recv && isImportant(n, words)) g.imp = Math.max(g.imp, n.recv);
+        by.set(n.app, g);
+      }
+      if (!by.size) { notifyIdle(c, st, th, W, H, p.span === "today" ? "Сегодня уведомлений нет" : "Нет уведомлений"); return lvRet(lvToMin(now)); }
+      const b = lvEnter(c, W, H), groups = [...by.values()].sort((x, y) => y.count - x.count).slice(0, 4), n0 = list[0], FLY = 450, red = p.$motion === "reduced";
+      const POS = [[[120, 96]], [[70, 96], [170, 96]], [[72, 74], [170, 68], [120, 150]], [[72, 72], [170, 66], [166, 146], [70, 152]]][groups.length - 1];
+      const rad = (n) => (n <= 0 ? 7 : Math.min(36, 15 + 6 * Math.sqrt(n)));
+      const kA = n0.recv && !red ? now - n0.recv : Infinity;
+      let ring = null;
+      groups.forEach((g, i) => {
+        const [x, y] = POS[i], last = g.app === n0.app, msEv = last ? kA - FLY : Infinity, prevCnt = last && msEv < 600 ? g.count - 1 : g.count;
+        const r = lvLerp(rad(prevCnt), rad(g.count), lvOut3(msEv / 350)) + lvBounce(msEv) * 6, col = vividOf(g.app);
+        const imp = g.imp && now - g.imp < p.hold * 1000;
+        if (imp) {
+          if (!red) lvRipples(c, x, y, r, r + 16, now, 1500, 2, th.danger, 2, 0.7);
+          ring = { x, y, r, until: g.imp + p.hold * 1000 };
+        }
+        c.fillStyle = col; lvCircle(c, x, y, r); c.fill();
+        if (imp) { c.strokeStyle = th.danger; c.lineWidth = 2; lvCircle(c, x, y, r + 2); c.stroke(); }
+        if (r > 12) {
+          const s = g.count > 99 ? "99+" : String(g.count), ps = prevCnt > 99 ? "99+" : String(prevCnt);
+          lvFont(c, Math.min(r * 0.82, (r * 1.6) / Math.max(1, s.length * 0.6)), 800); c.fillStyle = "#000000"; c.textAlign = "center";
+          lvRoll(c, ps, s, msEv / 300, x, y + r * 0.29, r * 0.82);
+        }
+        lvFont(c, 18, 600); lvFit(c, g.app || "Уведомление", x, Math.min(212, y + rad(g.count) + 20), groups.length > 1 ? 96 : 200, p.color, "center");
+        if (last && kA >= 0 && kA < FLY) {  // летящий аватар
+          const f = kA / FLY, fx = lvLerp(120, x, lvInOut(f)), fy = lvLerp(250, y, lvInOut(f)) - Math.sin(f * Math.PI) * 30;
+          drawAvatar(c, th, fx, fy, lvLerp(14, 8, f), whoOf(n0), col);
+        }
+      });
+      drawAvatar(c, th, 22, 225, 9, whoOf(n0), vividOf(n0.app));
+      lvFont(c, 18, 700); const who = `${whoOf(n0)}: `, ww = Math.min(120, c.measureText(who).width);
+      lvFit(c, who, 36, 231, 120, th.fg);
+      lvFont(c, 18, 500); lvFit(c, n0.body || n0.title || "", 36 + ww, 231, Math.max(10, 190 - ww), th.muted);
+      const sharp = [b.r(0, 212, LV, 28)];
+      if (kA < FLY + 900) return lvRet(33, { until: n0.recv + FLY + 900, fps: 30, rect: b.r(0, 0, LV, 212) }, sharp);
+      if (ring && !red) return lvRet(50, { until: ring.until, fps: 20, rect: b.r(ring.x - ring.r - 20, ring.y - ring.r - 20, 2 * ring.r + 40, 2 * ring.r + 40) }, sharp);
+      return lvRet(lvToMin(now), null, sharp);
     },
   },
   {
@@ -1700,7 +3149,7 @@ export const POPUP_RULES = [
   { key: "words", type: "text", label: "Важные — со словами (через запятую)", def: "срочно, важно, позвони, звонок, urgent" },
   { key: "quiet", type: "text", label: "Тихие часы: только важные (23:00-08:00)", def: "" },
   { key: "privacy", type: "select", label: "Что видно", options: [["all", "заголовок и текст"], ["title", "только заголовок"], ["app", "только приложение"]], def: "all" },
-  { key: "anim", type: "bool", label: "Выезжает (3 кадра)", def: true },
+  { key: "anim", type: "bool", label: "Появляется и уходит плавно", def: true },
   { key: "progress", type: "bool", label: "Полоска оставшегося времени", def: true },
 ];
 /** Фон превью в редакторе: на плату не влияет. */
@@ -1736,12 +3185,21 @@ function privacyOf(n, mode, now) {
   return { appId, app, title: title || body || "Новое уведомление", body: title ? body : "", who: title, text: body, time };
 }
 
-// Выезд — POP_SLIDE мс с торможением к концу (popEase); кадры подряд, сколько успеет канал. Полоска оставшегося
-// времени — перерисовка, когда она укоротилась на пиксель (до 480 px), но не чаще раза в POP_BAR_MIN мс.
-export const POP_SLIDE = 320;
-const POP_BAR_MIN = 16;
-/** Доля пути выезда через t мс: 0 — за краем, 1 — на месте. */
-export const popEase = (t) => (t >= POP_SLIDE ? 1 : 1 - (1 - Math.max(0, t) / POP_SLIDE) ** 3);
+// Появление — POP_IN мс на пружине (popSpring: с лёгким перелётом, к POP_IN ровно 1), уход — POP_OUT мс с ускорением.
+// view.k — доля пути 0..1 (монотонно, 1 — на месте; на уходе убывает), view.s — смещение пружины (с перелётом, до ~1,09).
+// Пока идут появление, уход или новое в группе «×N», Popups.next отдаёт кадры через POP_FRAME мс (~30 кадров/с); пока
+// уведомление читают, меняется только полоска оставшегося времени — шаг, когда она укоротилась на пиксель шкалы 240.
+export const POP_IN = 420, POP_OUT = 280, POP_FRAME = 33;
+const POP_BAR_PX = 240;
+/** Смещение пружины выезда через t мс: 0 — за краем, 1 — на месте; в середине — перелёт до ~1,09; с POP_IN — ровно 1. */
+export function popSpring(t) {
+  if (!(t > 0)) return 0;
+  if (t >= POP_IN) return 1;
+  const s = lvSpring(t, 2.6, 0.6), w = lvClamp((t - POP_IN * 0.75) / (POP_IN * 0.25)) ** 2;  // последняя четверть — точно к 1
+  return s + (1 - s) * w;
+}
+/** Доля пути выезда через t мс: 0..1, монотонно, ровно 1 с POP_IN (для Scene: k < 1 — переход). */
+export const popEase = (t) => (t >= POP_IN ? 1 : t > 0 ? 1 - (1 - t / POP_IN) ** 3 : 0);
 const POP_QUEUE = 4, POP_FAST = 3000;                   // очередь не длиннее; пока кто-то ждёт — показ короче (не меньше 3 с)
 
 /** Очередь всплывающих уведомлений. Время — параметр (мс), поэтому логика проверяется без таймеров.
@@ -1765,7 +3223,8 @@ export class Popups {
     const hot = imp && r.imp !== "plain", key = test ? "\u0000test" : noteKey(n), dur = r.secs * 1000 * (hot ? 2 : 1);
     const same = r.group && !test ? [this.cur, ...this.queue].find((x) => x?.key === key) : null;
     if (same) {
-      Object.assign(same, { n, count: same.count + 1, hot: same.hot || hot, dur: Math.max(same.dur, dur) });
+      same.older = [same.n, ...(same.older ?? [])].slice(0, 2);  // для «Группы ×N»: прежние уходят в стопку
+      Object.assign(same, { n, count: same.count + 1, hot: same.hot || hot, dur: Math.max(same.dur, dur), upd: now });
       if (same === this.cur) same.until = now + same.dur;
       return true;
     }
@@ -1778,7 +3237,7 @@ export class Popups {
     return true;
   }
 
-  _show(x, now) { x.shown = now; x.until = now + x.dur; this.cur = x; }
+  _show(x, now) { x.shown = now; x.upd = now; x.until = now + x.dur; this.cur = x; }
   _end(x) { return this.queue.length ? Math.min(x.until, x.shown + Math.max(POP_FAST, x.dur / 2)) : x.until; }
 
   /** Довести очередь до момента now: отжившее уходит, следующее начинается с конца предыдущего. Текущее или null. */
@@ -1791,25 +3250,42 @@ export class Popups {
     return this.cur;
   }
 
-  /** Что рисовать на момент now: {n, count, more (ждут в очереди), hot, test, k (доля выезда 0..1), left (доля
-   *  оставшегося времени), progress, now} или null. */
+  /** Что рисовать на момент now или null: {n, count, more (ждут в очереди), hot, test, k (доля пути 0..1: 1 — на месте),
+   *  s (смещение пружины, с перелётом), phase ("in" | "read" | "out"), out (доля ухода 0..1), t (мс с начала показа),
+   *  since (мс с последнего «×N»), older (прежние уведомления группы, до двух), left (доля оставшегося времени),
+   *  progress, dur, now}. */
   view(now, r) {
     const x = this.tick(now);
     if (!x) return null;
-    const end = this._end(x), t = now - x.shown;
-    return { n: privacyOf(x.n, r.privacy, now), count: x.count, more: this.queue.length, hot: x.hot, test: x.test,
-      k: r.anim ? popEase(t) : 1, left: Math.min(1, Math.max(0, (end - now) / Math.max(1, end - x.shown))),
-      progress: r.progress, now };
+    const end = this._end(x), t = now - x.shown, out = r.anim ? lvClamp((now - (end - POP_OUT)) / POP_OUT) : 0;
+    let k = 1, s = 1, phase = "read";
+    if (out > 0) { k = s = 1 - lvIn3(out); phase = "out"; }
+    else if (r.anim && t < POP_IN) { k = popEase(t); s = popSpring(t); phase = "in"; }
+    return { n: privacyOf(x.n, r.privacy, now), count: x.count, more: this.queue.length, hot: x.hot, test: x.test, k, s, phase, out, t,
+      since: now - (x.upd ?? x.shown), older: (x.older ?? []).map((o) => privacyOf(o, r.privacy, now)),
+      left: Math.min(1, Math.max(0, (end - now) / Math.max(1, end - x.shown))), progress: r.progress, dur: end - x.shown, now };
   }
 
-  /** Через сколько мс картинка изменится (кадр выезда, шаг полоски, конец показа); null — ничего не показано. */
+  /** Движение на момент now: {until, fps, kind: "transition"} — появление, уход или новое в группе; иначе null. */
+  motion(now, r) {
+    const x = this.tick(now);
+    if (!x || !r.anim) return null;
+    const end = this._end(x), upd = x.upd ?? x.shown;
+    if (now >= end - POP_OUT) return { until: end, fps: 30, kind: "transition" };
+    const until = Math.max(x.shown + POP_IN, upd + POP_IN);
+    return now < until ? { until, fps: 30, kind: "transition" } : null;
+  }
+
+  /** Через сколько мс картинка изменится: кадр движения (POP_FRAME), шаг полоски, начало ухода, конец показа;
+   *  null — ничего не показано. */
   next(now, r) {
     const x = this.tick(now);
     if (!x) return null;
-    const t = now - x.shown;
-    let ms = this._end(x) - now;
-    if (r.anim && t < POP_SLIDE) ms = 1;  // выезд: следующий кадр как можно скорее
-    if (r.progress) { const step = Math.max(POP_BAR_MIN, Math.ceil((this._end(x) - x.shown) / 480)); ms = Math.min(ms, step - (t % step)); }
+    const end = this._end(x), t = now - x.shown;
+    let ms = end - now;
+    if (this.motion(now, r)) return Math.max(1, Math.min(ms, POP_FRAME));
+    if (r.anim) ms = Math.min(ms, end - POP_OUT - now);
+    if (r.progress) { const step = Math.max(POP_FRAME, Math.ceil((end - x.shown) / POP_BAR_PX)); ms = Math.min(ms, step - (t % step)); }
     return Math.max(1, Math.ceil(ms));
   }
 
@@ -1822,13 +3298,17 @@ export class Popups {
   }
 }
 
+/** Скин на весь экран (cover) стоит на месте: сцену под ним можно не рисовать. Пока выезжает и уходит — рисовать:
+ *  из-под него видна сцена. */
+const popCovers = (v, skin) => !!v && !!skin?.cover && (v.phase ?? "read") === "read" && v.k >= 1;
+
 // --- вид: скины всплывающих уведомлений ---
 // draw(c, v, p, th, W, H): v — Popups.view (n уже почищено), рисует поверх уже нарисованной картинки. Фон под текстом
 // сплошной: полупрозрачная плашка на видео в RGB565 и JPEG читалась бы плохо. cover — скин закрывает весь экран
 // (картинку под ним можно не рисовать). Важное (v.hot) — цветом danger темы.
 
 const popAccent = (v, p, th) => (v.hot ? th.danger : p.accent);
-const slide = (v, d) => Math.round((1 - v.k) * d);  // сдвиг при выезде: k = 1 — на месте
+const slide = (v, d) => Math.round((1 - Math.min(1, v.s ?? v.k)) * d);  // сдвиг при выезде и уходе: 1 — на месте; перелёт пружины у края не виден
 /** «×3 · ещё 2» или «только что». */
 function popMeta(v) {
   const s = [];
@@ -1860,204 +3340,249 @@ export function popLines(n, l1, l2) {
 const POP_COLOR = { key: "color", type: "color", label: "Цвет текста", theme: "fg" };
 const POP_ACCENT = { key: "accent", type: "color", label: "Цвет приложения и рамки", theme: "accent" };
 
+// Экран 1,3" (~261 ppi): поверх картинки уведомление читается, только если оно крупное. Поэтому все скины, кроме
+// «Важного поверх», занимают от половины экрана до всего: отправитель — от 28 px, текст — от 22 px (подробности 18 px).
+// Мелкие полоски и капсулы прежних скинов на плате не читались. Под карточкой — сплошной фон: полупрозрачная плашка
+// на видео в RGB565 и JPEG читалась бы плохо. Пока уведомление читают, меняется только полоска (или кольцо) времени.
+
+/** Цвет приложения, читаемый на подложке темы; важное — danger темы. */
+const pvTint = (v, n, th) => (v.hot ? th.danger : lvReadable(lv565(lvAppColor(n)), th.bg === "#000000" ? 0.55 : 0));
+/** Отправитель (или приложение, если текста нет). */
+const pvWho = (n) => (n.body ? n.title : n.app) || n.app || "?";
+/** Текст уведомления; у «только заголовок» его нет — тогда заголовок. */
+const pvText = (n) => (n.body ? n.body : n.title) || "";
+/** Самый крупный кегль от big до small (шаг 2), при котором text влезает в maxW × maxH не больше чем в maxLines строк;
+ *  не влез и на small — на small с многоточием. {px, lines, lh}. */
+function pvFitText(c, text, maxW, maxH, big, small, weight = 600, maxLines = 6, lead = 1.2) {
+  for (let px = big; px >= small; px -= 2) {
+    lvFont(c, px, weight);
+    const lines = wrapText(c, text, maxW), lh = Math.round(px * lead);
+    if (lines.length <= maxLines && lines.length * lh <= maxH) return { px, lines, lh };
+  }
+  lvFont(c, small, weight);
+  const lh = Math.round(small * lead);
+  return { px: small, lines: wrapText(c, text, maxW, Math.max(1, Math.min(maxLines, Math.floor(maxH / lh)))), lh };
+}
+/** Строка заголовка (отправитель): от big до small, затем многоточие. */
+function pvTitle(c, s, x, y, maxW, big, small, col, align = "left") {
+  let px = big;
+  for (; px > small; px -= 2) { lvFont(c, px, 800); if (c.measureText(s).width <= maxW) break; }
+  lvFont(c, px, 800); lvFit(c, s, x, y, maxW, col, align);
+  return px;
+}
+/** Шапка карточки: значок (или инициалы) приложения, его имя цветом приложения и справа «×3 · ещё 2» / «только что». */
+function pvHead(c, v, p, th, x, y, w, col) {
+  const n = v.n, meta = popMeta(v);
+  let tx = x;
+  if (p.avatar !== "none") { drawBadge(c, th, x + 12, y - 6, 12, n, pvWho(n), lv565(lvAppColor(n)), p.avatar); tx = x + 32; }
+  // имя приложения важнее: справа «×3 · ещё 2» или время — если влезают целиком; не влезло — только «×3» (имя тогда
+  // с многоточием), а время не показывается
+  lvFont(c, 18, 700);
+  const aw = c.measureText(n.app).width, room = x + w - tx;
+  lvFont(c, 18, 600);
+  let m = meta, mw = c.measureText(m).width;
+  if (aw + 12 + mw > room) { m = v.count > 1 ? `×${v.count}` : ""; mw = m ? c.measureText(m).width : 0; }
+  if (m) lvText(c, m, x + w, y, th.muted, "right");
+  lvFont(c, 18, 700);
+  lvFit(c, n.app, tx, y, m ? room - mw - 12 : room, col);
+}
+/** Полоска оставшегося времени (шаг — целый пиксель). */
+function pvBar(c, v, x, y, w, h, col, track) {
+  if (!v.progress) return;
+  if (track) { c.fillStyle = track; c.fillRect(x, y, w, h); }
+  c.fillStyle = col; c.fillRect(x, y, Math.round(w * v.left), h);
+}
+/** Выезд и уход вдоль одной оси: 0 — на месте, 1 — за краем. Перелёт пружины даёт лёгкий «отскок». */
+const pvOff = (v) => (v.phase === "out" ? lvIn3(v.out) : 1 - (v.s ?? v.k ?? 1));
+
 export const POPUP_SKINS = [
   {
-    id: "strip", name: "Полоса",
-    params: [POP_POS, { key: "size", type: "range", label: "Высота, % экрана", min: 20, max: 45, def: 32 }, { ...POP_AVATAR, def: "none" },
-      POP_COLOR, POP_ACCENT],
+    id: "shade", name: "Шторка",
+    params: [POP_AVATAR, POP_COLOR, POP_ACCENT],
     draw(c, v, p, th, W, H) {
-      // во всю ширину у края; черта со стороны картинки — она же оставшееся время
-      const u = Math.min(W, H), h = Math.round(Math.max(36, u * p.size / 100)), top = p.pos === "top", n = v.n, a = popAccent(v, p, th);
-      const line = Math.max(2, Math.round(h * 0.035)), m = Math.round(Math.max(4, u * 0.035)), y = top ? 0 : H - h;
-      c.translate(0, top ? -slide(v, h) : slide(v, h));
-      c.fillStyle = th.bg;
-      c.fillRect(0, y, W, h);
-      c.fillStyle = a;
-      c.fillRect(0, top ? y + h - line : y, v.progress ? Math.round(W * v.left) : W, line);
-      let x = m;
-      if (p.avatar !== "none") {
-        const r = Math.round(h * 0.27);
-        drawBadge(c, th, m + r, y + (top ? 0 : line) + (h - line) / 2, r, n, whoOf(n), a, p.avatar);
-        x = m + 2 * r + m;
-      }
-      const tw = W - m - x, body = n.body, ap = h * 0.17, tp = h * (body ? 0.25 : 0.32), bp = h * 0.19;
-      let by = y + (top ? 0 : line) + m * 0.6 + ap;
-      font(c, ap, th, 500);
-      const meta = popMeta(v), metaW = c.measureText(meta).width;
-      c.fillStyle = p.color; c.textAlign = "right";
-      c.fillText(meta, W - m, Math.round(by));
-      font(c, ap, th, 700);
-      c.fillStyle = a; c.textAlign = "left";
-      c.fillText(ellipsize(c, n.app, Math.max(20, tw - metaW - m)), x, Math.round(by));
-      by += ap * 0.35 + tp;
-      font(c, tp, th, 700);
-      c.fillStyle = p.color;
-      c.fillText(ellipsize(c, n.title, tw), x, Math.round(by));
-      if (body) {
-        by += tp * 0.3 + bp;
-        font(c, bp, th, 500);
-        c.fillText(ellipsize(c, body, tw), x, Math.round(by));
-      }
-    },
-  },
-  {
-    id: "toast", name: "Тост",
-    params: [{ key: "corner", type: "select", label: "Угол", options: [["tr", "правый верхний"], ["br", "правый нижний"], ["tl", "левый верхний"], ["bl", "левый нижний"]], def: "tr" },
-      { key: "width", type: "range", label: "Ширина, % экрана", min: 50, max: 100, def: 72 },
-      { key: "lines", type: "select", label: "Строк текста", options: [[0, "без текста"], [1, "1"], [2, "2"], [3, "3"]], def: 2 },
-      POP_AVATAR, POP_COLOR, POP_ACCENT],
-    draw(c, v, p, th, W, H) {
-      // карточка в углу, выезжает сбоку; высота — по тексту
-      const u = Math.min(W, H), m = Math.round(u * 0.035), pad = Math.round(u * 0.035), gap = Math.round(u * 0.015), n = v.n, a = popAccent(v, p, th);
-      const w = Math.min(W - 2 * m, Math.round(W * p.width / 100)), r = p.avatar !== "none" ? Math.round(u * 0.065) : 0;
-      const tx = pad + (r ? 2 * r + pad : 0), tw = w - tx - pad, hp = Math.round(u * 0.05), head = Math.round(hp * 1.45);
-      const bar = v.progress ? Math.max(3, Math.round(u * 0.012)) : 0;
-      const bl = fitBlocks(c, th, tw, H - 2 * m - 2 * pad - head - (bar ? bar + gap : 0), [
-        { text: n.title, px: u * 0.072, weight: 700, color: p.color, max: 2 },
-        { text: p.lines ? n.body : "", px: u * 0.058, weight: 500, color: p.color, max: Math.max(1, p.lines) }], gap);
-      const h = Math.round(Math.max(2 * pad + head + blockH(bl, gap) + (bar ? bar + gap : 0), 2 * pad + 2 * r));
-      const right = p.corner[1] === "r", x = right ? W - m - w : m, y = p.corner[0] === "t" ? m : H - m - h;
-      c.translate(right ? slide(v, w + m) : -slide(v, w + m), 0);
-      roundRect(c, x, y, w, h, u * 0.03);
-      c.fillStyle = th.bg; c.fill();
-      c.strokeStyle = a; c.lineWidth = 2; c.stroke();
-      if (r) drawBadge(c, th, x + pad + r, y + pad + r, r, n, whoOf(n), a, p.avatar);
-      font(c, hp, th, 500);
-      const meta = popMeta(v), metaW = c.measureText(meta).width;
-      c.fillStyle = p.color; c.textAlign = "right";
-      c.fillText(meta, x + w - pad, y + pad + hp);
-      font(c, hp, th, 700);
-      c.fillStyle = a; c.textAlign = "left";
-      c.fillText(ellipsize(c, n.app, Math.max(20, tw - metaW - gap)), x + tx, y + pad + hp);
-      drawBlocks(c, th, bl, x + tx, y + pad + head, gap);
-      if (bar) { c.fillStyle = a; c.fillRect(x + pad, y + h - pad + Math.round(gap / 2) - bar, Math.round((w - 2 * pad) * v.left), bar); }
-    },
-  },
-  {
-    id: "pill", name: "Капсула",
-    params: [{ ...POP_POS, def: "top" }, { key: "size", type: "range", label: "Высота, % экрана", min: 12, max: 24, def: 17 }, POP_AVATAR,
-      { key: "l1", type: "select", label: "Верхняя строка (мелко, цветом)", options: POP_FIELDS, def: "who" },
-      { key: "l2", type: "select", label: "Нижняя строка (крупно)", options: POP_FIELDS, def: "text" },
-      { key: "meta", type: "bool", label: "Время и ×N в верхней строке", def: false },
-      POP_COLOR, POP_ACCENT],
-    draw(c, v, p, th, W, H) {
-      // компактная капсула по центру у края: две строки из выбранных полей (popLines); ширина — по тексту
-      const u = Math.min(W, H), m = Math.round(u * 0.035), h = Math.round(u * p.size / 100), n = v.n, a = popAccent(v, p, th);
-      const r = p.avatar !== "none" ? Math.round(h * 0.36) : 0, ap = h * 0.24, tp = h * 0.32, meta = popMeta(v), [hi, lo] = popLines(n, p.l1, p.l2);
-      const rest = p.meta ? ` · ${meta}` : "";
-      font(c, tp, th, 700);
-      const tW = c.measureText(lo).width;
-      font(c, ap, th, 500);
-      const restW = c.measureText(rest).width;
-      font(c, ap, th, 700);
-      const aW = c.measureText(hi).width + restW;
-      const lead = r ? h / 2 + r + h * 0.18 : h * 0.45, tail = h * 0.45;
-      const w = Math.min(W - 2 * m, Math.max(Math.round(W * 0.45), Math.round(lead + Math.max(tW, aW) + tail)));
-      const x = Math.round((W - w) / 2), top = p.pos === "top", y = top ? m : H - m - h, tw = w - lead - tail;
-      c.translate(0, top ? -slide(v, h + m) : slide(v, h + m));
-      roundRect(c, x, y, w, h, h / 2);
-      c.fillStyle = th.bg; c.fill();
-      c.strokeStyle = a; c.lineWidth = 2; c.stroke();
-      if (r) drawBadge(c, th, x + h / 2, y + h / 2, r, n, whoOf(n), a, p.avatar);
-      const ay = Math.round(y + h * 0.42);
-      font(c, ap, th, 700);
-      const head = ellipsize(c, hi, Math.max(20, tw - restW)), headW = c.measureText(head).width;
-      c.textAlign = "left"; c.fillStyle = a;
-      c.fillText(head, Math.round(x + lead), ay);
-      font(c, ap, th, 500);
-      c.fillStyle = p.color;
-      if (rest && headW + restW <= tw) c.fillText(rest, Math.round(x + lead + headW), ay);  // не влезло — без «×N» и времени
-      font(c, tp, th, 700);
-      c.fillText(ellipsize(c, lo, tw), Math.round(x + lead), Math.round(y + h * 0.8));
-      if (v.progress) {
-        const bh = Math.max(2, Math.round(h * 0.05));
-        c.fillStyle = a;
-        c.fillRect(Math.round(x + h / 2), y + h - 2 - bh - 1, Math.round((w - h) * v.left), bh);
-      }
-    },
-  },
-  {
-    id: "chat", name: "Сообщение",
-    params: [POP_POS, { key: "lines", type: "select", label: "Строк текста", options: [[1, "1"], [2, "2"], [3, "3"]], def: 2 },
-      { key: "avatar", type: "select", label: "Аватар", options: [["initials", "инициалы отправителя"], ["icon", "значок приложения"]], def: "initials" },
-      { key: "colors", type: "bool", label: "Разноцветные аватары", def: true }, POP_COLOR, { ...POP_ACCENT, label: "Цвет имени и рамки" }],
-    draw(c, v, p, th, W, H) {
-      // как в мессенджере: аватар отправителя и пузырь с именем и текстом
-      const u = Math.min(W, H), m = Math.round(u * 0.035), g = Math.round(u * 0.025), pad = Math.round(u * 0.03), n = v.n;
-      const who = whoOf(n), text = n.body || n.title, col = v.hot ? th.danger : p.colors ? vividOf(who) : p.accent;
-      const r = Math.round(u * 0.07), bx = m + 2 * r + g, bw = W - m - bx, np = Math.round(u * 0.05), head = Math.round(np * 1.4);
-      const bar = v.progress ? Math.max(3, Math.round(u * 0.012)) : 0;
-      const bl = layoutText(c, th, bw - 2 * pad, [{ text, px: u * 0.066, weight: 500, color: p.color, max: p.lines }]);
-      const h = Math.round(Math.max(2 * r, 2 * pad + head + blockH(bl, 0) + (bar ? bar + g : 0)));
-      const top = p.pos === "top", y = top ? m : H - m - h;
-      c.translate(0, top ? -slide(v, h + m) : slide(v, h + m));
-      drawBadge(c, th, m + r, top ? y + r : y + h - r, r, n, who, col, p.avatar);
-      roundRect(c, bx, y, bw, h, u * 0.035);
-      c.fillStyle = th.bg; c.fill();
-      c.strokeStyle = col; c.lineWidth = 2; c.stroke();
-      font(c, np, th, 500);
-      const meta = popMeta(v), metaW = c.measureText(meta).width;
-      c.textAlign = "right"; c.fillStyle = p.color;
-      c.fillText(meta, bx + bw - pad, y + pad + np);
-      font(c, np, th, 700);
-      c.textAlign = "left"; c.fillStyle = col;
-      c.fillText(ellipsize(c, who, Math.max(20, bw - 3 * pad - metaW)), bx + pad, y + pad + np);
-      drawBlocks(c, th, bl, bx + pad, y + pad + head, 0);
-      if (bar) { c.fillStyle = col; c.fillRect(bx + pad, y + h - pad + Math.round(g / 2) - bar, Math.round((bw - 2 * pad) * v.left), bar); }
-    },
-  },
-  {
-    id: "frame", name: "Рамка",
-    params: [{ key: "thick", type: "range", label: "Толщина рамки, px", min: 4, max: 24, def: 10 }, { ...POP_POS, label: "Подпись", def: "top" },
-      { key: "body", type: "bool", label: "Текст уведомления", def: false }, { ...POP_COLOR, label: "Цвет подписи", theme: "bg" },
-      { ...POP_ACCENT, label: "Цвет рамки" }],
-    draw(c, v, p, th, W, H) {
-      // картинку почти не закрывает: цветная рамка по краю экрана и плашка с подписью в углу
-      const u = Math.min(W, H), a = popAccent(v, p, th), n = v.n, lw = Math.max(2, Math.round(p.thick * v.k));
-      c.fillStyle = a;
-      for (const [x, y, w, h] of [[0, 0, W, lw], [0, H - lw, W, lw], [0, 0, lw, H], [W - lw, 0, lw, H]]) c.fillRect(x, y, w, h);
-      const hp = Math.round(u * 0.06), bp = Math.round(u * 0.05), pad = Math.round(u * 0.025), top = p.pos === "top";
-      const body = p.body && n.body, bar = v.progress ? Math.max(3, Math.round(u * 0.012)) : 0, maxW = W - 2 * lw;
-      const head = `${n.app} · ${n.title}`, meta = popMeta(v);
-      font(c, hp, th, 500);
-      const metaW = c.measureText(meta).width;
-      font(c, hp, th, 700);
-      let need = c.measureText(head).width + metaW + 3 * pad;
-      if (body) { font(c, bp, th, 500); need = Math.max(need, c.measureText(body).width + 2 * pad); }
-      const bw = Math.round(Math.min(maxW, need)), bh = Math.round(pad + hp * 1.25 + (body ? bp * 1.3 : 0) + pad * 0.6 + bar);
-      const x = lw, y = top ? lw : H - lw - bh;
-      c.fillStyle = a;
-      c.fillRect(x, y, bw, bh);
-      c.fillStyle = p.color;
-      font(c, hp, th, 500);
-      c.textAlign = "right";
-      c.fillText(meta, x + bw - pad, y + pad + hp);
-      font(c, hp, th, 700);
-      c.textAlign = "left";
-      c.fillText(ellipsize(c, head, Math.max(20, bw - 3 * pad - metaW)), x + pad, y + pad + hp);
-      if (body) { font(c, bp, th, 500); c.fillText(ellipsize(c, body, bw - 2 * pad), x + pad, Math.round(y + pad + hp * 1.25 + bp)); }
-      if (bar) c.fillRect(x + pad, y + bh - pad * 0.6 - bar + 1, Math.round((bw - 2 * pad) * v.left), bar);
-    },
-  },
-  {
-    id: "full", name: "На весь экран", cover: true,
-    params: [{ key: "look", type: "select", label: "Вид", options: [["card", "карточка"], ["big", "крупно"], ["pile", "стопка"]], def: "card" },
-      { key: "body", type: "bool", label: "Показывать текст", def: true }, { ...POP_COLOR, label: "Цвет заголовка" }, POP_ACCENT],
-    draw(c, v, p, th, W, H) {
-      // карточкой на весь экран — скином источника «Уведомления» на одном уведомлении
-      c.fillStyle = th.bg;
-      c.fillRect(0, 0, W, H);
-      const skin = NOTIFY_SKINS.find((k) => k.id === p.look), a = popAccent(v, p, th);
-      const app = v.count > 1 ? `${v.n.app} ×${v.count}` : v.n.app, n = { ...v.n, app, recv: v.now };
-      const older = Array.from({ length: Math.min(99, v.more) }, () => ({ app: "", title: "", body: "", time: v.now, recv: 0 }));
-      c.save();
-      skin.draw(c, { ...clockPart(v.now), mode: "ok", allowed: 1, today: 1, items: [n, ...older] }, { hold: 300, body: p.body, lines: 3, color: p.color, accent: a }, th, W, H);
+      // сверху опускается карточка во всю ширину — до трёх четвертей экрана, по высоте текста; внизу остаётся
+      // видна сцена. Отправитель — до 30 px, текст — 22 px, до трёх строк
+      const b = lvEnter(c, W, H, "top"), n = v.n, tint = pvTint(v, n, th), a = v.hot ? th.danger : p.accent;
+      const title = pvWho(n), text = n.body;
+      lvFont(c, 22, 500);
+      const lines = text ? wrapText(c, text, 208, 3) : [];
+      const Hc = Math.min(184, 52 + 38 + lines.length * 27 + 14), y = -Math.round(pvOff(v) * (Hc + 12));
+      c.save(); c.translate(0, y);
+      lvRR(c, 0, -40, LV, Hc + 40, 22); c.fillStyle = lv565(th.card); c.fill();
+      c.fillStyle = lv565(a); c.fillRect(0, 0, LV, 4);  // кромка цвета: обычное — акцент, важное — danger
+      pvHead(c, v, p, th, 16, 34, 208, tint);
+      pvTitle(c, title, 16, 76, 208, 30, 24, p.color);
+      c.fillStyle = mix(p.color, th.card, 0.12); c.textAlign = "left"; lvFont(c, 22, 500);
+      lines.forEach((l, i) => c.fillText(l, 16, 104 + i * 27));
+      pvBar(c, v, 16, Hc - 9, 208, 4, a, th.dim);
       c.restore();
-      if (v.progress) {
-        const bh = Math.max(4, Math.round(Math.min(W, H) * 0.015));
-        c.fillStyle = a;
-        c.fillRect(0, H - bh, Math.round(W * v.left), bh);
+      return { motion: { rect: b.r(0, 0, LV, 196) }, sharp: [b.r(0, 0, LV, Hc)] };
+    },
+  },
+  {
+    id: "strip", name: "Половина",
+    params: [POP_POS, POP_AVATAR, POP_COLOR, POP_ACCENT],
+    draw(c, v, p, th, W, H) {
+      // половина экрана у края — вторая половина сцены (часы, обложка) остаётся видна. Отправитель — 28 px,
+      // текст — 22 px, две строки. Полоска времени — по кромке со стороны сцены
+      const top = p.pos === "top", b = lvEnter(c, W, H, top ? "top" : "bottom"), n = v.n, tint = pvTint(v, n, th);
+      const a = v.hot ? th.danger : p.accent, Hc = 124, off = Math.round(pvOff(v) * (Hc + 8));
+      const y0 = top ? -off : LV - Hc + off;
+      c.save(); c.translate(0, y0);
+      lvRR(c, 0, top ? -40 : 0, LV, Hc + 40, 20); c.fillStyle = lv565(th.card); c.fill();
+      if (top) c.fillRect(0, -40, LV, 40);
+      pvHead(c, v, p, th, 16, 28, 208, tint);
+      pvTitle(c, pvWho(n), 16, 62, 208, 28, 22, p.color);
+      if (n.body) {
+        c.fillStyle = mix(p.color, th.card, 0.12); c.textAlign = "left"; lvFont(c, 22, 500);
+        wrapText(c, n.body, 208, 2).forEach((l, i) => c.fillText(l, 16, 89 + i * 26));
       }
+      const by = top ? Hc - 4 : 0;
+      c.fillStyle = lv565(th.dim); c.fillRect(0, by, LV, 4);
+      pvBar(c, v, 0, by, LV, 4, a);
+      if (!v.progress) { c.fillStyle = lv565(a); c.fillRect(0, by, LV, 4); }
+      c.restore();
+      const r = top ? b.r(0, 0, LV, Hc + 8) : b.r(0, LV - Hc - 8, LV, Hc + 8);
+      return { motion: { rect: r }, sharp: [top ? b.r(0, 0, LV, Hc) : b.r(0, LV - Hc, LV, Hc)] };
+    },
+  },
+  {
+    id: "full", name: "Крупный текст", cover: true,
+    params: [POP_AVATAR, POP_COLOR, POP_ACCENT],
+    draw(c, v, p, th, W, H) {
+      // весь экран — под текст: кегль подбирается самый крупный, при котором сообщение влезает (44…22 px, до шести
+      // строк). Короткое «Ты где?» — огромными буквами, длинное — мельче; не влезло и в 22 px — многоточие
+      // (длинным — «Листание»). Выезжает снизу на весь экран
+      const b = lvEnter(c, W, H), n = v.n, tint = pvTint(v, n, th), a = v.hot ? th.danger : p.accent;
+      const y = Math.round(pvOff(v) * (LV + 8));
+      c.save(); c.translate(0, y);
+      lvFill(c, b, th.bg);
+      c.fillStyle = lv565(a); c.fillRect(0, 0, LV, 4);
+      // шапка: кто — крупно цветом приложения, справа «×N» / время
+      const meta = popMeta(v);
+      lvFont(c, 18, 600);
+      const mw = Math.min(120, c.measureText(meta).width);
+      lvFit(c, meta, 224, 34, mw, th.muted, "right");
+      let tx = 16;
+      if (p.avatar !== "none") { drawBadge(c, th, 30, 27, 14, n, pvWho(n), lv565(lvAppColor(n)), p.avatar); tx = 52; }
+      pvTitle(c, n.body ? n.title : n.app, tx, 36, 224 - mw - 10 - tx, 26, 20, tint);
+      const f = pvFitText(c, pvText(n), 208, 166, 44, 22, 700, 6, 1.18);
+      const y0 = 54 + Math.round((166 - f.lines.length * f.lh) / 2) + f.px;
+      lvFont(c, f.px, 700); c.fillStyle = p.color; c.textAlign = "left";
+      f.lines.forEach((l, i) => c.fillText(l, 16, y0 + i * f.lh));
+      pvBar(c, v, 0, LV - 4, LV, 4, a, th.dim);
+      c.restore();
+      return { motion: { rect: [0, 0, W, H] }, sharp: [b.r(0, 0, LV, LV)] };
+    },
+  },
+  {
+    id: "pager", name: "Листание", cover: true,
+    params: [POP_AVATAR, POP_COLOR, POP_ACCENT, { key: "page", type: "range", label: "Страница, с (не меньше)", min: 2, max: 8, def: 3 }],
+    draw(c, v, p, th, W, H) {
+      // длинное сообщение — страницами по пять строк крупным кеглем 26 px: страница сменяется сама, новая въезжает
+      // снизу (0,3 с, только область текста). Время показа делится на страницы, но не меньше «Страница, с»
+      const b = lvEnter(c, W, H), n = v.n, tint = pvTint(v, n, th), a = v.hot ? th.danger : p.accent, L = 5, LH = 31;
+      // влезает на одну страницу — как «Крупный текст»: самым крупным кеглем
+      const fit = pvFitText(c, pvText(n), 208, L * LH, 44, 26, 600, L, 1.18);
+      lvFont(c, 26, 600);
+      const all = wrapText(c, pvText(n), 208), pages = all.length <= L ? 1 : Math.ceil(all.length / L);
+      const span = Math.max(1, (v.dur ?? 0) - POP_IN - POP_OUT), pageMs = Math.max(p.page * 1000, span / pages);
+      const t = Math.max(0, (v.t ?? 0) - POP_IN), pg = Math.min(pages - 1, Math.floor(t / pageMs)), tp = t - pg * pageMs;
+      const flip = pg > 0 && tp < 320 && v.phase !== "out" ? 1 - lvOut3(tp / 320) : 0;
+      const y = Math.round(pvOff(v) * (LV + 8));
+      c.save(); c.translate(0, y);
+      lvFill(c, b, th.bg);
+      c.fillStyle = lv565(a); c.fillRect(0, 0, LV, 4);
+      let tx = 16;
+      if (p.avatar !== "none") { drawBadge(c, th, 30, 27, 14, n, pvWho(n), lv565(lvAppColor(n)), p.avatar); tx = 52; }
+      lvFont(c, 18, 700);
+      const pgs = pages > 1 ? `${pg + 1}/${pages}` : popMeta(v), pw = Math.min(120, c.measureText(pgs).width);
+      lvFit(c, pgs, 224, 34, pw, pages > 1 ? a : th.muted, "right");
+      pvTitle(c, n.body ? n.title : n.app, tx, 36, 224 - pw - 10 - tx, 26, 20, tint);
+      // текст: при смене страницы прежняя уезжает вверх, новая въезжает снизу
+      c.save(); c.beginPath(); c.rect(0, 52, LV, L * LH + 12); c.clip();
+      c.fillStyle = p.color; c.textAlign = "left";
+      const one = pages === 1;
+      lvFont(c, one ? fit.px : 26, 600);
+      const y1 = one ? 52 + Math.round((L * LH + 12 - fit.lines.length * fit.lh) / 2) + fit.px : 82;
+      const draw = (k, dy) => (one ? fit.lines : all.slice(k * L, k * L + L)).forEach((l, i) => c.fillText(l, 16, y1 + i * (one ? fit.lh : LH) + dy));
+      if (flip > 0) { draw(pg - 1, -Math.round((1 - flip) * (L * LH + 12))); draw(pg, Math.round(flip * (L * LH + 12))); }
+      else draw(pg, 0);
+      c.restore();
+      if (pages > 1) for (let i = 0; i < pages && i < 12; i++) {  // точки страниц
+        c.fillStyle = lv565(i === pg ? a : th.dim); lvCircle(c, 120 + (i - (Math.min(pages, 12) - 1) / 2) * 12, 222, 3.5); c.fill();
+      }
+      pvBar(c, v, 0, LV - 4, LV, 4, a, th.dim);
+      c.restore();
+      const body = b.r(0, 52, LV, L * LH + 12), sharp = [b.r(0, 0, LV, LV)];
+      if (flip > 0) return { motion: { until: v.now + Math.ceil(320 - tp), fps: 30, rect: body, kind: "anim" }, sharp: [b.r(0, 0, LV, 52)] };
+      if (pg < pages - 1 && v.t !== undefined && v.phase === "read") return { next: Math.max(1, Math.ceil(pageMs - tp)), sharp };
+      return { motion: { rect: [0, 0, W, H] }, sharp };
+    },
+  },
+  {
+    id: "caller", name: "Кто пишет", cover: true,
+    params: [{ ...POP_AVATAR, def: "initials" }, { key: "body", type: "bool", label: "Строка текста", def: true }, POP_COLOR, POP_ACCENT],
+    draw(c, v, p, th, W, H) {
+      // как входящий звонок: экран цвета приложения раскрывается кругом из аватара, по центру — крупный аватар,
+      // имя 30 px и приложение; текст — одна строка (или без него — тогда видно только «кто»). Оставшееся время —
+      // кольцо вокруг аватара (шаг 6°). Первые 1,6 с от аватара расходятся кольца «звонка»
+      const b = lvEnter(c, W, H), n = v.n, app = lv565(lvAppColor(n)), a = v.hot ? th.danger : app, t = v.t ?? Infinity;
+      const bg = lv565(mix(v.hot ? th.danger : app, "#000000", th.bg === "#000000" ? 0.78 : 0.86));
+      const ink = th.bg === "#000000" ? p.color : "#ffffff", R = 44, cx = 120, cy = 84;
+      const open = v.phase === "out" ? 1 - lvIn3(v.out) : Math.min(1, v.s ?? v.k ?? 1);
+      c.save();
+      c.beginPath(); c.arc(cx, cy, Math.max(0, open * 230), 0, LV_TAU); c.clip();
+      lvFill(c, b, bg);
+      if (t < 1600) lvRipples(c, cx, cy, R + 4, R + 40, t, 1600, 2, lvReadable(a, 0.5), 2, 0.6 * (1 - t / 1600));
+      c.strokeStyle = lv565(mix(bg, "#ffffff", 0.18)); c.lineWidth = 4; lvCircle(c, cx, cy, R + 8); c.stroke();
+      const left = v.progress === false ? 1 : Math.round(v.left * 60) / 60;
+      if (left > 0) {
+        c.strokeStyle = lvReadable(a, 0.5); c.lineCap = "round";
+        c.beginPath(); c.arc(cx, cy, R + 8, -Math.PI / 2, -Math.PI / 2 + LV_TAU * left); c.stroke(); c.lineCap = "butt";
+      }
+      const sc = v.phase === "in" ? lvLerp(0.6, 1, v.s ?? 1) : 1;
+      c.save(); c.translate(cx, cy); c.scale(sc, sc); c.translate(-cx, -cy);
+      if (p.avatar === "none") lvGlyph(c, n, cx, cy, R); else drawBadge(c, th, cx, cy, R, n, pvWho(n), app, p.avatar);
+      c.restore();
+      pvTitle(c, pvWho(n), 120, 170, 216, 30, 22, ink, "center");
+      lvFont(c, 18, 700);
+      const sub = `${n.app}${v.count > 1 ? ` ×${v.count}` : ""}${v.more ? ` · ещё ${v.more}` : ""}`;
+      lvFit(c, sub, 120, 196, 216, lvReadable(app, 0.6), "center");
+      if (p.body && n.body) { lvFont(c, 20, 500); lvFit(c, n.body, 120, 224, 220, mix(ink, bg, 0.2), "center"); }
+      c.restore();
+      return { motion: { rect: [0, 0, W, H] }, sharp: [b.r(0, 150, LV, 90)] };
+    },
+  },
+  {
+    id: "alert", name: "Важное поверх",
+    params: [{ ...POP_AVATAR, def: "initials" }, POP_COLOR, POP_ACCENT],
+    draw(c, v, p, th, W, H) {
+      // приглушает картинку и встаёт по центру: аватар с кольцами «звонка» и рамка цвета «важное» — только первые
+      // 1,6 с, потом движется одна полоска времени (у важного она вдвое длиннее). Уход — уменьшается и гаснет
+      const k = v.k ?? 1, out = v.phase === "out" ? v.out : 0, dim = out > 0 ? 1 - lvIn3(out) : Math.min(1, k * 1.2);
+      c.fillStyle = rgba("#000000", 0.72 * dim); c.fillRect(0, 0, W, H);
+      const b = lvEnter(c, W, H), n = v.n, a = popAccent(v, p, th), s = v.s ?? k, t = v.t ?? Infinity, R = { x: 18, y: 22, w: 204, h: 196 };
+      const sc = out > 0 ? lvLerp(1, 0.9, lvIn3(out)) : lvLerp(0.86, 1, s);
+      c.save(); c.globalAlpha = out > 0 ? 1 - lvIn3(out) : lvClamp(k * 2);
+      c.translate(120, 120); c.scale(sc, sc); c.translate(-120, -120);
+      lvRR(c, R.x, R.y, R.w, R.h, 22); c.fillStyle = th.card; c.fill();
+      c.strokeStyle = rgba(a, t < 1600 ? 0.55 + 0.45 * Math.cos((t / 1000) * LV_TAU * 0.8) : 0.9); c.lineWidth = 2; c.stroke();
+      lvFont(c, 18, 800);
+      const chip = `${v.hot ? "важное" : "новое"}${v.count > 1 ? ` ×${v.count}` : ""}`, cw = c.measureText(chip).width + 24;
+      lvRR(c, 120 - cw / 2, R.y + 10, cw, 26, 13); c.fillStyle = a; c.fill();
+      lvText(c, chip, 120, R.y + 29, "#000000", "center");
+      if (t < 1600) lvRipples(c, 120, R.y + 76, 28, 46, t, 1600, 2, a, 2, 0.5 * (1 - t / 1600));
+      if (p.avatar !== "none") drawBadge(c, th, 120, R.y + 76, 28, n, whoOf(n), lvAppColor(n), p.avatar);
+      lvFont(c, 24, 800); lvFit(c, n.title, 120, R.y + 134, 184, p.color, "center");
+      lvFont(c, 18, 500); c.fillStyle = mix(p.color, th.bg, 0.2); c.textAlign = "center";
+      wrapText(c, n.body, 184, 2).forEach((l, i) => c.fillText(l, 120, R.y + 158 + i * 20));
+      if (v.progress) {
+        c.fillStyle = th.dim; c.fillRect(R.x + 24, R.y + R.h - 9, R.w - 48, 3);
+        c.fillStyle = a; c.fillRect(R.x + 24, R.y + R.h - 9, Math.round((R.w - 48) * v.left), 3);
+      }
+      c.restore();
+      return { motion: { rect: [0, 0, W, H] }, sharp: [b.r(R.x, R.y, R.w, R.h)] };
     },
   },
 ];
@@ -2107,13 +3632,13 @@ function popTimeline(now, r, real) {
 }
 
 // ---------- цвет и тон экрана ----------
-// Настройки под TN-панель — свои у каждого экрана: «screen» (трансляция экрана) и каждый скин каждой сцены
+// Настройки цвета и тона — свои у каждого экрана: «screen» (трансляция экрана) и каждый скин каждой сцены
 // («clock.big», «clock.sun», «media.vinyl» …): у скинов разные цвета и заливки, и подобрать их под панель нужно по-разному.
 // Применяются к кадру перед отправкой на плату. Хранятся в store: espd.tone.<экран>. У скина, для которого своих
 // настроек ещё нет, — настройки всего источника (espd.tone.<источник>: так хранилось до разделения по скинам).
 
 /** Тоновая кривая под панель: 0 остаётся чёрным, остальное — от lift до 255 по степени curve/100 (меньше 100 — светлее
- *  тёмные и средние). На TN тёмная половина диапазона сливается и зависит от угла — её поднимают над «мёртвой
+ *  тёмные и средние). Тёмная половина диапазона может сливаться — её поднимают над «мёртвой
  *  зоной». 0 и 255 не меняются, поэтому чистые цвета (каналы 0 или 255) остаются как есть. Таблица на 256 значений. */
 export function toneLut(lift = 0, curve = 100) {
   const lut = new Uint8Array(256), g = Math.max(0.1, curve / 100);
@@ -2123,15 +3648,15 @@ export function toneLut(lift = 0, curve = 100) {
 
 /** Параметры: схема для формы на странице и проверки значений. Умолчания ничего не меняют. */
 export const TONE_PARAMS = [
-  { key: "lift", label: "Подъём тёмных", min: 0, max: 192, step: 1, def: 0, unit: "", title: "Тёмные тона поднимаются над зоной, где TN-панель их не различает; чёрный остаётся чёрным" },
+  { key: "lift", label: "Подъём тёмных", min: 0, max: 192, step: 1, def: 0, unit: "", title: "Тёмные тона поднимаются над зоной, где панель их не различает; чёрный остаётся чёрным" },
   { key: "curve", label: "Кривая", min: 30, max: 200, step: 5, def: 100, unit: "%", title: "100 — как есть; меньше — светлее тёмные и средние тона, больше — темнее" },
   { key: "contrast", label: "Контраст", min: 50, max: 200, step: 5, def: 100, unit: "%", title: "Растяжение вокруг середины; больше 100 — темнее тени и светлее светлое" },
-  { key: "sat", label: "Насыщенность", min: 0, max: 250, step: 5, def: 100, unit: "%", title: "0 — чёрно-белое, больше 100 — ярче цвета (TN-панель их приглушает)" },
+  { key: "sat", label: "Насыщенность", min: 0, max: 250, step: 5, def: 100, unit: "%", title: "0 — чёрно-белое, больше 100 — ярче цвета" },
   { key: "r", label: "Красный", min: 50, max: 100, step: 1, def: 100, unit: "%", title: "Уровень канала: баланс белого, если панель отдаёт в цвет" },
   { key: "g", label: "Зелёный", min: 50, max: 100, step: 1, def: 100, unit: "%", title: "Уровень канала: баланс белого" },
-  { key: "b", label: "Синий", min: 50, max: 100, step: 1, def: 100, unit: "%", title: "Уровень канала: баланс белого (TN-панели часто отдают в синеву)" },
+  { key: "b", label: "Синий", min: 50, max: 100, step: 1, def: 100, unit: "%", title: "Уровень канала: баланс белого" },
 ];
-const TONE_DEF = { on: true, ...Object.fromEntries(TONE_PARAMS.map((d) => [d.key, d.def])) };
+const TONE_DEF = { on: false, ...Object.fromEntries(TONE_PARAMS.map((d) => [d.key, d.def])) };
 export const toneKey = (id) => `espd.tone.${id}`;
 /** Экран для цвета и тона: «screen» или «источник.скин». */
 export const toneId = (src, skin) => (src === "screen" || !skin ? src : `${src}.${skin}`);
@@ -2139,13 +3664,13 @@ export const toneId = (src, skin) => (src === "screen" || !skin ? src : `${src}.
 /** Настройки {on, lift, curve, contrast, sat, r, g, b}: допустимые значения из o, остальное — из base. */
 export function normTone(o, base = TONE_DEF) {
   o = o && typeof o === "object" ? o : {};
-  const t = { on: typeof o.on === "boolean" ? o.on : base.on ?? true };
+  const t = { on: typeof o.on === "boolean" ? o.on : base.on ?? false };
   for (const d of TONE_PARAMS) t[d.key] = Number.isFinite(o[d.key]) ? Math.min(d.max, Math.max(d.min, Math.round(o[d.key]))) : base[d.key] ?? d.def;
   return t;
 }
 
 /** Настройки экрана id («screen» или «источник.скин») из store; у скина без своих — настройки источника; нет или
- *  испорчены — умолчания (без обработки). */
+ *  испорчены — умолчания (выключено, без обработки). */
 export function readTone(store, id) {
   const raw = (k) => { try { return JSON.parse(store.get(toneKey(k)) || "null"); } catch { return null; } };
   return normTone(raw(id) ?? (id.includes(".") ? raw(id.split(".")[0]) : null));
@@ -2181,6 +3706,3059 @@ export function applyTone(px, f) {
   return px;
 }
 
+// ---------- «Сенсоры ПК» ----------
+// data от start_web.py: {cpu, ram, gpu?, cpuTemp?, gpuTemp?, netDown, netUp, time} — загрузка в %, температуры в °C,
+// сеть в МБ/с, time — когда снято (мс). Необязательных полей может не быть. Старше 15 с — «нет данных».
+
+function sensorsState(now, data) {
+  const st = lvLiveBase(now, data, 15000);
+  if (st.mode !== "ok") return st;
+  const pct = (v) => (lvNum(v) === null ? null : lvClamp(lvNum(v), 0, 100)), temp = (v) => (lvNum(v) === null ? null : lvClamp(lvNum(v), -50, 150));
+  const out = { ...st, cpu: pct(data.cpu), ram: pct(data.ram), gpu: pct(data.gpu), cpuTemp: temp(data.cpuTemp), gpuTemp: temp(data.gpuTemp),
+    netDown: Math.max(0, lvNum(data.netDown) ?? 0), netUp: Math.max(0, lvNum(data.netUp) ?? 0) };
+  return out.cpu === null && out.ram === null ? { ...clockPart(now), mode: "wait" } : out;
+}
+const LV_NO_SENSORS = "Сенсоры ПК пока не прислали показаний";
+/** 4,2 — до 10 с десятыми (запятая), дальше целые. */
+const lvMb = (v) => (v < 10 ? v.toFixed(1).replace(".", ",") : String(Math.round(v)));
+/** Удобная верхняя граница шкалы сети: 1, 2, 5, 10, 20, 50 … МБ/с. */
+function lvNiceMax(v) { for (let e = 1; ; e *= 10) for (const k of [1, 2, 5]) if (k * e >= v) return k * e; }
+
+const SENSOR_SKINS = [
+  {
+    id: "sweep", name: "Развёртка",
+    params: [
+      { key: "window", type: "select", label: "Окно графика", options: [[60, "1 мин"], [300, "5 мин"], [900, "15 мин"]], def: 60 },
+      { key: "accent", type: "color", label: "Цвет ЦП", theme: "accent" },
+      { key: "accent2", type: "color", label: "Цвет ГП (нет ГП — памяти)", theme: "accent2" },
+      { key: "color", type: "color", label: "Цвет сети", theme: "fg" }],
+    period: () => 1000,
+    draw(c, st, p, th, W, H, mem) {
+      // луч, как у кардиомонитора, пишет ЦП, ГП (или память) и сеть слева направо и стирает старое перед собой.
+      // Шаг — пиксель за окно/240: меняется только узкая полоса у луча и цифры, без «движения»
+      if (st.mode !== "ok") return lvIdle(c, st, th, W, H, LV_NO_SENSORS);
+      const b = lvEnter(c, W, H), now = st.now, pxMs = (p.window * 1000) / LV, pos = Math.floor(now / pxMs), bx = ((pos % LV) + LV) % LV;
+      const Y0 = 10, Y1 = 150, GAP = 10, sec = st.gpu ?? st.ram ?? 0;
+      if (!mem.cpu || mem.win !== p.window || pos - mem.last > LV * 4 || pos < mem.last) {
+        mem.cpu = new Float32Array(LV).fill(NaN); mem.sec = new Float32Array(LV).fill(NaN); mem.net = new Float32Array(LV).fill(NaN);
+        mem.win = p.window; mem.last = pos - 1;
+        if (st.hist) for (let i = 0; i < LV; i++) {  // образец для миниатюры: история уже есть
+          const q = (bx - LV + 1 + i + LV) % LV, h = st.hist;
+          mem.cpu[q] = h.cpu[i % h.cpu.length]; mem.sec[q] = h.sec[i % h.sec.length]; mem.net[q] = h.net[i % h.net.length];
+        }
+      }
+      for (let q = Math.max(mem.last + 1, pos - LV + 1); q <= pos; q++) { const i = ((q % LV) + LV) % LV; mem.cpu[i] = st.cpu ?? NaN; mem.sec[i] = sec; mem.net[i] = st.netDown; }
+      mem.last = pos;
+      c.fillStyle = th.dim;  // сетка: точки на пересечениях и пунктир посередине
+      for (let x = 0; x <= LV; x += 30) for (let y = Y0; y <= Y1; y += 20) c.fillRect(x, y, 2, 2);
+      for (let x = 0; x < LV; x += 6) c.fillRect(x, (Y0 + Y1) >> 1, 2, 1);
+      let netMax = 1;
+      for (const v of mem.net) if (v > netMax) netMax = v;
+      netMax = lvNiceMax(netMax);
+      const yOf = (v, max) => Y1 - 3 - lvClamp(v / max) * (Y1 - Y0 - 6);
+      const trace = (arr, max, col, w) => {
+        c.strokeStyle = col; c.lineWidth = w; c.lineJoin = "round"; c.beginPath();
+        let pen = false;
+        for (let i = 0; i < LV; i++) {
+          const d = (i - bx + LV) % LV;
+          if ((d >= 1 && d <= GAP) || Number.isNaN(arr[i])) { pen = false; continue; }
+          const y = yOf(arr[i], max);
+          if (!pen) { c.moveTo(i, y); pen = true; } else c.lineTo(i, y);
+        }
+        c.stroke();
+        if (Number.isNaN(arr[bx])) return;
+        const hy = yOf(arr[bx], max);
+        c.fillStyle = rgba(col, 0.25); lvCircle(c, bx, hy, 7); c.fill();
+        c.fillStyle = th.fg; lvCircle(c, bx, hy, 2.5); c.fill();
+      };
+      trace(mem.net, netMax, p.color, 1.5); trace(mem.sec, 100, p.accent2, 2); trace(mem.cpu, 100, p.accent, 2.5);
+      c.fillStyle = th.dim; c.fillRect(0, 158, LV, 1);
+      lvFont(c, 18, 500); lvFit(c, st.cpuTemp !== null ? `ЦП, ${Math.round(st.cpuTemp)}°` : "ЦП", 14, 182, 112, th.muted);
+      lvFont(c, 48, 800); lvFit(c, st.cpu === null ? "—" : `${Math.round(st.cpu)}%`, 12, 230, 112, p.accent);
+      const row = (label, val, unit, col, y) => {
+        lvFont(c, 18, 500); lvText(c, label, 130, y, th.muted);
+        const lw = label ? c.measureText(label).width + 6 : 0;
+        lvFont(c, 26, 700); lvText(c, val, 130 + lw, y, col);
+        const vw = c.measureText(val).width + 4;
+        lvFont(c, 18, 500); lvFit(c, unit, 130 + lw + vw, y, Math.max(0, 228 - (130 + lw + vw)), th.muted);
+      };
+      row(st.gpu !== null ? "ГП" : "ОЗУ", String(Math.round(sec)), "%", p.accent2, 190);
+      row("", lvMb(st.netDown), "МБ/с", p.color, 226);
+      return lvRet(pxMs - (now % pxMs) + 5, null, [b.r(0, 160, LV, 80)]);
+    },
+  },
+  {
+    id: "gauge", name: "Прибор",
+    params: [
+      { key: "zone", type: "range", label: "Красная зона с, %", min: 50, max: 100, def: 80 },
+      { key: "accent", type: "color", label: "Цвет стрелки", theme: "accent" },
+      { key: "accent2", type: "color", label: "Цвет дуги ГП (нет ГП — памяти)", theme: "accent2" },
+      { key: "color", type: "color", label: "Цвет шкалы и цифр", theme: "fg" }],
+    period: () => 1000,
+    draw(c, st, p, th, W, H, mem) {
+      // стрелочный прибор ЦП с инерцией и перелётом; внутренняя дуга — ГП или память, по углам — нагрев и второе.
+      // Стрелка движется ~0,6 с после нового показания, дальше стоит
+      if (st.mode !== "ok") return lvIdle(c, st, th, W, H, LV_NO_SENSORS);
+      const b = lvEnter(c, W, H), CX = 120, CY = 122, R = 102, A0 = Math.PI * 0.75, SW = Math.PI * 1.5, dt = lvDt(mem, st.now);
+      const cpu = st.cpu ?? 0, sec = st.gpu ?? st.ram ?? 0, red = p.$motion === "reduced";
+      if (!mem.n || red) mem.n = { x: cpu, v: 0 };
+      mem.g = red || mem.g === undefined ? sec : mem.g;
+      const from = mem.n.x;
+      mem.n.v += ((cpu - mem.n.x) * 120 - mem.n.v * 14) * dt; mem.n.x += mem.n.v * dt;
+      if (Math.abs(cpu - mem.n.x) < 0.2 && Math.abs(mem.n.v) < 0.5) mem.n = { x: cpu, v: 0 };
+      mem.g += (sec - mem.g) * Math.min(1, dt * 6);
+      if (Math.abs(sec - mem.g) < 0.3) mem.g = sec;
+      const ang = (v) => A0 + SW * lvClamp(v / 100, 0, 1.03), zoneC = th.danger;
+      c.lineWidth = 6; c.strokeStyle = zoneC; c.beginPath(); c.arc(CX, CY, R - 3, ang(p.zone), ang(100)); c.stroke();
+      for (let v = 0; v <= 100; v += 5) {
+        const a = ang(v), big = v % 10 === 0, r0 = R - (big ? 16 : 9);
+        c.strokeStyle = v >= p.zone ? zoneC : big ? p.color : th.muted; c.lineWidth = big ? 3 : 1.5;
+        c.beginPath(); c.moveTo(CX + Math.cos(a) * r0, CY + Math.sin(a) * r0); c.lineTo(CX + Math.cos(a) * R, CY + Math.sin(a) * R); c.stroke();
+      }
+      lvFont(c, 18, 600);
+      for (const v of [0, 50, 100]) { const a = ang(v); lvText(c, String(v), CX + Math.cos(a) * (R - 32), CY + Math.sin(a) * (R - 32) + 6, th.muted, "center"); }
+      c.lineCap = "round"; c.lineWidth = 5;
+      c.strokeStyle = th.dim; c.beginPath(); c.arc(CX, CY, R - 46, A0, A0 + SW); c.stroke();
+      c.strokeStyle = p.accent2; c.beginPath(); c.arc(CX, CY, R - 46, A0, Math.max(A0 + 0.001, ang(mem.g))); c.stroke(); c.lineCap = "butt";
+      lvFont(c, 20, 600); lvText(c, `${st.gpu !== null ? "ГП" : "ОЗУ"} ${Math.round(mem.g)}%`, CX, CY + 40, p.accent2, "center");
+      const a = ang(mem.n.x), ca = Math.cos(a), sa = Math.sin(a);
+      c.fillStyle = p.accent; c.beginPath();
+      c.moveTo(CX + ca * (R - 6), CY + sa * (R - 6));
+      c.lineTo(CX - sa * 5 - ca * 18, CY + ca * 5 - sa * 18);
+      c.lineTo(CX + sa * 5 - ca * 18, CY - ca * 5 - sa * 18); c.closePath(); c.fill();
+      c.fillStyle = p.color; lvCircle(c, CX, CY, 9); c.fill();
+      c.fillStyle = th.bg; lvCircle(c, CX, CY, 3); c.fill();
+      lvFont(c, 48, 800); lvText(c, `${Math.round(cpu)}%`, CX, 220, p.color, "center");
+      lvSerif(c, 18); lvText(c, "процессор", CX, 238, th.muted, "center");
+      if (st.cpuTemp !== null) {
+        const t = Math.round(st.cpuTemp);
+        lvFont(c, 26, 700); lvText(c, `${t}°`, 10, 214, t >= 85 ? zoneC : t >= 70 ? p.accent : p.color);
+        lvSerif(c, 18); lvText(c, "нагрев", 10, 236, th.muted);
+      }
+      const [rv, rl] = st.gpu !== null && st.ram !== null ? [`${Math.round(st.ram)}%`, "память"] : [lvMb(st.netDown), "МБ/с ↓"];
+      lvFont(c, 26, 700); lvText(c, rv, 230, 214, p.color, "right");
+      lvSerif(c, 18); lvText(c, rl, 230, 236, th.muted, "right");
+      const sharp = [b.r(0, 192, LV, 48)];
+      const moving = mem.n.x !== cpu || mem.g !== sec;
+      if (!moving) return lvRet(1000, null, sharp);
+      // вся дуга, по которой ходит стрелка между прежним и новым значением (с перелётом)
+      const lo = Math.min(from, cpu, mem.n.x) - 8, hi = Math.max(from, cpu, mem.n.x) + 8, pts = [[CX - 20, CY - 20], [CX + 20, CY + 20]];
+      for (let v = lo; v <= hi; v += 2) { const q = ang(v); pts.push([CX + Math.cos(q) * R, CY + Math.sin(q) * R]); }
+      if (mem.g !== sec) pts.push([CX - 60, CY - 60], [CX + 60, CY + 60]);
+      const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]), x0 = Math.min(...xs) - 6, y0 = Math.min(...ys) - 6;
+      return lvRet(33, { until: st.now + 700, fps: 30, rect: b.r(x0, y0, Math.max(...xs) + 6 - x0, Math.min(190, Math.max(...ys) + 6) - y0) }, sharp);
+    },
+  },
+];
+
+const lvHours = (ms) => { const d = new Date(ms); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600; };
+
+// ---------- «Заставки» ----------
+// Без данных: идут по времени. Движение непрерывное, но в одной области и с умеренной частотой (иллюминатор «Варпа» ~70 % экрана —
+// 20 кадров/с, камин ~85 % — 15); при p.$motion = "reduced" — вдвое реже.
+
+/** Залить строку клеток уровнями lv (индексы в cols) отрезками одного цвета: x0, y — левый верх, cell — размер клетки. */
+function lvRuns(c, lv, cols, x0, y, cell, from = 0, to = lv.length) {
+  let s = from;
+  for (let i = from + 1; i <= to; i++) {
+    if (i < to && lv[i] === lv[s]) continue;
+    if (cols[lv[s]]) { c.fillStyle = cols[lv[s]]; c.fillRect(x0 + s * cell, y, (i - s) * cell, cell); }
+    s = i;
+  }
+}
+const lvFpsOf = (p, fps) => (p.$motion === "reduced" ? Math.max(2, Math.round(fps / 2)) : fps);
+/** Костёр: уровни пламени 1…6 (0 — пусто), ступени кирпича и раствора, дерево и угли — точные цвета RGB565. */
+const LV_FLAME = [null, ...["#8a1606", "#c8300c", "#f2701a", "#ffab2c", "#ffd96a", "#fff4c4"].map(lv565)];
+const LV_BRICK = ["#160706", "#2e0e09", "#52160b", "#7c2410", "#a8340f", "#cf4a16", "#ee6a22", "#ff8c3a"].map(lv565);
+const LV_MORTAR = ["#0a0302", "#120504", "#1c0806", "#2c0d08", "#3e130a", "#52190c", "#66200f", "#7a2812"].map(lv565);
+const LV_LOGLIT = ["#4a2410", "#6e3314", "#96451a"].map(lv565);
+const LV_EMBER = ["#7a1a08", "#d8480f", "#ff9a26"].map(lv565);
+const [LV_BARK, LV_BARK_D, LV_RING, LV_RING_D] = ["#2b170d", "#150a05", "#b9763a", "#7a4220"].map(lv565);
+
+// «Плазма» v2 — стеклянный шар с нитями разряда на столе. Черновик по DESIGN.md.
+// Отличие от версии в проекте: не клетки, а гладкие кривые и объём; у каждого экрана своя раскладка.
+// IPS: свечение слоями, градиенты, полупрозрачность. TN: объём 3–4 плоскими ступенями, нити и обод — полным цветом,
+// приглушённое — точками. Движется только шар: рамка в бюджете 30 кадров/с на обеих платах.
+const PL_HUES = {
+  ion: { a: "#20d6ff", b: "#8a3cff" },     // бирюза + фиолетовый
+  neon: { a: "#ff45d8", b: "#7a2bff" },    // пурпур + фиолетовый
+  amber: { a: "#ffb03a", b: "#ff4a12" },   // янтарь + оранжевый
+  mint: { a: "#3cff9a", b: "#22a8ff" },    // мята + голубой
+};
+
+/** Раскладка: у каждого экрана своя. Широкий — шар слева от центра, справа кружка и книги, стол во всю ширину. */
+function plLayout(W, H) {
+  if (W > H * 1.2) {
+    const cx = Math.round(W * 0.35), cy = Math.round(H * 0.475);
+    return { wide: true, cx, cy, R: 64, box: 72, desk: Math.round(H * 0.7875),
+      books: [[46, 236, 84, 9], [43, 227, 90, 9], [50, 218, 76, 9]], mug: [286, 214, 40, 38],
+      stack: [[348, 245, 50, 7], [346, 238, 54, 7]],
+      shelf: [296, 470, 124], shelfBooks: [[306, 40, 12, "#22323f"], [320, 44, 13, "#4a1c17"],
+        [335, 36, 11, "#4f3a12"], [348, 42, 14, "#1c2a38"], [364, 38, 10, "#3a2438"]] };
+  }
+  const S = Math.min(W, H), k = S / 240;
+  const cx = Math.round(W / 2 / 8) * 8, cy = Math.round((H * 0.4) / 8) * 8, R = Math.round(S * 0.2);
+  return { wide: false, cx, cy, R, box: R + Math.round(S * 0.033), desk: Math.round(H * 0.7625),
+    books: [[30, 176, 44, 7], [28, 169, 48, 7], [33, 162, 38, 7]], mug: [170, 157, 27, 26], stack: [],
+    shelf: null, shelfBooks: [], k };
+}
+
+/** Точка кубической кривой; нить рисуется ломаной — кривые контекста в заглушке тестов не нужны. */
+function plBez(p0, p1, p2, p3, t) {
+  const u = 1 - t, a = u * u * u, b = 3 * u * u * t, d = 3 * u * t * t, e = t * t * t;
+  return [a * p0[0] + b * p1[0] + d * p2[0] + e * p3[0], a * p0[1] + b * p1[1] + d * p2[1] + e * p3[1]];
+}
+
+function plPath(c, pts) {
+  c.beginPath();
+  for (let i = 0; i < pts.length; i++) (i ? c.lineTo : c.moveTo).call(c, Math.round(pts[i][0]), Math.round(pts[i][1]));
+}
+
+/** Ореол точками: приглушённое на TN — узором из полного цвета, а не серым. */
+function plDots(c, cx, cy, r, col, dens, size) {
+  const n = Math.max(10, Math.round((Math.PI * 2 * r) / 3));
+  c.fillStyle = col;
+  for (let i = 0; i < n; i++) {
+    if (lvRnd(i * 7.31 + r) > dens) continue;
+    const a = (i / n) * Math.PI * 2;
+    c.fillRect(Math.round(cx + Math.cos(a) * r - size / 2), Math.round(cy + Math.sin(a) * r - size / 2), size, size);
+  }
+}
+
+const PD_C = 6800;   // цикл разряда, мс
+
+/** Заставка «Плазма»: стеклянный шар на столе, внутри — бегущие нити разряда.
+ *  В отличие от клеточной версии — гладкие кривые, объём и свечение; у каждого экрана своя раскладка.
+ *  IPS: свечение слоями, градиенты, полупрозрачность. TN: объём 3–4 плоскими ступенями, нити и обод — полным цветом,
+ *  приглушённое — точками. Движется только шар: рамка уже выровнена по плиткам 16×16 и укладывается в бюджет
+ *  30 кадров/с на обеих платах (замер стенда: плата 59 % и 57 %, канал 16 % и 56 %). Всё вне рамки —
+ *  стена, стол, книги, кружка, полка, подставка и статичный ореол — уходит один раз.
+ */
+function plDraw(c, st, p, th, W, H, mem) {
+  // скорость: 70…500 % шагом 10 % (44 положения ползунка); время сцены масштабируется целиком —
+  // нити, огоньки, ответвления, искры, дымка, дыхание, разряды и всплески. Темп кадров задаёт fps.
+  const sp = Math.min(500, Math.max(70, Math.round((+p.speed || 100) / 10) * 10)) / 100;
+  const now = st.now * sp, red = reduced(p), L = plLayout(W, H), tn = Math.min(W, H) >= 320;
+  const hue = PL_HUES[p.hue] ?? PL_HUES.ion;
+  const A = exact565(hue.a), B = exact565(hue.b);
+  const WIRE = exact565(mix(A, "#ffffff", 0.55)), CORE = exact565(mix(A, "#ffffff", 0.88));
+  const R = L.R, cx = L.cx, cy = L.cy, fps = lvFpsOf(p, Math.min(30, Math.max(10, Math.round(+p.fps || 30))));
+
+  // фаза: разряд раз в ~7 с (часть циклов пропускается), дыхание яркости
+  const ph = (now + 1900) / PD_C, cyc = Math.floor(ph), lok = (ph - cyc) * PD_C;
+  const burst = red || lvRnd(cyc * 2.71) > 0.72 ? 0 : Math.max(0, 1 - lok / 340) * (0.6 + 0.4 * lvRnd(cyc * 3.71));
+  const life = 0.75 + 0.25 * Math.sin(now / 1600) * Math.sin(now / 4100 + 1.3);
+  // второй масштаб времени: редкий «всплеск» раз в 30–60 с (часть циклов пропускается) — нити ярче, искр больше
+  const sgPh = (now + 700) / 30000, scyc = Math.floor(sgPh), su = (sgPh - scyc) * 30000;
+  const surge = red || lvRnd(scyc * 5.77) > 0.45 ? 0 : Math.max(0, 1 - Math.abs(su - 800) / 800) * (0.7 + 0.3 * lvRnd(scyc * 9.13));
+
+  // ---- комната: стена, стол, реквизит (статика)
+  if (tn) {
+    c.fillStyle = exact565("#05050b"); c.fillRect(0, 0, W, L.desk);
+    c.fillStyle = exact565("#2a1409"); c.fillRect(0, L.desk, W, H - L.desk);
+  } else {
+    c.fillStyle = lvLinear(c, 0, 0, 0, L.desk, [[0, "#010104"], [1, "#0b0b16"]], "#05050b");
+    c.fillRect(0, 0, W, L.desk);
+    c.fillStyle = lvLinear(c, 0, L.desk, 0, H, [[0, "#331a0b"], [1, "#120904"]], "#24120a");
+    c.fillRect(0, L.desk, W, H - L.desk);
+  }
+  c.fillStyle = exact565("#ff5a00"); c.fillRect(0, L.desk, W, 2);          // кромка стола: тёплая, полным цветом
+  c.fillStyle = exact565("#2a1409"); c.fillRect(0, L.desk + 2, W, 3);
+  // книги слева
+  for (let i = 0; i < L.books.length; i++) {
+    const [bx, by, bw, bh] = L.books[i], col = exact565(["#12323f", "#4a1c17", "#4f3a12"][i]);
+    c.fillStyle = "rgba(0,0,0,0.55)";
+    c.beginPath(); c.ellipse(bx + bw / 2, L.desk + 2, bw / 2 + 2, 3, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = tn ? col : lvLinear(c, 0, by, 0, by + bh, [[0, mix(col, "#ffffff", 0.22)], [1, mix(col, "#000000", 0.6)]], col);
+    c.beginPath(); c.roundRect(bx, by, bw, bh, 2); c.fill();
+  }
+  // кружка справа
+  c.fillStyle = "rgba(0,0,0,0.55)";
+  c.beginPath(); c.ellipse(L.mug[0] + L.mug[2] / 2, L.desk + 2, L.mug[2] / 2 + 3, 3, 0, 0, Math.PI * 2); c.fill();
+  c.fillStyle = tn ? exact565("#7a3416") : lvLinear(c, L.mug[0], 0, L.mug[0] + L.mug[2], 0, [[0, "#5a2410"], [0.45, "#8f4220"], [1, "#4e1d0d"]], "#7a3416");
+  c.beginPath(); c.roundRect(L.mug[0], L.mug[1], L.mug[2], L.mug[3], 4); c.fill();
+  c.strokeStyle = exact565("#7a3416"); c.lineWidth = Math.max(2, L.mug[2] * 0.09);
+  c.beginPath(); c.arc(L.mug[0] + L.mug[2] + 1, L.mug[1] + L.mug[3] * 0.45, L.mug[2] * 0.24, -1.25, 1.25); c.stroke();
+  c.fillStyle = "#0d0603";
+  c.beginPath(); c.ellipse(L.mug[0] + L.mug[2] / 2, L.mug[1] + 2, L.mug[2] / 2 - 2, 3, 0, 0, Math.PI * 2); c.fill();
+  // стопка книг справа (только широкий экран)
+  for (let i = 0; i < L.stack.length; i++) {
+    const [bx, by, bw, bh] = L.stack[i], col = exact565(["#4f3a12", "#12323f"][i]);
+    c.fillStyle = "rgba(0,0,0,0.55)";
+    c.beginPath(); c.ellipse(bx + bw / 2, L.desk + 2, bw / 2 + 2, 3, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = col; c.beginPath(); c.roundRect(bx, by, bw, bh, 2); c.fill();
+  }
+
+  // полка на стене справа (широкий экран): держит правую половину кадра
+  if (L.shelf) {
+    const [sx0, sx1, sy] = L.shelf;
+    c.fillStyle = exact565("#4a2410"); c.fillRect(sx0, sy, sx1 - sx0, 4);
+    c.fillStyle = exact565("#ff5a00"); c.fillRect(sx0, sy, sx1 - sx0, 2);   // кромка полки ловит свет
+    c.fillStyle = exact565("#2a1409"); c.fillRect(sx0, sy + 4, sx1 - sx0, 3);
+    for (const [bx, bh, bw, col] of L.shelfBooks) {
+      c.fillStyle = exact565(col);
+      c.fillRect(bx, sy - bh, bw, bh);
+      c.fillStyle = "#000000"; c.fillRect(bx + bw - 2, sy - bh, 2, bh);
+    }
+    c.fillStyle = exact565("#4f3a12");   // корешок изнутри подсвечен
+    c.fillRect(L.shelfBooks[1][0] + 1, sy - L.shelfBooks[1][1] + 6, 2, L.shelfBooks[1][1] - 12);
+  }
+
+  // ---- свет шара: IPS — градиенты, TN — точки (приглушённое узором)
+  if (p.glow !== false) {
+    if (tn) {
+      plDots(c, cx, cy, R + 6, A, 0.5, 2);
+      plDots(c, cx, cy, R + 14, A, 0.3, 2);
+      plDots(c, cx, cy, R + 26, B, 0.16, 2);
+      // свет на столе — редкие точки цвета разряда
+      for (let i = 0; i < 46; i++) {
+        const an = lvRnd(i * 3.7) * Math.PI;
+        const rx = R * 1.6 * lvRnd(i * 5.1 + 2), ry = R * 0.34 * lvRnd(i * 7.3 + 4);
+        c.fillStyle = i % 3 ? A : B;
+        c.fillRect(Math.round(cx + Math.cos(an) * rx), Math.round(L.desk + 10 + Math.sin(an) * ry), 2, 2);
+      }
+    } else {
+      c.fillStyle = lvRadial(c, cx, cy, R * 4.6, [[0, rgba(A, 0.34)], [0.18, rgba(A, 0.16)],
+        [0.45, rgba(B, 0.07)], [1, rgba(B, 0)]], "rgba(0,0,0,0)");
+      c.beginPath(); c.arc(cx, cy, R * 4.6, 0, Math.PI * 2); c.fill();
+      if (!L.wide) {   // на широком экране вспышка на столе вышла бы из бюджета рамки
+        c.fillStyle = lvRadial(c, cx, L.desk + 12, R * 1.2, [[0, rgba(A, 0.20 + 0.34 * burst)],
+          [0.45, rgba(A, 0.06 + 0.12 * burst)], [1, rgba(A, 0)]], "rgba(0,0,0,0)");
+        c.beginPath(); c.ellipse(cx, L.desk + 12, R * 1.17, 13 + 2 * burst, 0, 0, Math.PI * 2); c.fill();
+      }
+    }
+  }
+
+  // ---- подставка
+  const standTop = cy + R - 4;
+  if (tn) c.fillStyle = exact565("#141a26");
+  else c.fillStyle = lvLinear(c, cx - R * 0.45, 0, cx + R * 0.45, 0, [[0, "#080b11"], [0.4, "#232c3d"], [1, "#070a10"]], "#141a26");
+  c.beginPath();
+  c.moveTo(cx - R * 0.19, standTop); c.lineTo(cx + R * 0.19, standTop);
+  c.lineTo(cx + R * 0.44, L.desk); c.lineTo(cx - R * 0.44, L.desk); c.closePath(); c.fill();
+  c.fillStyle = exact565(tn ? "#2b3549" : "#18202e");
+  c.beginPath(); c.roundRect(cx - R * 0.56, L.desk - 7, R * 1.12, 8, 2); c.fill();
+  c.fillStyle = A; c.fillRect(cx + Math.round(R * 0.3), L.desk - 3, 3, 3);   // светодиод
+
+  // ---- стекло
+  if (tn) {
+    // объём тремя плоскими ступенями
+    c.fillStyle = exact565("#06030f"); c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.fill();
+    c.fillStyle = exact565("#0c0620"); c.beginPath(); c.arc(cx, cy, R * 0.84, 0, Math.PI * 2); c.fill();
+    c.fillStyle = exact565("#140a33"); c.beginPath(); c.arc(cx, cy, R * 0.52, 0, Math.PI * 2); c.fill();
+  } else {
+    c.save(); c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.clip();
+    c.fillStyle = lvRadial(c, cx, cy, R, [[0, "#1b0e3c"], [0.5, "#0b051e"], [1, "#040209"]], "#090417");
+    c.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+    c.restore();
+  }
+  c.strokeStyle = tn ? WIRE : "rgba(150,180,230,0.5)";
+  c.lineWidth = Math.max(1.5, R * 0.03);
+  c.beginPath(); c.arc(cx, cy, R - c.lineWidth / 2, 0, Math.PI * 2); c.stroke();
+
+  // ---- нити разряда
+  const N = Math.max(3, Math.min(10, Math.round(+p.arcs || 6))), spin = now * 0.00007;
+  c.lineCap = "round"; c.lineJoin = "round";
+  for (let i = 0; i < N; i++) {
+    if (red && i % 2) continue;
+    const sd = i * 41.3 + 7;
+    const ang = spin + (i / N) * Math.PI * 2 + Math.sin(now / 2600 + sd) * 0.18 + (lvRnd(sd) - 0.5) * 0.4;
+    const reach = R * (0.9 - lvRnd(sd + 1) * 0.07);
+    const swirl = Math.sin(now / 900 + sd) * 0.5 + Math.sin(now / 2300 + sd * 2.1) * 0.35;
+    const ca = Math.cos(ang), sa = Math.sin(ang), nx = -sa, ny = ca;
+    const p1 = [cx + ca * reach * 0.34 + nx * swirl * R * 0.42, cy + sa * reach * 0.34 + ny * swirl * R * 0.42];
+    const p2 = [cx + ca * reach * 0.7 + nx * swirl * R * 0.19, cy + sa * reach * 0.7 + ny * swirl * R * 0.19];
+    const tip = [cx + ca * reach, cy + sa * reach], pts = [];
+    for (let q = 0; q <= 18; q++) pts.push(plBez([cx, cy], p1, p2, tip, q / 18));
+    const bright = 0.45 + 0.55 * Math.max(0, Math.sin(now / (420 + 320 * lvRnd(sd + 2)) + lvRnd(sd + 3) * Math.PI * 2));
+    const k = burst > 0.15 ? 1 : Math.min(1, (0.32 + 0.68 * bright) * (1 + 0.85 * surge));
+    if (tn) {
+      c.strokeStyle = A; c.lineWidth = Math.max(3, R * 0.07); plPath(c, pts); c.stroke();
+      c.strokeStyle = WIRE; c.lineWidth = Math.max(1.6, R * 0.033); plPath(c, pts); c.stroke();
+      c.strokeStyle = "#ffffff"; c.lineWidth = 1; plPath(c, pts); c.stroke();
+    } else {
+      for (const [w, col] of [[R * 0.27, rgba(A, 0.05 * k)], [R * 0.135, rgba(A, 0.11 * k)],
+        [R * 0.054, rgba(WIRE, 0.5 * k)], [1, rgba(burst > 0.15 ? "#ffffff" : CORE, 0.95)]]) {
+        c.strokeStyle = col; c.lineWidth = w; plPath(c, pts); c.stroke();
+      }
+    }
+    const u = (now / (850 + 450 * lvRnd(sd + 4)) + lvRnd(sd + 5)) % 1;   // бегущий огонёк
+    const hp = plBez([cx, cy], p1, p2, tip, u);
+    c.fillStyle = tn ? "#ffffff" : rgba("#ffffff", 0.9);
+    c.beginPath(); c.arc(Math.round(hp[0]), Math.round(hp[1]), tn ? 2 : 2.2, 0, Math.PI * 2); c.fill();
+    if (!tn) { c.fillStyle = rgba(A, 0.3 * k); c.beginPath(); c.arc(hp[0], hp[1], 5, 0, Math.PI * 2); c.fill(); }
+    // ответвление
+    if (!red && i % 2 === 0 && bright > 0.55) {
+      const t0 = 0.42 + 0.16 * lvRnd(sd + 6), base0 = plBez([cx, cy], p1, p2, tip, t0);
+      const side = (Math.sin(now / 1300 + sd) > 0 ? 1 : -1) * (0.5 + 0.5 * lvRnd(sd + 7));
+      const bp = plBez([cx, cy], p1, p2, tip, Math.min(0.96, t0 + 0.22));
+      const mid = [(base0[0] + bp[0]) / 2 + nx * side * R * 0.24, (base0[1] + bp[1]) / 2 + ny * side * R * 0.24];
+      const br = [];
+      for (let q = 0; q <= 6; q++) { const t = q / 6; br.push([base0[0] + (mid[0] - base0[0]) * t * 1.2, base0[1] + (mid[1] - base0[1]) * t * 1.2]); }
+      c.strokeStyle = tn ? WIRE : rgba(WIRE, 0.5 * k); c.lineWidth = tn ? 2 : 1.2; plPath(c, br); c.stroke();
+    }
+  }
+
+  // ---- электрод
+  if (tn) {
+    c.fillStyle = A; c.beginPath(); c.arc(cx, cy, Math.max(4, R * 0.1), 0, Math.PI * 2); c.fill();
+    c.fillStyle = "#ffffff"; c.beginPath(); c.arc(cx, cy, Math.max(2, R * 0.045), 0, Math.PI * 2); c.fill();
+  } else {
+    c.fillStyle = lvRadial(c, cx, cy, R * (0.5 + 0.09 * life + 0.3 * burst),
+      [[0, rgba(mix(A, "#ffffff", 0.6), 0.5 * (0.65 + 0.35 * life))], [0.38, rgba(A, 0.2)], [1, rgba(B, 0)]], "rgba(0,0,0,0)");
+    c.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+    c.fillStyle = rgba(WIRE, 0.5); c.beginPath(); c.arc(cx, cy, R * 0.09 + 1, 0, Math.PI * 2); c.fill();
+    c.fillStyle = "#ffffff"; c.beginPath(); c.arc(cx, cy, R * 0.045 + 1, 0, Math.PI * 2); c.fill();
+  }
+
+  // ---- искры и пылинки внутри стекла
+  if (!red) {
+    c.save(); c.beginPath(); c.arc(cx, cy, R - 2, 0, Math.PI * 2); c.clip();
+    for (let i = 0; i < (tn ? 5 : 7); i++) {
+      const T = 2400 + 1800 * lvRnd(i + 11), ph0 = lvRnd(i + 31);
+      const u = (now / T + ph0) % 1, cc = Math.floor(now / T + ph0);
+      const a0 = lvRnd(i * 17 + cc * 5) * Math.PI * 2, rr = R * (0.2 + lvRnd(i * 29 + cc * 3) * 0.62);
+      const sx = cx + Math.cos(a0) * rr + Math.sin(u * 7 + i) * 2.5, sy = cy + Math.sin(a0) * rr - u * R * 0.34;
+      const al = Math.sin(Math.PI * u);
+      if (tn) { c.fillStyle = "#ffffff"; if (al > 0.45) c.fillRect(Math.round(sx), Math.round(sy), 2, 2); }
+      else {
+        c.fillStyle = rgba(A, 0.22 * al); c.beginPath(); c.arc(sx, sy, 3.2, 0, Math.PI * 2); c.fill();
+        c.fillStyle = rgba("#ffffff", 0.85 * al); c.beginPath(); c.arc(sx, sy, 1.1, 0, Math.PI * 2); c.fill();
+      }
+    }
+    if (surge > 0.35) for (let i = 0; i < 3; i++) {   // всплеск: редкие искры вылетают из нитей
+      const T = 2100 + 900 * lvRnd(i + 601), ph1 = lvRnd(i + 641);
+      const u = (now / T + ph1) % 1, cc = Math.floor(now / T + ph1);
+      const a0 = lvRnd(i * 23 + cc * 7) * Math.PI * 2, rr = R * (0.25 + lvRnd(i * 31 + cc * 5) * 0.55);
+      const sx = cx + Math.cos(a0) * rr + Math.sin(u * 9 + i) * 3, sy = cy + Math.sin(a0) * rr - u * R * 0.45;
+      const al = Math.sin(Math.PI * u) * surge;
+      if (tn) { if (al > 0.4) { c.fillStyle = "#ffffff"; c.fillRect(Math.round(sx), Math.round(sy), 2, 2); } }
+      else {
+        c.fillStyle = rgba(A, 0.3 * al); c.beginPath(); c.arc(sx, sy, 3.4, 0, Math.PI * 2); c.fill();
+        c.fillStyle = rgba("#ffffff", 0.9 * al); c.beginPath(); c.arc(sx, sy, 1.3, 0, Math.PI * 2); c.fill();
+      }
+    }
+    if (!tn) for (let i = 0; i < 10; i++) {   // пылинки
+      const sd = i * 53 + 19, rr = R * (0.25 + lvRnd(sd) * 0.5);
+      const an = now * (0.00007 + 0.00009 * lvRnd(sd + 1)) * (i % 2 ? 1 : -1) + lvRnd(sd + 2) * Math.PI * 2;
+      const al = 0.25 + 0.55 * Math.abs(Math.sin(now / 1700 + sd));
+      c.fillStyle = rgba(WIRE, al * 0.5);
+      c.beginPath(); c.arc(cx + Math.cos(an) * rr, cy + Math.sin(an) * rr * 0.92, 1.1, 0, Math.PI * 2); c.fill();
+    }
+    c.restore();
+  }
+
+  // ---- разряд: ломаная от электрода к стеклу с ответвлением
+  if (burst > 0.04) {
+    const a0 = lvRnd(cyc * 5.3) * Math.PI * 2, segs = 6, ca = Math.cos(a0), sa = Math.sin(a0), pts = [[cx, cy]];
+    for (let q = 1; q <= segs; q++) {
+      const t = q / segs, rr = R * 0.92 * t;
+      const lat = (lvRnd(cyc * 7.1 + q) - 0.5) * R * 0.42 * Math.sin(t * Math.PI);
+      pts.push([cx + ca * rr - sa * lat, cy + sa * rr + ca * lat]);
+    }
+    if (tn) {
+      c.strokeStyle = A; c.lineWidth = 4; plPath(c, pts); c.stroke();
+      c.strokeStyle = "#ffffff"; c.lineWidth = 1.6; plPath(c, pts); c.stroke();
+      c.strokeStyle = A; c.lineWidth = 2;
+      c.beginPath(); c.arc(cx, cy, R - 2, 0, Math.PI * 2); c.stroke();
+    } else {
+      for (const [w, col] of [[16, rgba(A, 0.14 * burst)], [6, rgba(WIRE, 0.7 * burst)], [2.2, rgba("#ffffff", burst)]]) {
+        c.strokeStyle = col; c.lineWidth = w; plPath(c, pts); c.stroke();
+      }
+      const br = [pts[2], [pts[2][0] + (lvRnd(cyc * 3.3) - 0.5) * R * 0.7, pts[2][1] + (lvRnd(cyc * 4.1) - 0.5) * R * 0.7]];
+      c.strokeStyle = rgba(WIRE, 0.5 * burst); c.lineWidth = 2.2; plPath(c, br); c.stroke();
+      c.strokeStyle = rgba("#ffffff", 0.55 * burst); c.lineWidth = 2.2;
+      c.beginPath(); c.arc(cx, cy, R - 1, 0, Math.PI * 2); c.stroke();
+    }
+  }
+
+  // ---- блики на стекле (поверх всего)
+  c.lineCap = "round";
+  c.strokeStyle = tn ? "#ffffff" : "rgba(240,250,255,0.62)"; c.lineWidth = Math.max(1.6, R * 0.035);
+  c.beginPath(); c.arc(cx, cy, R - 3, -2.45, -1.8); c.stroke();
+  if (tn) { c.strokeStyle = B; c.lineWidth = 2; c.beginPath(); c.arc(cx, cy, R - 5, 0.5, 1.2); c.stroke(); }
+  else { c.strokeStyle = rgba(A, 0.3); c.lineWidth = 1.2; c.beginPath(); c.arc(cx, cy, R - 5, 0.5, 1.2); c.stroke(); }
+
+  // Рамка движения — шар с запасом на свечение, по плиткам 16×16. Всё вне её (стена, стол, книги, кружка,
+  // подставка, статичный ореол) не меняется никогда и уходит один раз.
+  const box = L.box, bx0 = Math.floor((cx - box) / 16) * 16, by0 = Math.floor((cy - box) / 16) * 16;
+  const bx1 = Math.ceil((cx + box) / 16) * 16;
+  // на квадратном экране в рамку входит и свет на столе: он вспыхивает вместе с разрядом
+  let by1 = Math.ceil((cy + box) / 16) * 16;
+  if (!L.wide && p.glow !== false) by1 = Math.max(by1, Math.ceil((L.desk + 32) / 16) * 16);
+  const x0 = Math.max(0, bx0), y0 = Math.max(0, by0);
+  return lvRet(1000 / fps, { until: Infinity, fps, rect: [x0, y0, Math.min(W, bx1) - x0, Math.min(H, by1) - y0] });
+}
+
+// «Ёлка» — рой огней кружится, собирается в ёлку, на макушке загорается звезда; дальше ёлка медленно вращается.
+// Движется одна рамка (огни, звезда, падающий снег у ёлки). Свет за ёлкой, снежное поле и ёлочки вдали — статика: уходят один раз, свет — ещё и когда переходит от роя к ёлке и обратно.
+// IPS: мягкие боке, сложение света, градиенты. TN: плоские ступени сияния, огни полным цветом от 3 px.
+const FT_HUES = {
+  // near — ближние огни, mid — основные, far — дальняя сторона; halo — сияние от центра к краю; odd — редкие огни
+  ice: { near: "#ffffff", mid: ["#19c8ff", "#5fe0ff", "#1aa0ff"], far: "#0a5cff", halo: ["#0048b8", "#00308a", "#001848"], odd: "#ff7ad9" },
+  gold: { near: "#ffffff", mid: ["#ffb52a", "#ffd76a", "#ff8c1a"], far: "#e05a00", halo: ["#8a3a00", "#5c2400", "#2c1000"], odd: "#ff4a4a" },
+  green: { near: "#ffffff", mid: ["#2cff8c", "#9dffb8", "#12d860"], far: "#00a050", halo: ["#006a3c", "#00462a", "#002014"], odd: "#ffd23a" },
+  party: { near: "#ffffff", mid: ["#ff4a5a", "#ffc62a", "#35e06a", "#3aa8ff", "#ff6ae0"], far: null, glow: "#2a50ff", halo: ["#001c70", "#001450", "#000a2c"], odd: "#ffffff" },
+};
+// цвет сияния отдельно от огней: auto — как у огней, theme — свой цвет
+const FT_HALO = { blue: "#0064ff", cyan: "#00b4d8", violet: "#7a2bff", pink: "#ff2a9a", red: "#ff2418", amber: "#ff7a00", green: "#00c46a" };
+const FT_OUT = 2400, FT_IN = 5600, FT_STAR = 900, FT_HOLD = 8000;      // рассыпается, собирается, звезда; сколько стоит ёлка и кружит рой
+const FT_FPS = [[39400, 20], [53100, 15], [Infinity, 10]];               // рамка движения, px → кадров/с: плата занята не больше чем на 70 %
+
+/** Цвет ярче или темнее в f раз; оттенок держится: ярче полного канала не становится. */
+function ftLum(hex, f) {
+  const c = rgb(hex), g = Math.min(f, 255 / Math.max(1, ...c));
+  return "#" + c.map((v) => Math.round(v * g).toString(16).padStart(2, "0")).join("");
+}
+
+/** Сияние: {stops — от центра к краю или null, glow — свет самой ёлки (null — из цвета огней), f — его сила}. Светлый цвет
+ *  гасится сильнее, чтобы огни не тонули. Ползунок «Яркость света» (power) умножает и фон, и свет самой ёлки. Для света «круг» и без света; остальное — ftlTone. */
+function ftHalo(p, hue) {
+  const kind = p.halo ?? "auto", f = clamp((Number.isFinite(+p.power) ? +p.power : 100) / 100, 0, 2);
+  if (kind === "no") return { stops: null, glow: hue.glow ?? null, f: 1 };
+  const { stops, glow } = ftHaloBase(p, hue, kind);
+  return { stops: f > 0 ? stops.map((v) => ftLum(v, f)) : null, glow, f };
+}
+function ftHaloBase(p, hue, kind) {
+  const base = kind === "theme" ? p.color : FT_HALO[kind];
+  if (!base) return { stops: hue.halo, glow: hue.glow ?? null };
+  const [r, g, b] = rgb(base), lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255, q = Math.min(0.7, 0.28 / Math.max(0.01, lum));
+  return { stops: [q, q * 0.68, q * 0.36].map((v) => mix("#000000", base, v)), glow: mix("#000000", base, Math.min(1, q * 1.3)) };
+}
+
+/** Раскладка: квадрат — ёлка по центру; широкий — левее центра с ёлочками вдали или (center) строго по центру без них.
+ *  z — приближение всей сцены вместе с полом, 1 — обычное. Пока ёлка помещается, приближаемся к её середине; дальше звезда
+ *  держится у верхнего края (sMin), а пол уходит вниз за экран: видимый конус тогда не шире рамки, которую тянет плата.
+ *  X, Y — из сцены в пиксели экрана; rect — рамка движения по сетке 16, fps — под её площадь; sh, sv — полуширина и высота роя.
+ *  tight — просят 30 кадров/с: на 240×240 рой собраннее, рамка 144 px вместо 176 — иначе плата занята на 90 %. */
+function ftLayout(W, H, center, z, tight) {
+  const k = Math.min(W, H) / 240, tn = Math.min(W, H) >= 320;
+  let s;
+  if (W > H * 1.2 && H >= 320) {                                            // 480×320; экран больше — та же композиция по центру
+    const ox = Math.round((W - 480) / 32) * 16, oy = Math.round((H - 320) / 32) * 16;
+    s = center ? { cx: 240, top: 76, base: 232, R: 58, sh: 82, sMin: 36, halo: [240, 146, 250, 160], far: [] }
+      : { cx: 200, top: 60, base: 232, R: 60, sh: 74, sMin: 28, halo: [206, 140, 262, 160], far: [[44, 230, 92, 24], [350, 235, 122, 32], [430, 228, 80, 21]] };
+    s = { ...s, wide: true, cx: s.cx + ox, top: s.top + oy, base: s.base + oy, hor: 218 + oy, halo: [s.halo[0] + ox, s.halo[1] + oy, s.halo[2], s.halo[3]], far: s.far.map(([x, y, h, q]) => [x + ox, y + oy, h, q]) };
+  } else if (H > W * 1.2 && W >= 320) {                                     // повёрнутый большой экран
+    const y0 = Math.round((H * 0.36) / 16) * 16;
+    s = { wide: false, cx: Math.round(W / 32) * 16, top: y0 + 28, base: y0 + 182, R: 58, sh: 82, sMin: H - 280, hor: y0 + 168, halo: [W / 2, y0 + 92, 200, 215], far: [] };
+  } else {
+    const base = Math.round(H * 0.79);
+    s = { wide: false, cx: Math.round(W / 2), top: base - 146 * k, base, R: 51 * k, sh: 78 * k, sMin: 38 * k, hor: base - Math.round(13 * k), halo: [W / 2, H * 0.5, W * 0.62, H * 0.46], far: [] };
+  }
+  const s0 = s.top - 4 * k, mid = (s0 + s.base) / 2, star = z < 1 ? s.hor - (s.hor - s0) * z : Math.max(Math.min(s0, s.sMin), mid - (mid - s0) * z);
+  const X = (x) => s.cx + (x - s.cx) * z, Y = (y) => star + (y - s0) * z, base = Y(s.base), R = s.R * z, end = Math.min(H, base), sw = s.base - s.top;
+  const cone = (R * (end - star)) / (base - star);                          // полуширина видимой части ёлки
+  const sh = tight && !tn ? Math.min(s.sh * Math.min(1, z), (72 - 10 * Math.min(1, z)) * k) : z < 1 ? s.sh * z : tn ? Math.max(s.sh, Math.min(s.sh * z, cone - 6)) : s.sh;
+  const half = Math.max(cone + 4 + (tn ? 2 : 4) * z, sh + 10 * k * Math.min(1, z)), a = (v, f) => f(v / 16) * 16;
+  const x0 = Math.max(0, a(s.cx - half, Math.floor)), x1 = Math.min(W, a(s.cx + half, Math.ceil));
+  const y0 = Math.max(0, a(star - 22 * k * (tn ? 0.75 : 1), Math.floor)), y1 = Math.min(H, a(base + R * 0.08 + 3, Math.ceil));
+  const sv = z < 1 ? sw * z : tn ? Math.min(sw * z, y1 - y0 - 24) : sw, vis = (star + end) / 2;
+  const hz = Math.pow(z, 0.6), area = (x1 - x0) * (y1 - y0);
+  return { wide: s.wide, z, cx: s.cx, X, Y, top: Y(s.top), base, R, end, vis, sh, sv, hor: Y(s.hor), deep: H - s.hor, star, rect: [x0, y0, x1 - x0, y1 - y0], fps: FT_FPS.find(([px]) => area <= px)[1],
+    halo: [X(s.halo[0]), Math.min(Y(s.halo[1]), Math.max(vis, s.halo[1])), s.halo[2] * hz, s.halo[3] * hz], far: s.far.map(([x, y, h, q]) => [X(x), Y(y), h * z, q * z]) };
+}
+
+/** Постоянные свойства огней: место на ёлке (h — высота 0…1, r — доля радиуса, a — угол) и место в рое. */
+function ftLights(n) {
+  return Array.from({ length: n }, (_, i) => {
+    const h = 1 - Math.pow((i + 0.5) / n, 0.62), big = hash01(i + 3000);
+    return { h, a: i * 2.39996 + (hash01(i + 40) - 0.5) * 1.5, r: 0.3 + 0.7 * Math.sqrt(hash01(i + 900)), s: 0.7 + 0.6 * big * big * big,
+      ch: 0.03 + 0.94 * hash01(i + 1700), cr: 0.3 + 0.7 * Math.sqrt(hash01(i + 2100)), cs: 1 + 2.3 * Math.pow(hash01(i + 2500), 3),
+      d: hash01(i + 3700), tw: hash01(i + 4100), c: hash01(i + 4500) };
+  });
+}
+
+/** Круг: на TN — целые координаты, чтобы огонь не мерцал краем. */
+function ftDot(c, x, y, r, tn) {
+  c.beginPath(); c.arc(tn ? Math.round(x * 2) / 2 : x, tn ? Math.round(y * 2) / 2 : y, r, 0, Math.PI * 2); c.fill();
+}
+
+/** Снежное поле: точки гуще у горизонта, крупнее к зрителю. Приближается вместе со сценой; при отдалении поле шире и глубже. */
+function ftSnow(c, W, H, L, k, tn, hue) {
+  const far = L.z < 1, n = Math.round(((W * 0.95) / (tn ? 1.5 : 1)) / Math.min(1, L.z)), D = far ? (H - L.hor) / L.z : L.deep, zs = Math.pow(L.z, 0.8);
+  for (let i = 0; i < n; i++) {
+    const u = lvRnd(i + 5200), z = u * u, x0 = lvRnd(i + 6100) * W, x = far ? x0 : L.X(x0), y = L.hor + (z * (D - 6) + lvRnd(i + 6900) * 5) * L.z;
+    if (y > H || x < -8 || x > W + 8) continue;
+    const near = Math.max(0, 1 - Math.abs(x - L.cx) / (W * 0.5)), s = tn ? (z > 0.55 && i % 3 === 0 ? 3 : 2) : z > 0.3 ? 2 : lvRnd(i + 7300) > 0.6 ? 2 : 1, px = Math.max(tn ? 2 : 1, Math.round(s * zs));
+    if (tn) c.fillStyle = lvRnd(i + 7700) > 0.45 ? "#ffffff" : exact565(hue.mid[0]);
+    else c.fillStyle = rgba(mix("#ffffff", hue.mid[1], lvRnd(i + 7700) * 0.6), 0.3 + 0.35 * near + 0.35 * lvRnd(i + 8100));
+    if (px > 3) ftDot(c, x, y, px / 2, tn);                                  // вблизи снежинка круглая
+    else c.fillRect(Math.round(x), Math.round(y), px, px);
+  }
+}
+
+/** Падающий снег внутри рамки: у её краёв хлопья гаснут (на TN — мельчают), чтобы граница не читалась;
+ *  пока кружит рой, снег стихает (vis). part — за ёлкой (0) или перед ней (1). */
+function ftFall(c, L, now, n, part, tn, hue, vis) {
+  // на квадрате снег уже рамки: иначе меняется больше половины плиток 16×16, и пульт шлёт весь экран
+  const zs = Math.pow(clamp(L.z, 0.6, 1.9), 0.8), pad = tn ? 0 : 16 + 26 * clamp((L.z - 1) / 0.4), x0 = L.rect[0] + pad, y0 = L.rect[1], w = L.rect[2] - 2 * pad, h = L.rect[3], yE = L.end + 2 - y0;
+  for (let i = part; i < n; i += 2) {
+    const T = 5200 + 4200 * hash01(i + 8200), u0 = now / T + hash01(i + 8300), cyc = Math.floor(u0), u = u0 - cyc;
+    const x = 10 + hash01(i * 31 + (cyc % 100000) * 7 + 8400) * (w - 20) + Math.sin(u * 7 + i) * 5, y = 4 + u * (yE - 4);
+    const ed = clamp(Math.min(x, w - x, y, Math.min(h, yE + 6) - y) / 22) * vis, big = part && hash01(i + 8500) > 0.5;
+    if (ed < 0.15) continue;
+    if (tn) {
+      const s = ed < 0.5 ? 2 : Math.max(3, Math.round((big ? 4 : 3) * zs));
+      c.fillStyle = part ? "#ffffff" : exact565(hue.mid[1]); c.fillRect(Math.round(x0 + x), Math.round(y0 + y), s, s);
+    } else {
+      c.fillStyle = rgba(part ? "#ffffff" : hue.mid[1], ed * (part ? 0.9 : 0.6)); ftDot(c, x0 + x, y0 + y, (big ? 1.9 : 1.3) * zs, false);
+    }
+  }
+}
+
+/** Снег по всему экрану: [хлопьев на 240×240, скорость, ветер]. Меняется весь кадр, поэтому частота — сколько успевает плата. */
+const FT_ALL = { all: [45, 1, 0.1], heavy: [110, 1.15, 0.2], storm: [210, 1.6, 0.75] };
+/** Хлопья от верха до низа экрана: дальние мелкие и медленные, ближние крупные и быстрые. part — за ёлкой (0) или перед ней (1). */
+function ftFallAll(c, W, H, now, kind, part, tn, hue, z) {
+  const [m, sp, wind] = FT_ALL[kind], k = Math.min(W, H) / 240, n = Math.round((m * W * H) / (tn ? 90000 : 57600)), zs = Math.pow(clamp(z, 0.6, 1.9), 0.6);
+  for (let i = 0; i < n; i++) {
+    const near = hash01(i + 8600);
+    if ((near > 0.6 ? 1 : 0) !== part) continue;
+    const v = (15 + 27 * near) * k * sp * (tn ? 0.8 : 1), T = ((H + 16) / v) * 1000, u0 = now / T + hash01(i + 8700), cyc = Math.floor(u0), u = u0 - cyc, span = W + 24;
+    const x = (((hash01(i * 37 + (cyc % 100000) * 11 + 8800) * span + u * wind * H + Math.sin(u * 9 + i) * 6 * k) % span) + span) % span - 12, y = u * (H + 16) - 8;
+    const col = part || i % 3 ? "#ffffff" : hue.mid[1];
+    if (tn) { const s = Math.max(2, Math.round((2 + 2.4 * near) * zs)); c.fillStyle = exact565(col); c.fillRect(Math.round(x), Math.round(y), s, s); }
+    else { c.fillStyle = rgba(col, 0.45 + 0.5 * near); ftDot(c, x, y, (0.8 + 1.3 * near) * k * zs, false); }
+  }
+}
+
+/** Ёлочка вдали: те же огни, но неподвижные и одного-двух цветов. */
+function ftFar(c, f, hue, tn, seed, z) {
+  const [x, y, h, r] = f, n = Math.round((h * 0.62) / z);
+  for (let i = 0; i < n; i++) {
+    const t = 1 - Math.sqrt((i + 0.5) / n), a = i * 2.39996 + seed, rr = r * (1 - t) * (0.55 + 0.45 * lvRnd(i + seed * 91));
+    const fr = Math.sin(a) > 0;
+    c.fillStyle = exact565(fr || !hue.far ? hue.mid[i % hue.mid.length] : hue.far);
+    const s = Math.max(2, Math.round((tn && fr ? 3 : 2) * z));
+    c.fillRect(Math.round(x + Math.cos(a) * rr), Math.round(y - t * h + Math.sin(a) * rr * 0.16), s, s);
+  }
+  c.fillStyle = "#ffffff"; c.fillRect(Math.round(x) - 1, Math.round(y - h) - 4, 3, 3);
+}
+
+// Свет ёлки (настройка «Свет»): откуда он идёт и на что падает. Всё считается от точек раскладки L — звезда, горизонт, основание.
+// a — цвет у источника, b — глубина; у сияния свои пары, чтобы спорило с огнями, а не повторяло их
+const FTL_TONE = {
+  ice: { a: "#1f7bff", b: "#1226b4", sky: ["#16ffa8", "#6a35ff"] },
+  gold: { a: "#ff8a1c", b: "#a02800", sky: ["#14f0b4", "#1c5cff"] },
+  green: { a: "#14d878", b: "#005c50", sky: ["#4cff6a", "#0a7cff"] },
+  party: { a: "#4a6cff", b: "#5a1cc8", sky: ["#1cffb0", "#e02cff"] },
+};
+/** Цвета света: под цвет огней или свой; f — яркость 0…2. */
+function ftlTone(p, hue) {
+  const t = FTL_TONE[p.hue] ?? FTL_TONE.ice, own = p.halo === "theme" ? p.color : FT_HALO[p.halo];
+  const f = p.halo === "no" ? 1 : clamp((Number.isFinite(+p.power) ? +p.power : 100) / 100, 0, 2);
+  if (!own) return { ...t, f };
+  const [r, g, b] = rgb(own), lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255, a = mix("#000000", own, Math.min(1, 0.62 / Math.max(0.01, lum)));
+  return { a, b: mix("#000000", a, 0.5), sky: [a, mix(a, "#3a20ff", 0.6)], f };
+}
+/** Спад света от 1 к 0 со степенью e. IPS — плавный, TN — n плоских ступеней с резкой границей. col(u) — цвет на расстоянии u. */
+function ftlFade(tn, n, amp, col, e = 2) {
+  const v = (u) => (1 - u) ** e * amp, out = [];
+  if (!tn) { for (let i = 0; i <= 8; i++) out.push([i / 8, rgba(col(i / 8), Math.min(1, v(i / 8)))]); return out; }
+  for (let i = 0; i < n; i++) { const s = rgba(col((i + 0.5) / n), Math.min(1, v((i + 0.35) / n))); out.push([i / n, s], [(i + 0.999) / n, s]); }
+  return out.concat([[1, rgba(col(1), 0)]]);
+}
+/** Пятно света на снегу: сплюснуто перспективой и обрезано горизонтом. */
+function ftlPool(c, g, rx, ry, amp) {
+  const { W, H, L, tn, a, b } = g, y = L.base;
+  if (L.hor >= H) return;
+  c.save(); c.beginPath(); c.rect(0, Math.round(L.hor), W, H - Math.round(L.hor)); c.clip();
+  c.translate(L.cx, y); c.scale(1, ry / rx);
+  c.fillStyle = lvRadial(c, 0, 0, rx, ftlFade(tn, 4, amp, (u) => mix(a, b, u)), "rgba(0,0,0,0)");
+  c.fillRect(-rx, -rx * 3, rx * 2, rx * 6); c.restore();
+}
+/** Пол (настройка «Пол»): snow — снежные волны, flat — ровный; amp — яркость 0…2. Цвет — от
+ *  света. Неподвижен, виден на всю ширину и без света за ёлкой. IPS — мягкие склоны, TN — плоские ступени. */
+function ftlFloor(c, g, kind, amp) {
+  const { W, H, L, k, tn, a, b } = g, hor = Math.round(L.hor), D = H - hor, top = mix(a, "#ffffff", 0.22);
+  if (D < 2 || amp <= 0) return;
+  c.save(); c.beginPath(); c.rect(0, hor, W, D); c.clip(); c.globalCompositeOperation = tn ? "source-over" : "lighter";
+  const n = kind === "flat" ? 1 : 4, wave = (i, x) => (i ? (Math.sin((x / W) * (5.2 + i * 1.3) + i * 2.1) * 0.62 + Math.sin((x / W) * (11 - i) + i * 4.4) * 0.38) * (1.5 + 2.2 * i) * k : 0);
+  for (let i = 0; i < n; i++) {
+    const y0 = hor + (D * i * (i + 2.2)) / (n * (n + 1.2)), h = kind === "flat" ? D : Math.max(10 * k, D * (0.34 + 0.14 * i)), v = amp * (0.5 - 0.06 * i);   // склоны к зрителю выше и спокойнее
+    const path = (dy) => { c.beginPath(); c.moveTo(0, y0 + wave(i, 0) + dy); for (let x = 8; x < W + 8; x += 8) c.lineTo(x, y0 + wave(i, x) + dy); c.lineTo(W, H); c.lineTo(0, H); c.closePath(); c.fill(); };
+    if (tn) {                                                               // ступени плотные: дальше — светлее, у каждой волны свой светлый гребень
+      if (i) { c.fillStyle = exact565(mix("#000000", a, Math.min(1, amp * (0.62 - 0.08 * i)))); path(0); }
+      c.fillStyle = exact565(mix("#000000", mix(a, b, i * 0.2), Math.min(1, amp * (0.34 - 0.055 * i)))); path(i ? 3 : 0);
+      continue;
+    }
+    c.fillStyle = lvLinear(c, 0, y0 - 4 * k, 0, y0 + h, [[0, rgba(i ? top : a, Math.min(1, i ? v : v * 0.76))], [0.22, rgba(a, Math.min(1, v * 0.72))], [1, rgba(mix(a, b, 0.6), Math.min(1, kind === "flat" ? v * 0.22 : 0))]], "rgba(0,0,0,0)");
+    path(0);
+  }
+  c.restore();
+}
+/** Отсвет от нижнего края экрана — когда сам пол уже не виден. */
+function ftlLow(c, g, amp) {
+  const { W, H, L, tn, a, b } = g, rx = W * 0.85;
+  c.save(); c.translate(L.cx, H); c.scale(1, (H * 0.5) / rx);
+  c.fillStyle = lvRadial(c, 0, 0, rx, ftlFade(tn, 5, amp, (u) => mix(a, b, u), 1.5), "rgba(0,0,0,0)"); c.fillRect(-rx, -rx, rx * 2, rx); c.restore();
+}
+/** Силуэт ели ярусами; o — на сколько он шире самой ёлки. */
+function ftlFir(c, x, top, base, R, tiers, o = 0) {
+  const pts = [[0, top - o * 1.5]], h = base - top;
+  for (let i = 1; i <= tiers; i++) {
+    const t = i / tiers, r = R * Math.pow(t, 0.95) + o, y = top + h * t + (i === tiers ? 0 : o * 0.25);
+    pts.push([r, y]); if (i < tiers) pts.push([r * 0.66, y - h * 0.018]);
+  }
+  c.beginPath(); c.moveTo(x, pts[0][1]);
+  for (const [px, y] of pts.slice(1)) c.lineTo(x + px, y);
+  for (const [px, y] of pts.slice(1).reverse()) c.lineTo(x - px, y);
+  c.closePath(); c.fill();
+}
+
+/** Ореол вокруг конуса ёлки: одинаковой толщины по всему контуру, углы скруглены. */
+function ftlCone(c, x, top, base, R, o) {
+  c.lineJoin = "round"; c.lineWidth = Math.max(0.1, o * 2);
+  c.beginPath(); c.moveTo(x, top); c.lineTo(x + R, base); c.lineTo(x - R, base); c.closePath(); c.fill(); c.stroke();
+}
+
+const FTL = {
+  /** Источник — звезда: лучи расходятся от неё шатром и гаснут вдали, на снегу лежит отсвет. Пока звезды нет — светит сам рой. */
+  star(c, g) {
+    const { W, H, L, k, tn, a, b, f, lv, swarm } = g, x = L.cx, y = swarm ? L.vis : L.star, hor = Math.min(H, Math.round(L.hor)), far = Math.hypot(Math.max(x, W - x), hor - y) * 1.1, n = tn ? 26 : 21;
+    c.save(); c.beginPath(); c.rect(0, 0, W, hor); c.clip();
+    if (!tn) { const r = far * 0.8; c.fillStyle = lvRadial(c, x, y, r, ftlFade(false, 4, (swarm ? 0.2 : 0.42) * f * lv, (u) => mix(a, b, u), 2.4), "rgba(0,0,0,0)"); c.fillRect(0, 0, W, hor); }
+    for (let i = 0; i < n; i++) {
+      const an = ((i + 0.5 + (lvRnd(i + 310) - 0.5) * 0.5) / n) * Math.PI * 2 + Math.PI / 2, dn = swarm ? (tn ? 0.72 : 1) : 0.5 + 0.5 * Math.sin(an), half = (tn ? 0.05 : 0.045) + 0.07 * lvRnd(i + 350);
+      const len = far * (0.42 + 0.58 * dn) * (0.7 + 0.3 * lvRnd(i + 390)), amp = (0.2 + 0.5 * dn) * (0.55 + 0.45 * lvRnd(i + 430)) * f * lv;
+      const wedge = (w, l) => { c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(an - w) * l, y + Math.sin(an - w) * l); c.lineTo(x + Math.cos(an + w) * l, y + Math.sin(an + w) * l); c.closePath(); c.fill(); };
+      if (tn && !swarm && dn > 0.977) continue;                                      // плоский луч прямо за ёлкой резал бы её полосами
+      if (tn) {                                                            // на TN луч — игла из трёх вложенных плоских ступеней: сходит на нет, кругов и обрубков нет
+        for (const [l, w, m, u] of [[1, 1, 0.22, 1], [0.7, 0.66, 0.2, 0.6], [0.42, 0.4, 0.3, 0.1]]) {
+          const q = len * l * (i % 2 ? 0.66 : 1.05), h = half * 0.95 * w, r = q * 0.46;
+          c.fillStyle = rgba(mix(a, b, u), Math.min(1, m * (0.45 + 0.75 * dn) * f * lv));
+          c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(an - h) * r, y + Math.sin(an - h) * r); c.lineTo(x + Math.cos(an) * q, y + Math.sin(an) * q); c.lineTo(x + Math.cos(an + h) * r, y + Math.sin(an + h) * r); c.closePath(); c.fill();
+        }
+      } else for (let j = 1; j <= 5; j++) {
+        const u0 = Math.min(0.6, (L.sh * 0.95) / len), at = (u, v) => [u, rgba(mix(a, b, u), Math.min(1, (amp * v) / 1.9))];   // лучи роя выходят из-за шара: внутри него приглушены, иначе в середине узел
+        c.fillStyle = lvRadial(c, x, y, len, swarm ? [at(0, 0), at(u0 * 0.5, 0.14), at(u0, 0.75), at((1 + u0) / 2, 0.3), at(1, 0)] : ftlFade(false, 4, amp / 2.6, (u) => mix(a, b, u), 1.35), "rgba(0,0,0,0)");
+        wedge((half * 1.5 * j) / 5, len * 1.1);
+      }
+    }
+    c.restore();
+    ftlPool(c, g, W * 0.5, 36 * k * L.z, 0.7 * f * lv);
+  },
+  /** Источник — за горизонтом: зарево над дальним лесом, лес — чёрным силуэтом, по снегу стелется отсвет. */
+  dawn(c, g) {
+    const { W, H, L, k, tn, a, b, f, lv } = g, x = L.cx, hor = Math.min(Math.round(L.hor), H), z = Math.min(L.z, 1.4);   // пол за экраном — лес встаёт на нижний край
+    c.save(); c.beginPath(); c.rect(0, 0, W, Math.min(H, hor)); c.clip();
+    for (const [rx, ry, amp, n, e] of tn ? [[W * 1.15, H * 0.5, 0.72, 6, 1.5]] : [[W * 1.05, H * 0.74, 0.62, 6, 1.5], [W * 0.75, H * 0.26, 0.6, 3, 1.5]]) {
+      c.save(); c.translate(x, hor); c.scale(1, ry / rx);
+      c.fillStyle = lvRadial(c, 0, 0, rx, ftlFade(tn, n, amp * f * lv, (u) => mix(a, b, Math.min(1, u * 1.5)), e), "rgba(0,0,0,0)"); c.fillRect(-rx, -rx, rx * 2, rx); c.restore();
+    }
+    c.globalCompositeOperation = "source-over";
+    for (const [layer, step, hh, col] of [[0, 12, 46, mix("#000000", b, 0.42 * Math.min(1, f) * lv)], [1, 15, 30, "#000000"]]) {
+      c.fillStyle = tn ? exact565(col) : col;
+      for (let i = 0, n = Math.ceil(W / (step * k * z)) + 2; i < n; i++) {
+        const fx = (i - 0.5 + 0.7 * lvRnd(i + 510 + layer * 90)) * step * k * z, d = Math.min(1, Math.abs(fx - x) / (W * 0.5)), h = hh * k * z * (0.3 + 0.7 * d) * (0.6 + 0.6 * lvRnd(i + 550 + layer * 90));
+        ftlFir(c, fx, hor - h, hor + 1, h * 0.25 + 1.5 * k, 4);
+      }
+      c.fillRect(0, hor - Math.round((layer ? 2 : 5) * k * z), W, 8 * k * z);
+    }
+    c.restore();
+    ftlPool(c, g, W * 0.75, 34 * k * z, 0.55 * f * lv);
+  },
+  /** Полярное сияние: складчатые занавеси через всё небо, ёлка — перед ними. Новый рисунок — каждый цикл. */
+  aurora(c, g) {
+    const { W, H, L, k, tn, sky, f, lv, cyc } = g, hor = Math.min(H, Math.round(L.hor)), [lo, hi] = sky;
+    c.save(); c.beginPath(); c.rect(0, 0, W, hor); c.clip();
+    for (let s = 0; s < 2; s++) {
+      const r = (i) => lvRnd((cyc % 1000) * 17 + s * 101 + i + 700), n = Math.round(tn ? W / 5 : W / 1.5), y0 = hor * (s ? 0.5 : 0.74), A0 = hor * (s ? 0.1 : 0.13), ph = r(1) * 6.28, ph2 = r(2) * 6.28, dir = r(3) > 0.5 ? 1 : -1;
+      for (let i = 0; i <= n; i++) {
+        const u = i / n, v = dir > 0 ? u : 1 - u, fold = tn ? 0 : Math.sin(v * 15 + ph2) * W * 0.035 + Math.sin(v * 31 + ph) * W * 0.012;
+        const x = (u * 1.16 - 0.08) * W + fold, y = y0 + Math.sin(v * 4.6 + ph) * A0 + Math.sin(v * 11 + ph2) * A0 * 0.35 - v * hor * 0.16;
+        const ray = 0.5 + 0.28 * Math.sin(v * 47 + ph) + 0.22 * Math.sin(v * 83 + ph2 * 2), env = Math.sin(Math.PI * clamp(u * 0.9 + 0.05)) ** 0.5 * (0.74 + 0.26 * Math.sin(v * 7 + ph2));
+        const h = hor * (s ? 0.34 : 0.5) * (0.55 + 0.45 * ray), amp = (s ? 0.5 : 0.85) * env * (0.45 + 0.55 * ray) * f * lv;
+        if (amp < 0.03) continue;
+        if (tn) {                                                          // на TN — плоские полосы: низ полным цветом, выше — темнее и тоньше
+          const X = Math.round(i * 5), B = Math.round(y / 2) * 2, q = Math.min(1, amp * 1.5);
+          for (const [p0, p1, col, m] of [[0.3, 1, hi, 0.28], [0.1, 0.5, mix(lo, hi, 0.5), 0.45], [0, 0.16, lo, 0.8]]) { c.fillStyle = exact565(mix("#000000", col, m * q)); c.fillRect(X, Math.round(B - h * p1), 4, Math.round(h * (p1 - p0))); }
+        } else {
+          const w = 3.4 * k, m = amp * 0.72;
+          c.fillStyle = lvLinear(c, 0, y + 7 * k, 0, y - h, [[0, rgba(lo, 0)], [0.1, rgba(lo, Math.min(1, m))], [0.3, rgba(mix(lo, hi, 0.3), m * 0.55)], [0.62, rgba(hi, m * 0.36)], [1, rgba(hi, 0)]], "rgba(0,0,0,0)");
+          c.fillRect(x - w / 2, y - h, w, h + 7 * k);
+        }
+      }
+    }
+    c.restore();
+    ftlPool(c, { ...g, a: lo, b: hi }, W * 0.7, 30 * k * L.z, 0.24 * f * lv);
+  },
+  /** Свет падает на лёд: небо чёрное, под ёлкой — пятно и вытянутое отражение её огней. */
+  ice(c, g) {
+    const { W, H, L, k, tn, a, f, lv, hue, swarm } = g, z = L.z, y0 = L.base, D = H - y0, n = tn ? 90 : 120;
+    if (D < 20 * k) return ftlLow(c, g, 0.6 * f * lv);                         // крупная ёлка: льда не видно — только его отсвет снизу
+    ftlPool(c, g, W * 0.56, 50 * k * z, 0.8 * f * lv);
+    for (let i = 0; i < n; i++) {                                           // огонь на высоте t отражается на глубине t; чем дальше от ёлки, тем длиннее и бледнее
+      const t = 1 - Math.sqrt((i + 0.5) / n), u = lvRnd(i + 610) * 2 - 1, w0 = swarm ? L.sh * Math.sqrt(1 - (1.7 * t - 0.85) ** 2) : L.R * (1 - t * 0.9), x = L.cx + u * w0, y = y0 + 3 * k * z + t * D * 1.02 + (1 - Math.abs(u)) * 4 * k, fade = (1 - t) ** 1.1;
+      const col = lvRnd(i + 660) > 0.88 ? "#ffffff" : hue.mid[i % hue.mid.length], m = Math.min(1, fade * f * lv);
+      if (tn) { c.fillStyle = exact565(mix("#000000", col, Math.min(1, 0.35 + 0.65 * fade) * Math.min(1, f * lv))); const w = 3 + Math.round(t * 9); c.fillRect(Math.round(x - w / 2), Math.round(y / 3) * 3, w, 2); }
+      else { const h = (9 + 16 * t) * k, w = (1.8 + 1.8 * lvRnd(i + 690)) * k; c.fillStyle = lvLinear(c, 0, y - h * 0.3, 0, y + h, [[0, rgba(col, 0)], [0.25, rgba(col, m * 0.85)], [1, rgba(a, 0)]], "rgba(0,0,0,0)"); c.fillRect(x - w / 2, y - h * 0.3, w, h * 1.3); }
+    }
+  },
+  /** Свет идёт от всего контура ёлки (или роя): ореол одной толщины вокруг огней, а не от точки. */
+  shape(c, g) {
+    const { W, H, L, k, tn, a, b, f, lv, swarm } = g, z = L.z, n = tn ? 5 : 26, max = 58 * k * Math.min(1.4, z);
+    c.save(); c.beginPath(); c.rect(0, 0, W, Math.min(H, Math.round(L.hor))); c.clip();
+    for (let i = 0; i < n; i++) {
+      const u = 1 - (i + 0.5) / n;
+      c.fillStyle = c.strokeStyle = exact565(mix("#000000", mix(a, b, u), Math.min(1, 0.62 * f * lv * (1 - u) ** 1.5)));
+      c.globalCompositeOperation = "lighten";                               // слои вложены: виден самый светлый, ореолы роя и ёлки не спорят
+      if (swarm) { c.save(); c.translate(L.cx, L.vis); c.scale(1, (L.sv / 2 + max * u) / (L.sh + max * u)); ftDot(c, 0, 0, L.sh + max * u, false); c.restore(); }
+      else ftlCone(c, L.cx, L.top + 8 * k, L.base, L.R * 0.8, max * u + 1);
+    }
+    c.restore();
+    ftlPool(c, g, L.R + max * 1.3, 30 * k * z, 0.8 * f * lv);
+  },
+};
+const FTL_MIX = ["star", "aurora", "dawn", "ice", "shape"];                // «каждый раз другой»: по кругу, смена — когда ёлка рассыпается
+const FTL_MS = 900;                                                      // один свет перетекает в другой
+
+/** Что светит в момент t цикла n: [[вид, рой ли, номер рисунка, доля], …] и ключ — сменился ключ, значит, уходит весь экран.
+ *  Свет горит всегда. Лучи, отражение и ореол у роя свои: лучи переходят к звезде, когда она загорается, остальное — на
+ *  полпути сборки. Полярное сияние меняет рисунок раз в цикл, зарево неподвижно. steps — за сколько кадров перетекает. */
+function ftlPlan(p, n, t, show, steps) {
+  const kind = (i) => (p.light === "mix" ? FTL_MIX[((i % 5) + 5) % 5] : FTL[p.light] ? p.light : "star");
+  const was = kind(n - 1), now = kind(n), in0 = now === "star" ? show : show - 3250, up = t >= in0;
+  const x = clamp((t - (up ? in0 : was === "star" ? 0 : 750)) / FTL_MS), q = Math.ceil(x * steps) / steps;
+  const a = up ? [now, true, n] : [was, false, n - 1], b = up ? [now, false, n] : [now, true, n];
+  const id = ([v, swarm, i]) => v + (v === "aurora" ? i : v !== "dawn" && swarm ? "~" : "");
+  const list = id(a) === id(b) || q >= 1 ? [[...b, 1]] : q <= 0 ? [[...a, 1]] : [[...a, 1 - q], [...b, q]].sort((m, o) => (o[0] === "dawn") - (m[0] === "dawn"));   // лес зарева чёрный — он ложится первым
+  return { list, key: list.map((v) => `${id(v)} ${v[3].toFixed(2)}`).join() };
+}
+
+function ftDraw(c, st, p, th, W, H, mem) {
+  const now = st.now, z = Math.max(0.5, Math.min(2.5, (+p.size || 100) / 100)), L = ftLayout(W, H, p.place === "center", z, +p.fps >= 30);
+  const tn = Math.min(W, H) >= 320, k = Math.min(W, H) / 240, red = reduced(p), [fx, fy, fw, fh] = L.rect, all = !red && FT_ALL[p.snow] ? p.snow : null;
+  const own = +p.fps || 0, fps = own ? lvFpsOf(p, own) : all ? (p.$share < 1 ? FT_FPS.find(([px]) => W * H * p.$share <= px)[1] : W * H > 80000 ? 5 : 10) : lvFpsOf(p, L.fps);   // авто: весь кадр успевает 10 раз в секунду на 240×240 и 5 — на 480×320; уменьшенный — чаще
+  const zt = z < 1 ? 0.5 + 0.5 * z : z, zw = z < 1 ? zt : 1 + (tn ? 0.4 : 0.15) * (z - 1), zv = z < 1 ? zt : 1 + 0.5 * (z - 1);   // крупность огней на ёлке, в рое и звезды
+  const hue = FT_HUES[p.hue] ?? FT_HUES.ice, { stops, glow, f: gf } = ftHalo(p, hue);
+  const N = Math.round(Math.max(80, Math.min(360, +p.lights || 260)) * (tn ? 1.3 : 1));   // большому экрану — больше огней
+  if (mem.ftN !== N) { mem.ftN = N; mem.ft = ftLights(N); }
+
+  // ---- время: hold < 0 — дольше стоит ёлка, hold > 0 — дольше кружит рой; вторая половина цикла при этом не меняется
+  const hold = Math.max(-60, Math.min(60, +p.hold || 0)) * 1000, tW = FT_HOLD + Math.max(0, hold), tT = FT_HOLD + Math.max(0, -hold);
+  const show = FT_OUT + tW + FT_IN, C = show + FT_STAR + tT, t = now % C;   // цикл: рассыпалась → рой → собралась → звезда → стоит
+  const gather = (d) => {                                                   // 1 — на ёлке, 0 — в рое; d — очередь огня
+    if (t >= show) return 1;
+    return t < FT_OUT + tW ? 1 - easeInOutCubic(clamp((t - d * 900) / (FT_OUT - 900))) : easeInOutCubic(clamp((t - FT_OUT - tW - d * 2200) / (FT_IN - 2200)));
+  };
+  // рой поворачивается на целое число оборотов за представление: в начале и в конце — плавно, стыка циклов не видно
+  const ra = FT_OUT, turn = t >= show ? 0 : (t < ra ? (t * t) / (2 * ra) : t > show - ra ? show - ra - (show - t) ** 2 / (2 * ra) : t - ra / 2) / (show - ra);
+  const whirl = turn * Math.PI * 2 * Math.max(1, Math.round(show / 20000));
+  const tS = t - show, star = t < 500 ? 1 - t / 500 : clamp(tS / FT_STAR);   // звезда: гаснет сразу, загорается последней
+  const flash = tS > 0 && tS < 1600 ? Math.sin((Math.PI * tS) / 1600) : 0;
+  const body = gather(0.5), spin = (now / 1000) * 0.42 * ((+p.speed || 100) / 100);
+  const wv = (now % 9000) / 2600 - 0.2;                              // волна блеска снизу вверх раз в 9 с
+
+  // ---- статика: сияние, дальние ёлочки, снег
+  c.fillStyle = "#000000"; c.fillRect(0, 0, W, H);
+  // свет горит весь цикл. Ступенями: весь экран уходит пять раз, между ними — обычная рамка. На большом экране весь кадр
+  // стоит плате 130 мс, поэтому ступень одна
+  const round = p.light === "round", g = { W, H, L, k, tn, hue, ...ftlTone(p, hue) }, shine = !round && p.halo !== "no" && g.f > 0;
+  const plan = shine ? ftlPlan(p, Math.floor(now / C), t, show, tn || red ? 1 : 5) : { list: [], key: "" }, flare = shine && mem.ftl !== undefined && mem.ftl !== plan.key;
+  mem.ftl = plan.key;
+  if (round && stops) {
+    const [hx, hy, hw, hh] = L.halo;
+    c.save(); c.translate(hx, hy); c.scale(1, hh / hw);                     // на TN ложится ступенями по 8 — это фон, не смысл
+    c.fillStyle = lvRadial(c, 0, 0, hw, [[0, stops[0]], [0.35, stops[1]], [0.7, stops[2]], [1, "#000000"]], stops[2]);
+    c.fillRect(-hw, -hw, hw * 2, hw * 2); c.restore();
+  }
+  if (p.floor !== "no") ftlFloor(c, g, p.floor, clamp((Number.isFinite(+p.fpower) ? +p.fpower : 100) / 100, 0, 2));   // до света: его пятно ложится на пол
+  for (const [kind, swarm, cyc, lv] of plan.list) { c.save(); c.globalCompositeOperation = "lighter"; FTL[kind](c, { ...g, swarm, cyc, lv }); c.restore(); }
+  for (let i = 0; i < L.far.length; i++) ftFar(c, L.far[i], hue, tn, i * 3 + 1, z);
+  ftSnow(c, W, H, L, k, tn, hue);
+  if (all) ftFallAll(c, W, H, now, all, 0, tn, hue, z);
+  for (let i = 0; i < (all ? 0 : L.wide ? 34 : 16); i++) {                            // снежинки в воздухе — неподвижны, вне рамки
+    const x = Math.round(lvRnd(i + 9100) * (W - 6)) + 2, y = Math.round(lvRnd(i + 9500) * Math.min(H, L.hor) * 0.9) + 4, s = Math.max(tn ? 2 : 1, Math.round((tn ? 2 + (i % 4 === 0) : 1 + (i % 3 === 0)) * Math.min(1.8, z)));
+    if (x > fx - 4 && x < fx + fw && y > fy - 4 && y < fy + fh) continue;
+    c.fillStyle = tn ? (i % 2 ? "#ffffff" : exact565(hue.mid[0])) : rgba("#ffffff", 0.35 + 0.4 * lvRnd(i + 9900));
+    c.fillRect(x, y, s, s);
+  }
+
+  // ---- всё движущееся — строго внутри рамки
+  c.save(); c.beginPath(); c.rect(fx, fy, fw, fh); c.clip();
+  c.globalCompositeOperation = "lighter";
+  const treeH = L.base - L.top, yS = L.vis + L.sv / 2 + 2 * k;
+  if (round) {                                                                         // свет самой ёлки; к краю рамки — ноль
+    const gy = L.vis + (L.end - L.star) * 0.05, gr = fw / 2, low = L.base > H ? Infinity : (fy + fh - gy) / gr;   // пол за экраном — свет идёт до низа
+    const gb = z > 1 && !tn ? 0.8 : body;                                   // крупная ёлка на квадрате: свет ровный, иначе меняется больше половины плиток
+    c.save(); c.translate(L.cx, gy); c.scale(1, Math.min(1.12, low, (gy - fy) / gr));
+    c.fillStyle = lvRadial(c, 0, 0, gr, [[0, rgba(glow ?? hue.mid[0], Math.min(1, (0.2 + 0.28 * gb) * gf))], [0.45, rgba(glow ?? hue.far, Math.min(1, (0.1 + 0.14 * gb) * gf))], [1, rgba(glow ?? hue.far, 0)]], "rgba(0,0,0,0)");
+    c.fillRect(-gr, -gr, gr * 2, gr * 2); c.restore();
+  } else if (g.f > 0) {                                                      // то же для нового света: по силуэту ёлки, у роя — по его шару
+    if (body < 1) {
+      const ry = L.sv / 2, lit = (1 - body) * g.f;
+      c.save(); c.translate(L.cx, L.vis); c.scale(1, ry / L.sh);
+      c.fillStyle = lvRadial(c, 0, 0, L.sh, tn ? ftlFade(true, 3, 0.4 * lit, (u) => mix(g.a, g.b, u), 1) : [[0, rgba(g.a, Math.min(1, 0.3 * lit))], [0.6, rgba(g.a, Math.min(1, 0.2 * lit))], [1, rgba(g.b, 0)]], "rgba(0,0,0,0)");
+      c.fillRect(-L.sh, -L.sh, L.sh * 2, L.sh * 2); c.restore();
+    }
+    const m = tn ? 3 : 9, bot = Math.min(L.base, fy + fh), o1 = Math.max(0, Math.min(fw / 2 - L.R - 1, 16 * k));
+    c.save(); c.beginPath(); c.rect(fx, fy, fw, bot - fy); c.clip();
+    for (let i = 0; i < m; i++) { const u = 1 - (i + 0.5) / m; c.fillStyle = rgba(mix(g.a, g.b, u * 0.8), Math.min(1, (tn ? 0.11 : 0.036) * g.f * body)); ftlFir(c, L.cx, L.top + 10 * k * (1 - u), L.base, L.R * (0.45 + 0.55 * u), 5, o1 * Math.max(0, u - 0.4)); }
+    c.restore();
+  }
+  if (tn || (round && glow)) c.globalCompositeOperation = "source-over";               // огни на TN и поверх чужого цвета — без сложения
+
+  const calm = clamp(body * 2.5 - 1.5), flakes = red ? 0 : { few: 14, many: 34 }[p.snow] ?? 0;
+  ftFall(c, L, now, flakes, 0, tn, hue, calm);                                    // половина снега — за ёлкой, половина — перед ней
+  const pts = [];
+  for (let i = 0; i < N; i++) {
+    if (red && i % 2) continue;
+    const l = mem.ft[i], q = gather(l.d), w = 1 - q;
+    const a = l.a + spin + whirl + w * (2.6 + 1.6 * l.d);
+    const rT = L.R * Math.pow(1 - l.h, 1.06) * l.r, rC = L.sh * l.cr * Math.sqrt(1 - Math.pow(1.9 * l.ch - 0.95, 2));
+    const r = rT * q + rC * w, zz = Math.sin(a);
+    const yT = L.base - l.h * (treeH - 2 * k), yC = yS - l.ch * (L.sv - 8 * k) + Math.sin(now / 1300 + i) * 4 * k;
+    const y = yT * q + yC * w + zz * r * 0.12;
+    if (y < H + 12 * z) pts.push([L.cx + Math.cos(a) * r, y, zz, l, w, i]);
+  }
+  pts.sort((m, n) => m[2] - n[2]);                                          // дальняя сторона — первой
+  for (const [x, y, zz, l, w, i] of pts) {
+    const tw = 0.5 + 0.5 * Math.sin(now / (500 + 900 * l.tw) + l.tw * 40), wave = Math.max(0, 1 - Math.abs(l.h - wv) * 7) * (1 - w);
+    const lit = clamp(0.3 + 0.16 * zz + 0.55 * tw * (1 - w * 0.5) + wave * 0.6);
+    const own = l.c > 0.975 ? hue.odd : hue.mid[i % hue.mid.length], back = hue.far ?? own;
+    const r = (1.55 + 0.35 * zz) * (tn ? 1.2 : k) * (zt + (zw - zt) * w) * l.s * (1 + w * (l.cs * (tn ? 0.8 : 1) - 0.2)) * (1 + wave * 0.35);
+    if (tn) {
+      c.fillStyle = exact565(zz < -0.25 ? back : lit > 0.78 && w < 0.6 ? hue.near : own);
+      ftDot(c, x, y, Math.max(1.6, r * 0.95), true);
+    } else {
+      const al = (0.25 + 0.75 * lit) * (1 - w * 0.35);
+      c.fillStyle = rgba(zz < -0.3 ? back : own, al * (0.3 - 0.1 * w)); ftDot(c, x, y, r * 2.1, false);
+      c.fillStyle = rgba(zz < -0.3 ? back : own, al); ftDot(c, x, y, r, false);
+      if (lit > 0.62 && w < 0.7) { c.fillStyle = rgba(hue.near, (lit - 0.4) * 1.4 * (1 - w)); ftDot(c, x, y, r * 0.72, false); }
+    }
+  }
+
+  ftFall(c, L, now, flakes, 1, tn, hue, calm);
+
+  // ---- звезда и лучи: гаснут к краю рамки
+  if (star > 0) {
+    const sx = L.cx, sy = L.star, R0 = Math.min(sy - fy, 30 * k * zv) * (0.86 + 0.06 * Math.sin(now / 700)) * star;
+    const R1 = tn ? R0 : Math.min(fw / 2 - 6, 64 * k * zv) * star * (0.8 + 0.2 * flash);   // вбок: на IPS — мягкий длинный блик, на TN он читался бы палкой — все лучи равны
+    const rays = tn ? 8 : 14;
+    c.lineCap = "round";
+    for (let i = 0; i < rays; i++) {
+      const a = (i / rays) * Math.PI * 2 + Math.PI / 2, side = Math.abs(Math.cos(a));
+      const len = (R0 + (R1 - R0) * side * side) * (0.72 + 0.28 * Math.sin(tn ? now / 1000 + (i % 2) * 2 : now / (900 + i * 70) + i * 2.1)) * (i % 2 ? 0.62 : 1);
+      const ex = sx + Math.cos(a) * len, ey = sy + Math.sin(a) * len * (Math.sin(a) > 0 ? 0.9 : 1);
+      if (tn) { c.strokeStyle = i % 2 ? exact565(hue.mid[1]) : "#ffffff"; c.lineWidth = 3; }
+      else { c.strokeStyle = lvRadial(c, sx, sy, Math.max(1, len), [[0, rgba("#ffffff", 0.75 * star)], [0.3, rgba(hue.mid[1], 0.32 * star)], [1, rgba(hue.mid[0], 0)]], "rgba(0,0,0,0)"); c.lineWidth = i % 2 ? 2 : 3; }
+      c.beginPath(); c.moveTo(sx, sy); c.lineTo(tn ? sx + (ex - sx) * 0.62 : ex, tn ? sy + (ey - sy) * 0.62 : ey); c.stroke();
+    }
+    if (!tn) {
+      const g = Math.max(1, Math.min(sy - fy, (15 + 9 * flash) * k * zv) * star);
+      c.fillStyle = lvRadial(c, sx, sy, g, [[0, rgba("#ffffff", 0.9)], [0.3, rgba(hue.mid[1], 0.45)], [1, rgba(hue.mid[0], 0)]], "rgba(0,0,0,0)");
+      ftDot(c, sx, sy, g, false);
+    }
+    c.fillStyle = "#ffffff"; ftDot(c, sx, sy, (3.2 + 1.2 * flash) * k * zv * star, tn);
+  }
+  c.restore();
+  if (all) ftFallAll(c, W, H, now, all, 1, tn, hue, z);
+  return lvRet(1000 / fps, { until: Infinity, fps, rect: all || flare ? [0, 0, W, H] : L.rect, steady: true });   // неподвижный фон во весь экран: под нагрузкой — только реже
+}
+
+/** Умолчания скина (цвета — из темы): основа настроек, когда сохранённых нет. */
+const lvSkinDefaults = (sk, th) => Object.fromEntries(sk.params.map((d) => [d.key, d.type === "color" ? th[d.theme] : d.def]));
+
+// ---------- «Солнце» ----------
+// Шар плазмы на большую часть экрана. Поверхность — трёхмерный шум, по которому едет сфера: рисунок и кипит, и
+// вращается, без швов и полюсов. Имена — с приставкой su.
+const SU_N = 64, SU_M = 63;           // объём шума 64³, замкнут по всем осям
+const SU_FALL = 1100;                 // падающая звезда, мс: весь экран в движении — не дольше 1,5 с
+let suVol = null;
+
+/** Объём фрактального шума 0…1 (четыре октавы, замкнут). Строится один раз, ~30 мс. */
+function suNoise() {
+  if (suVol) return suVol;
+  const N = SU_N, acc = new Float32Array(N * N * N);
+  [[4, 1], [8, 0.6], [16, 0.38], [32, 0.24]].forEach(([n, amp], o) => {
+    const g = new Float32Array(n * n * n), s = N / n, m = n - 1;
+    for (let i = 0; i < g.length; i++) g[i] = hash01(i * 7 + o * 100003 + 11);
+    const I = new Int32Array(N), F = new Float32Array(N);
+    for (let i = 0; i < N; i++) { const x = i / s, f = x - Math.floor(x); I[i] = Math.floor(x); F[i] = f * f * (3 - 2 * f); }
+    for (let z = 0, at = 0; z < N; z++) {
+      const z0 = I[z] * n * n, z1 = ((I[z] + 1) & m) * n * n, fz = F[z];
+      for (let y = 0; y < N; y++) {
+        const y0 = I[y] * n, y1 = ((I[y] + 1) & m) * n, fy = F[y], a = z0 + y0, b = z0 + y1, c = z1 + y0, d = z1 + y1;
+        for (let x = 0; x < N; x++, at++) {
+          const x0 = I[x], x1 = (x0 + 1) & m, fx = F[x];
+          const p = g[a + x0] + (g[a + x1] - g[a + x0]) * fx, q = g[b + x0] + (g[b + x1] - g[b + x0]) * fx;
+          const r = g[c + x0] + (g[c + x1] - g[c + x0]) * fx, t = g[d + x0] + (g[d + x1] - g[d + x0]) * fx;
+          const u = p + (q - p) * fy, v = r + (t - r) * fy;
+          acc[at] += amp * (u + (v - u) * fz);
+        }
+      }
+    }
+  });
+  let sum = 0, sq = 0;
+  for (const v of acc) { sum += v; sq += v * v; }
+  const mean = sum / acc.length, dev = Math.sqrt(sq / acc.length - mean * mean);
+  for (let i = 0; i < acc.length; i++) acc[i] = Math.max(0, Math.min(1, 0.5 + ((acc[i] - mean) / dev) * 0.21));
+  return (suVol = acc);
+}
+/** Шум в точке: координаты в клетках объёма, любые больше −4096. */
+function suV(v, x, y, z) {
+  x += 4096; y += 4096; z += 4096;
+  const xi = x | 0, yi = y | 0, zi = z | 0, fx = x - xi, fy = y - yi, fz = z - zi;
+  const x0 = xi & SU_M, x1 = (xi + 1) & SU_M, y0 = (yi & SU_M) << 6, y1 = ((yi + 1) & SU_M) << 6, z0 = (zi & SU_M) << 12, z1 = ((zi + 1) & SU_M) << 12;
+  const a = v[z0 + y0 + x0], b = v[z0 + y1 + x0], c = v[z1 + y0 + x0], d = v[z1 + y1 + x0];
+  const p = a + (v[z0 + y0 + x1] - a) * fx, q = b + (v[z0 + y1 + x1] - b) * fx, r = c + (v[z1 + y0 + x1] - c) * fx, t = d + (v[z1 + y1 + x1] - d) * fx;
+  const u = p + (q - p) * fy, w = r + (t - r) * fy;
+  return u + (w - u) * fz;
+}
+const suStep = (a, b, x) => { const t = x <= a ? 0 : x >= b ? 1 : (x - a) / (b - a); return t * t * (3 - 2 * t); };
+
+// ---------- цвет ----------
+const SU_HUES = {
+  gold: [[0, "#360700"], [0.16, "#7c1a00"], [0.32, "#c43e06"], [0.48, "#f58a1c"], [0.64, "#ffc654"], [0.8, "#ffeea0"], [1, "#fffdf0"]],
+  amber: [[0, "#000000"], [0.16, "#2c0e00"], [0.34, "#8a3c00"], [0.52, "#d87808"], [0.7, "#ffab38"], [0.86, "#ffe4b0"], [1, "#ffffff"]],
+  lava: [[0, "#120000"], [0.18, "#5a0400"], [0.38, "#b81400"], [0.58, "#f54808"], [0.76, "#ff9428"], [0.9, "#ffd878"], [1, "#fff6d8"]],
+  blue: [[0, "#00041c"], [0.18, "#06206a"], [0.36, "#0c4cc8"], [0.54, "#2c8cff"], [0.72, "#86c8ff"], [0.88, "#d4eeff"], [1, "#ffffff"]],
+};
+function suStops(p) {
+  if (p.hue !== "own") return SU_HUES[p.hue] ?? SU_HUES.gold;
+  const v = vivid(p.color);
+  return [[0, mix("#000000", v, 0.07)], [0.2, mix("#000000", v, 0.36)], [0.5, mix("#000000", v, 0.85)], [0.68, v], [0.86, mix(v, "#ffffff", 0.6)], [1, "#ffffff"]];
+}
+/** Таблицы 256 цветов: disc — поверхность, glow — плазма вокруг (0 — чёрный, ложится сложением света).
+ *  TN: на поверхности один канал всегда 255, плазма — четырьмя плоскими ступенями по форме языков. */
+function suTables(p, tn) {
+  const stops = suStops(p), b = Math.max(0.1, Math.min(2, (p.bright ?? 100) / 100)), low = Math.min(1, b), dim = low ** 0.45, cool = Math.max(0.34, low ** 0.75), up = Math.max(0, b - 1);   // тусклое солнце остывает в оранжевый, а не сереет
+  const at = (h) => { let i = 1; while (i < stops.length - 1 && h > stops[i][0]) i++; const [x, a] = stops[i - 1], [y, c] = stops[i]; return mix(a, c, clamp((h - x) / (y - x))); };
+  const disc = new Uint8Array(1024), glow = new Uint8Array(1024);
+  const put = (t, i, col, k) => { const [r, g, u] = rgb(col); t[i * 4] = r * k; t[i * 4 + 1] = g * k; t[i * 4 + 2] = u * k; };
+  for (let i = 0; i < 256; i++) {
+    const h = i / 255, s = Math.min(1, h * cool + up * 0.3);
+    let d = at(s);
+    if (tn) d = mix(d, vivid(d), suStep(0.02, 0.2, s));
+    put(disc, i, d, dim);
+    let g = Math.min(1, h * (1 + up * 0.7) * cool);
+    if (tn) { const q = g < 0.24 ? 0 : g < 0.42 ? 0.34 : g < 0.62 ? 0.5 : g < 0.84 ? 0.68 : 1; put(glow, i, q ? vivid(at(q)) : "#000000", dim); }
+    else put(glow, i, at(0.2 + 0.8 * g), dim * suStep(0, 0.5, g));
+  }
+  return { disc, glow };
+}
+
+// ---------- раскладка, рамка, частота ----------
+const suMs = (px) => 1.5 + px * 0.00085;                                  // кадр на плате, мс (DESIGN.md, раздел 3)
+/** Где солнце и что движется. Диск по центру, пока вокруг есть место; ближе — уходит вниз, и над краем остаётся небо. */
+function suLayout(W, H, p) {
+  const m = Math.min(W, H), k = m / 240, z = Math.max(0.5, Math.min(2.5, (p.size ?? 100) / 100)), f = Math.max(0, Math.min(3, (p.flares ?? 100) / 100));
+  const R = Math.round(0.325 * m * z), wide = W > H * 1.2, gap = m * (0.09 + 0.12 * clamp((z - 1.25) / 0.75));
+  let cx = wide && p.place === "left" ? Math.round(Math.max(W * 0.34, Math.min(R + 0.12 * m, W * 0.42))) : W / 2, cy = Math.max(H / 2, Math.round(R + gap));
+  const ext = R + (0.06 + 0.24 * Math.max(0.35, f)) * Math.min(R, 0.4 * m) + 6 * k, near = (v, hi) => Math.max(0, Math.min(hi, Math.round(v / 16) * 16));
+  let x0 = near(cx - ext, W), x1 = near(cx + ext, W), y0 = near(cy - ext, H), y1 = near(cy + ext, H);
+  const share = p.$share > 0 ? p.$share : 1, ok = (a, b) => (x1 - x0) * (b - a) <= Math.min(0.7 * W * H, 70000);
+  if (!ok(y0, y1) && y1 < H) {                                             // чуть выше рамкой — уже весь экран или меньше 10 кадров/с: подрезать по сетке
+    if (ok(y0, y1 - 16) && y1 - 16 - cy + 4 > R + 5 * k) { y1 -= 16; cy -= 4; }
+    else if ((x1 - x0) * (y1 - y0 - 32) <= 80000 && cy - y0 - 16 > R + 10 * k) {
+      y0 += 16; y1 -= 16;
+      if (!ok(y0, y1) && cx - x0 - 16 > R + 10 * k) { x0 += 16; x1 -= 16; }   // TN: время платы нужнее небу, чем бокам рамки
+    }
+  }
+  const all = p.area === "all" || (x1 - x0) * (y1 - y0) > 0.7 * W * H;
+  if (all) { x0 = y0 = 0; x1 = W; y1 = H; }
+  const px = (x1 - x0) * (y1 - y0) * share, one = suMs(px), red = reduced(p), own = +p.fps || 0;
+  let fps = own || [20, 15, 10].find((v) => v * one <= 645) || Math.max(2, Math.floor(680 / one));
+  if (!own && !all && fps > 10 && suMs(W * H * share) * fps > 1400) fps = 10;   // полный кадр неба не должен съедать два кадра солнца
+  if (red) fps = Math.max(2, Math.round(fps / 2));
+  // небо вне рамки: редкими полными кадрами — на них остаётся то, что не съела рамка
+  const spare = Math.max(0.015, 0.685 - (fps * one) / 1000), extra = suMs(W * H * share) - one + (W * H * share - px) * 0.0006;   // полный кадр и досылка фона без потерь
+  const tick = all ? 0 : Math.max(400, 6500 / fps, Math.min(4000, extra / spare)) * (red ? 2 : 1);
+  return { R, cx, cy, k, z, f, wide, all, tn: m >= 320, fps, tick, rect: [x0, y0, x1 - x0, y1 - y0], edge: [x0 > 0, y0 > 0, x1 < W, y1 < H] };
+}
+
+/** Постоянное для каждого пикселя рамки: нормаль сферы внутри диска, высота и направление снаружи. */
+function suGeo(L, tilt) {
+  const [X, Y, w, h] = L.rect, n = w * h, a = new Float32Array(n), b = new Float32Array(n), d = new Float32Array(n), e = new Float32Array(n), g = new Float32Array(n);
+  const ct = Math.cos(tilt), st = Math.sin(tilt), fade = 11 * L.k;
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+    const dx = (X + x + 0.5 - L.cx) / L.R, dy = (Y + y + 0.5 - L.cy) / L.R, r = Math.hypot(dx, dy);
+    if (r <= 1) { a[i] = dx * ct + dy * st; b[i] = dy * ct - dx * st; d[i] = Math.sqrt(1 - r * r); e[i] = -r; continue; }
+    const q = Math.min(L.edge[0] ? x + 1 : 1e9, L.edge[1] ? y + 1 : 1e9, L.edge[2] ? w - x : 1e9, L.edge[3] ? h - y : 1e9);
+    const ux = dx / r, uy = dy / r;
+    const rx = ux > 0 ? (L.edge[2] ? (X + w - L.cx) / L.R / ux : 1e9) : ux < 0 && L.edge[0] ? (X - L.cx) / L.R / ux : 1e9, ry = uy > 0 ? (L.edge[3] ? (Y + h - L.cy) / L.R / uy : 1e9) : uy < 0 && L.edge[1] ? (Y - L.cy) / L.R / uy : 1e9;
+    a[i] = ux; b[i] = uy; d[i] = r - 1; e[i] = suStep(0, fade, q);         // e > 0 — снаружи: у края рамки плазма гаснет плавно
+    g[i] = Math.max(0.02, Math.min(rx, ry) - 1);                          // место до края рамки: языки там ниже, а не срезаны
+  }
+  return { a, b, d, e, g };
+}
+
+// ---------- протуберанцы ----------
+/** Сколько места (в радиусах) над краем диска в направлении t до края рамки; −1 — край диска не виден. */
+function suRoom(L, t) {
+  const c = Math.cos(t), s = Math.sin(t), [X, Y, w, h] = L.rect, x = L.cx + c * L.R, y = L.cy + s * L.R;
+  if (x < X + 4 || y < Y + 4 || x > X + w - 4 || y > Y + h - 4) return -1;
+  const tx = c > 0 ? (X + w - x) / c : c < 0 ? (X - x) / c : 1e9, ty = s > 0 ? (Y + h - y) / s : s < 0 ? (Y - y) / s : 1e9;
+  return Math.min(tx, ty) / L.R;
+}
+/** Место вспышки шириной ±w: из tries случайных — где больше простора (в углах рамки). */
+function suPlace(L, seed, tries, w) {
+  let best = -2, at = 0;
+  for (let i = 0; i < tries; i++) { const t = hash01(seed + i * 131) * Math.PI * 2, r = Math.min(suRoom(L, t), suRoom(L, t - w), suRoom(L, t + w)); if (r > best) { best = r; at = t; } }
+  return { at, room: best };
+}
+/** Что сейчас поднято над краем: петли (малые, по очереди в пяти местах) и большая вспышка раз в every секунд. */
+function suEvents(L, p, now, speed) {
+  const out = [], f = L.f, unit = Math.min(1, (0.4 * Math.min(L.rect[2], L.rect[3])) / L.R);
+  if (f <= 0) return out;
+  const n = Math.max(0, Math.min(8, +(p.loops ?? 4))), P = 15000 / speed;
+  for (let i = 0; i < n; i++) {
+    const c = Math.floor(now / P + i / n), t = now / P + i / n - c, s = (c % 1e6) * 17 + i * 7919 + 5, { at, room } = suPlace(L, s, 4, 0.12 * unit);
+    if (room <= 0) continue;
+    const hh = Math.min(room * 0.92, (0.16 + 0.2 * hash01(s + 3)) * f * unit);
+    out.push({ kind: 0, at: at + (hash01(s + 4) - 0.5) * 0.2 * t, w: (0.09 + 0.13 * hash01(s + 5)) * unit * Math.min(1.5, 0.6 + 0.4 * f), h: hh * (0.35 + 0.65 * suStep(0, 0.4, t)) * (1 + 0.25 * suStep(0.6, 1, t)),
+      amp: suStep(0, 0.16, t) * (1 - suStep(0.66, 1, t)) * 0.95, age: t, s });
+  }
+  const every = Math.max(5, +(p.every ?? 18)) * 1000;
+  if (p.big !== false) {
+    const dur = Math.min(every * 0.92, Math.max(3000, 8000 / speed)), c = Math.floor(now / every), t = (now - c * every) / dur, s = (c % 1e6) * 31 + 900001;
+    if (t < 1) {
+      const { at, room } = suPlace(L, s, 9, 0.2 * unit), hh = Math.min(room * 0.95, 0.62 * f * unit);
+      if (room > 0) out.push({ kind: 1, at, w: 0.3 * unit * Math.min(1.6, 0.5 + 0.5 * f), h: hh, amp: suStep(0, 0.1, t) * (1 - suStep(0.55, 1, t)) * 1.25, age: t, s });
+    }
+  }
+  return out;
+}
+
+// ---------- солнце: рамка целиком, попиксельно ----------
+function suSun(img, L, G, T, p, now) {
+  const v = suNoise(), { a, b, d, e, g: room } = G, out = img.data, { disc, glow } = T, n = a.length;
+  const speed = Math.max(0.05, (p.speed ?? 100) / 100), s = (now / 1000) * speed, per = (q) => (s * q) % SU_N;
+  const turn = ((s * (p.spin ?? 100)) / 100 / 95) * Math.PI * 2, ct = Math.cos(turn), st = Math.sin(turn);
+  const Rv = (24 * Math.sqrt(Math.max(1, L.z))) / Math.max(0.4, (p.grain ?? 100) / 100), spots = (p.spots ?? 100) / 100, rim = Math.min(1.25, (p.rim ?? 100) / 100), cor = (p.glow ?? 100) / 100;
+  const t1 = per(0.9), t2 = per(0.62), t3 = per(1.5), t4 = per(0.16), t5 = per(3.4), t6 = per(0.8), f = L.f, ev = suEvents(L, p, now, speed), ne = ev.length;
+  const soft = L.tn ? 0.16 : 0.34, burst = L.tn ? 0.72 : 1;                  // TN: меньше ровного сияния, чтобы ступени шли по языкам, а не кольцом
+  const near = Math.min(1, (0.4 * Math.min(L.rect[2], L.rect[3])) / L.R), Hf = 0.2 * f * near, A = 26.5 / near, B = 24 / near, r0 = 1 - 0.12 * near, r1 = 1 - 0.015 * near, g1 = 0.018 * near, g2 = 0.085 * near;
+  for (let i = 0, o = 0; i < n; i++, o += 4) {
+    const k = e[i];
+    let h, t = disc;
+    if (k <= 0) {                                                           // поверхность
+      const r = -k, x0 = a[i], z0 = d[i], x = (x0 * ct + z0 * st) * Rv, y = b[i] * Rv, z = (z0 * ct - x0 * st) * Rv;
+      const w1 = suV(v, x * 0.8 + t1, y * 0.8, z * 0.8) - 0.5, w2 = suV(v, x * 0.8 + 19, y * 0.8 - t1, z * 0.8 + 7) - 0.5;
+      const m1 = suV(v, x * 1.25 + w1 * 9, y * 1.25 + w2 * 9 + t2, z * 1.25), m2 = suV(v, x * 3.4 + w2 * 20 + 5, y * 3.4 + w1 * 20, z * 3.4 - t3);
+      const m3 = suV(v, x * 7.3 + w1 * 26, y * 7.3 + 31 + t3, z * 7.3 + w2 * 26), cl = suV(v, x * 0.36 + 40, y * 0.5 + w1 * 2 + 9, z * 0.36 + t4), vein = 1 - Math.abs(2 * m2 - 1);
+      h = 0.65 + 0.42 * (m1 - 0.5) + 0.62 * (m2 - 0.5) + 0.46 * (m3 - 0.5) + 0.1 * (1 - r * r) + 0.1 * vein * vein * m1;
+      h -= spots * suStep(0.36, 0.7, cl) * (0.1 + 0.46 * suStep(0.46, 0.76, 1 - m1 * 0.25 - m2 * 0.45 - m3 * 0.3)) * (0.75 + 0.35 * suStep(0.2, 0.7, r));
+      if (h < 0.22) h = 0.22 - (0.22 - h) * 0.5;                            // тень пятна не проваливается в ровную заливку
+      const l = suStep(r0, r1, r) * rim;
+      h += (1.02 - h) * (l > 1 ? 1 : l);
+    } else {                                                                // плазма над краем
+      t = glow;
+      const q0 = d[i], ux = a[i], uy = b[i], q = q0 * Math.max(1, (Hf * 1.45) / room[i]);
+      const w = suV(v, ux * A * 0.5 + 3, uy * A * 0.5, q * B - t6) - 0.5, lean = w * (5 + q * 60), m = suV(v, ux * A - uy * lean, uy * A + ux * lean, q * B - t5), vein = 1 - Math.abs(2 * m - 1);
+      h = cor * (0.64 * Math.exp(-q / g1) + soft * Math.exp(-q / g2));
+      if (Hf > 0) {
+        const top = Hf * (0.35 + 1.5 * suV(v, ux * 5 + 11, uy * 5, t6)), u = q / top;
+        if (u < 2.1) h += (u < 1 ? (1 - u) * (0.1 + 0.95 * vein * vein * vein) : 0) * (0.5 + 0.5 * cor) + 0.5 * vein ** 5 * suStep(2.1, 0.5, u) * suStep(0.42, 0.7, m);
+      }
+      for (let j = 0; j < ne; j++) {
+        const E = ev[j];
+        if (q0 > E.h * 1.7) continue;
+        let da = Math.atan2(uy, ux) - E.at; da -= Math.round(da / 6.283185307) * 6.283185307;
+        let u = da * (1 + q0);
+        if (u > E.w * 2.6 || u < -E.w * 2.6) continue;
+        u += w * E.w * 0.75;
+        const y = q0 + (m - 0.5) * E.h * 0.28;
+        if (E.kind === 0) {                                                 // петля магнитного поля: два вложенных свода
+          const c = Math.sqrt((u * u) / (E.w * E.w) + (y * y) / (E.h * E.h)) + w * 0.22, c1 = (c - 0.95) / 0.1, c2 = (c - 0.72) / 0.07, c3 = (c - 0.5) / 0.08;
+          h += E.amp * (0.8 * Math.exp(-c1 * c1) + 0.5 * Math.exp(-c2 * c2) + 0.4 * Math.exp(-c3 * c3) + (c < 1 ? 0.12 : 0)) * (0.16 + 0.95 * vein * vein);
+        } else {                                                            // выброс: облако отрывается от края и рвётся
+          const g = E.age, up = E.h * (0.12 + 0.62 * Math.sqrt(g)), sx = E.w * (0.45 + 0.75 * g), sy = E.h * (0.2 + 0.24 * g), dy = (y - up) / sy, dx = u / sx;
+          const body = Math.exp(-(dx * dx + dy * dy) * 0.9), torn = 0.3 + 1.25 * vein * m - 0.5 * g * (1 - m);
+          const leg = Math.abs(u) / E.w - 0.42 * (1 - q0 / (E.h * 1.1)), stem = Math.exp(-leg * leg * 40) * (1 - 0.75 * g) * (1 - suStep(up * 0.55, up * 1.15, y));
+          h += burst * E.amp * (Math.max(0, body * torn * 1.25) + stem * (0.22 + 0.7 * vein)) * (1 - suStep(E.h * 1.25, E.h * 1.65, q0));
+        }
+      }
+      h *= k;
+    }
+    const c = h <= 0 ? 0 : h >= 1 ? 1020 : ((h * 255) | 0) << 2;
+    out[o] = t[c]; out[o + 1] = t[c + 1]; out[o + 2] = t[c + 2]; out[o + 3] = 255;
+  }
+}
+
+// ---------- небо ----------
+/** Звёзды — в квадрате со стороной S с замкнутыми краями, в центре которого солнце: годится и для дрейфа, и для поворота. */
+function suStars(count, W, H, S) {
+  const list = [], n = Math.round((count * S * S) / (W * H)), dust = Math.round(n * (Math.min(W, H) >= 320 ? 6 : 2.4));
+  for (let i = 0; i < n + dust; i++) {
+    const h = (j) => hash01(i * 13 + j * 4001 + 77), tiny = i >= n, band = h(1) < (tiny ? 0.8 : 0.3);
+    let x = h(2), y = h(3);
+    if (band) { const g = (h(4) + h(5) + h(6) - 1.5) * 0.2; y = x + g; }     // Млечный путь: диагональ квадрата
+    list.push({ x, y: y - Math.floor(y), tiny, big: !tiny && h(7) > 0.965, deep: tiny ? 0.22 : 0.3 + 0.7 * h(8) ** 2, col: h(9), ph: h(10), hz: 0.12 + 0.5 * h(11) });
+  }
+  return list;
+}
+function suSky(c, W, H, L, p, t, tn, mem) {
+  const bb = Math.max(0, Math.min(2, (p.bgbright ?? 100) / 100)), dust = (p.dust ?? 100) / 100, S = Math.ceil(2 * Math.hypot(Math.max(L.cx, W - L.cx), Math.max(L.cy, H - L.cy)));
+  const key = `${p.stars}/${W}/${H}/${S}`, k = L.k, turn = p.sky === "turn", still = p.sky === "still";
+  if (mem.suSk !== key) { mem.suSk = key; mem.suSt = suStars(Math.max(0, +(p.stars ?? 130)), W, H, S); }
+  c.globalAlpha = 1; c.globalCompositeOperation = "source-over";
+  c.fillStyle = "#000000"; c.fillRect(0, 0, W, H);
+  if (bb <= 0) return;
+  const ang = turn ? (t / 900) * Math.PI * 2 : 0, ca = Math.cos(ang), sa = Math.sin(ang), dr = turn || still ? 0 : t * k;
+  // туманность Млечного пути: мягкая на IPS; на TN тёмное не читается — там её рисует только звёздная пыль
+  if (!tn && dust > 0 && c.createImageData) {
+    const q = 3, w = Math.ceil(W / q), h = Math.ceil(H / q), im = (mem.suNb ??= {}), v = suNoise();
+    if (im.w !== w || im.h !== h) { im.w = w; im.h = h; im.cv = new OffscreenCanvas(w, h); im.c = im.cv.getContext("2d"); im.d = im.c.createImageData(w, h); }
+    const D = im.d.data, u = 128 / S, sh = dr * 0.22;
+    for (let y = 0, o = 0; y < h; y++) for (let x = 0; x < w; x++, o += 4) {
+      const X = x * q - L.cx, Y = y * q - L.cy, wx = X * ca + Y * sa + S / 2 + sh, wy = Y * ca - X * sa + S / 2 + sh * 0.3;
+      const n1 = suV(v, wx * u, wy * u, 8), n2 = suV(v, wx * u * 2 + 17, wy * u * 2, 33);
+      let g = (wy - wx) / S; g -= Math.round(g);
+      const l = Math.exp(-(g * g) / 0.011) * (0.2 + 1.5 * n1 * n2) * (1 - 0.75 * Math.exp(-((g + (n1 - 0.5) * 0.14) ** 2) / 0.0006)) * dust * bb;
+      D[o] = 46 * l + 46 * l * n2; D[o + 1] = 58 * l; D[o + 2] = 128 * l; D[o + 3] = 255;
+    }
+    im.c.putImageData(im.d, 0, 0);
+    c.imageSmoothingEnabled = true; c.drawImage(im.cv, 0, 0, w, h, 0, 0, w * q, h * q);
+  }
+  c.fillStyle = "#000000"; lvCircle(c, L.cx, L.cy, L.R + 0.5); c.fill();   // диск непрозрачен: сквозь пятна небо не видно
+  const R2 = (L.R + 1) ** 2;
+  for (const s of mem.suSt) {
+    let x = s.x * S, y = s.y * S;
+    if (turn) { const X = x - S / 2, Y = y - S / 2, e = ang * (s.tiny ? 1 : 0.7 + s.deep); x = X * Math.cos(e) - Y * Math.sin(e) + L.cx; y = X * Math.sin(e) + Y * Math.cos(e) + L.cy; }
+    else { x = (((x + dr * -s.deep) % S) + S) % S + L.cx - S / 2; y = (((y - dr * 0.3 * s.deep) % S) + S) % S + L.cy - S / 2; }
+    if (x < -4 || y < -4 || x > W + 4 || y > H + 4 || (x - L.cx) ** 2 + (y - L.cy) ** 2 < R2) continue;
+    const tw = 0.5 + 0.5 * Math.sin(Math.PI * 2 * (s.ph + t * s.hz * 0.5));      // мерцание: у каждой звезды своё
+    if (s.tiny) {
+      const al = (tn ? 0.9 : 0.5) * Math.min(1, dust) * bb * (0.45 + 0.55 * s.ph);
+      if (al <= 0.03 || s.col > 0.5 + 0.25 * dust) continue;
+      c.globalAlpha = Math.min(1, al); c.fillStyle = tn ? (s.col < 0.3 ? "#4c7cff" : "#8cb4ff") : s.col < 0.35 ? "#8ea6ff" : "#c8d4ff";
+      const z = tn && s.hz < 0.27 ? 2 : 1;                                  // на TN пыль рисует Млечный путь одна, без туманности
+      c.fillRect(Math.round(x), Math.round(y), z, z);
+      continue;
+    }
+    const base = s.col < 0.6 ? "#ffffff" : s.col < 0.86 ? (tn ? "#4cc2ff" : "#9ccaff") : tn ? "#ffb000" : "#ffd29a", al = bb * (tn ? 0.75 + 0.5 * tw : (0.35 + 0.65 * s.deep) * (0.45 + 0.55 * tw));
+    c.globalAlpha = Math.min(1, al); c.fillStyle = base;
+    const sz = (tn ? 1.5 : 1) + (s.deep > 0.75 ? 1 : 0.35) * Math.max(0.8, k * 0.9) * (bb > 1 ? 1 + 0.35 * (bb - 1) : 1);
+    if (tn) c.fillRect(Math.round(x), Math.round(y), Math.round(sz), Math.round(sz)); else { lvCircle(c, x, y, sz * 0.62); c.fill(); }
+    if (s.big) {                                                            // несколько ярких — с крестом, он дышит
+      const l = (4 + 3.5 * tw) * k, t2 = tn ? 2 : 1;
+      c.globalAlpha = Math.min(1, al * (tn ? 1 : 0.75));
+      c.fillStyle = tn ? "#4cc2ff" : "#a8ccff";
+      c.fillRect(Math.round(x - l), Math.round(y), Math.round(l * 2), t2); c.fillRect(Math.round(x), Math.round(y - l), t2, Math.round(l * 2));
+      c.globalAlpha = Math.min(1, al * 1.4); c.fillStyle = "#ffffff"; c.fillRect(Math.round(x) - 1, Math.round(y) - 1, tn ? 4 : 3, tn ? 4 : 3);
+    }
+  }
+  c.globalAlpha = 1;
+}
+
+// ---------- гости: планета перед диском и падающая звезда ----------
+/** Планета: раз в pevery секунд проходит по своей хорде. Движется только внутри рамки солнца, поэтому ничего не стоит плате. */
+function suPlanet(c, L, p, now, tn) {
+  if (p.planet === "no") return;
+  const every = Math.max(20, +(p.pevery ?? 90)) * 1000, dur = Math.min(every * 0.9, Math.max(4, +(p.pdur ?? 24)) * 1000), n = Math.floor(now / every), s = (n % 1e6) * 53 + 400009;
+  const t = (now - n * every - hash01(s) * (every - dur)) / dur;
+  if (t <= 0 || t >= 1) return;
+  const [X, Y, w, h] = L.rect, r = Math.max(4 * L.k, (0.085 * L.R * (p.psize ?? 100)) / 100), dir = hash01(s + 1) < 0.5 ? -1 : 1, a = (hash01(s + 2) - 0.5) * 0.7;
+  const lo = Math.max(Y + 2 * r, L.cy - 0.55 * L.R), hi = Math.max(lo, Math.min(Y + h - 2 * r, L.cy + 0.55 * L.R)), y0 = lo + (hi - lo) * hash01(s + 3), half = w / 2 + r, mx = X + w / 2;
+  const x = mx + dir * (2 * t - 1) * half, y = y0 + dir * (2 * t - 1) * half * Math.tan(a) * 0.6;
+  c.save();
+  c.beginPath(); c.rect(X, Y, w, h); c.clip();
+  const side = Math.min(L.edge[0] ? x - X : 1e9, L.edge[2] ? X + w - x : 1e9, L.edge[1] ? y - Y : 1e9, L.edge[3] ? Y + h - y : 1e9);
+  c.globalAlpha = suStep(0, r * 1.6, side);
+  const body = (bx, by, br) => {
+    const dx = L.cx - bx, dy = L.cy - by, out = suStep(0.92, 1.12, Math.hypot(dx, dy) / L.R), to = Math.atan2(dy, dx);   // out: 0 — на фоне диска, 1 — на фоне неба
+    c.fillStyle = tn ? "#000000" : lvRadial(c, bx - br * 0.2, by - br * 0.3, br * 1.2, [[0, "#1d2634"], [1, "#04060a"]], "#04060a");
+    lvCircle(c, bx, by, br); c.fill();
+    c.lineWidth = Math.min(tn ? 3 : 1.6 * L.k, Math.max(tn ? 2 : 1, br * 0.1));
+    c.strokeStyle = tn ? "#4cc2ff" : `rgba(120,184,255,${(0.6 - 0.4 * out).toFixed(2)})`;                           // воздух планеты
+    if (!tn || out < 0.5) { lvCircle(c, bx, by, br - c.lineWidth / 2); c.stroke(); }
+    if (out > 0.05) {                                                       // над небом её выдаёт серп, освещённый солнцем
+      c.strokeStyle = tn ? "#ffffff" : `rgba(255,240,214,${out.toFixed(2)})`; c.lineWidth *= 1.5;
+      c.beginPath(); c.arc(bx, by, br - c.lineWidth / 2, to - 1.1, to + 1.1); c.stroke();
+    }
+  };
+  const ma = t * Math.PI * 3 + hash01(s + 4) * 6.28, mx1 = x + Math.cos(ma) * r * 2.3, my1 = y + Math.sin(ma) * r * 0.7, mr = Math.max(tn ? 3 : 1.8, r * 0.27), moon = p.planet === "moon";
+  const tiny = () => { c.fillStyle = tn ? "#000000" : "#0a0d14"; lvCircle(c, mx1, my1, mr); c.fill(); };
+  if (moon && Math.sin(ma) < 0) tiny();                                   // луна то за планетой, то перед ней
+  body(x, y, r);
+  if (moon && Math.sin(ma) >= 0) tiny();
+  c.restore();
+}
+/** Падающая звезда: доля пути 0…1 и отрезок, или null. Из двадцати путей — тот, что дольше виден мимо солнца. */
+function suMeteor(W, H, L, p, now) {
+  if (p.meteor === false || (p.bgbright ?? 100) <= 0) return null;
+  const every = Math.max(8, +(p.mevery ?? 45)) * 1000, n = Math.floor(now / every), s = (n % 1e6) * 71 + 700001, t = (now - n * every - hash01(s) * (every - SU_FALL)) / SU_FALL;
+  if (t <= 0 || t >= 1) return null;
+  let best = null, top = -1;
+  for (let i = 0; i < 20; i++) {
+    const q = s + 10 + i * 5, d = hash01(q) < 0.5 ? -1 : 1, a = 0.3 + 0.55 * hash01(q + 1), len = (0.5 + 0.25 * hash01(q + 2)) * Math.min(W, H) * 1.15, x = W * (0.02 + 0.96 * hash01(q + 3)), y = H * (0.02 + 0.5 * hash01(q + 4));
+    const dx = d * Math.cos(a) * len, dy = Math.sin(a) * len;
+    let see = 0;
+    for (let j = 0; j <= 10; j++) { const X = x + (dx * j) / 10, Y = y + (dy * j) / 10; if (X > 4 && X < W - 4 && Y > 4 && Y < H - 4 && Math.hypot(X - L.cx, Y - L.cy) > L.R * 1.12) see++; }
+    if (see > top) { top = see; best = { t, x, y, dx, dy, len }; }
+  }
+  return best;
+}
+function suFall(c, L, m, p, tn) {
+  const b = Math.min(1, Math.sqrt((p.bgbright ?? 100) / 100)), k = L.k, u = 1 - (1 - m.t) ** 1.6, al = suStep(0, 0.12, m.t) * (1 - suStep(0.72, 1, m.t)) * b, tail = (0.5 * (p.mlen ?? 100)) / 100;
+  const at = (q) => [m.x + m.dx * q, m.y + m.dy * q], from = Math.max(0, u - tail), [hx, hy] = at(u), [tx, ty] = at(from);
+  c.save(); c.lineCap = "round"; c.globalAlpha = al;
+  const line = (a, z, col, w) => { const [x0, y0] = at(a), [x1, y1] = at(z); c.strokeStyle = col; c.lineWidth = w; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); };
+  if (tn) {                                                                 // три плоские ступени полного цвета
+    c.globalAlpha = al > 0.15 ? 1 : 0;
+    line(from, u, "#4c7cff", 2); line(from + (u - from) * 0.4, u, "#4cc2ff", 3); line(from + (u - from) * 0.78, u, "#ffffff", 4);
+  } else {
+    line(from, u, lvLinear(c, tx, ty, hx, hy, [[0, "rgba(90,130,255,0)"], [0.5, "rgba(140,186,255,0.6)"], [1, "rgba(255,255,255,1)"]], "#ffffff"), 2.5 * k);
+    c.fillStyle = lvRadial(c, hx, hy, 7 * k, [[0, "rgba(255,255,255,1)"], [0.25, "rgba(200,225,255,0.7)"], [1, "rgba(120,170,255,0)"]], "#ffffff"); lvCircle(c, hx, hy, 7 * k); c.fill();
+  }
+  c.globalAlpha = 1; c.fillStyle = "#000000"; lvCircle(c, L.cx, L.cy, L.R + 0.5); c.fill();   // летит позади солнца
+  c.restore();
+}
+
+// ---------- заставка «Фонарь: один в поле» ----------
+// Маленький фонарь посреди тёмного снежного поля: его свет виден только потому, что сквозь него падает снег.
+// «Один в поле». Предмет — лампа под колпаком и конус снега под ней, самое светлое — колба.
+// Свет — от лампы вниз конусом: снег в воздухе, овал на земле, скамейка, столб; дальше — слабый рассеянный по всему полю.
+// Поверхность — снежное поле (считается по пикселю: рельеф, расстояние до лампы), от неба отделена тоном и полосой леса.
+// Статика — два холста: «ночь» и «под лампой». Кадр — наплыв между ними по уровню света, поэтому моргание ничего не пересчитывает.
+// Единица u = 1 px на 240×240 при приближении 100 %.
+const LC_HD = 1.2;                                                   // крупность колпака
+const LC_DAY = 86400000;
+const LC_HUES = { warm: "#ffb054", sodium: "#ff8418", white: "#ffe9c8", mercury: "#9fe0ff" };
+const LC_COOL = "#a9bfee";
+const lcN = (v, d) => (Number.isFinite(+v) && v !== null && v !== "" ? +v : d);
+const lcPct = (v, d = 100) => lcN(v, d) / 100;
+const lcFrac = (v) => v - Math.floor(v);
+const lcStep = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const lcMul = (h, f) => hex(rgb(h).map((v) => v * f));
+
+/** Плавный шум 0…1 по целой решётке. */
+function lcNoise(x, y, s) {
+  const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  const h = (i, j) => hash01((ix + i) * 7919 + (iy + j) * 104729 + s * 1299709);
+  return lvLerp(lvLerp(h(0, 0), h(1, 0), u), lvLerp(h(0, 1), h(1, 1), u), v);
+}
+/** Гладкая фигура по опорным точкам (Катмулл — Ром отрезками: кривых нет в заглушках тестов). */
+function lcPath(c, pts, closed) {
+  const n = pts.length, at = (i) => (closed ? pts[(i + n) % n] : pts[Math.max(0, Math.min(n - 1, i))]);
+  c.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 0; i < (closed ? n : n - 1); i++) {
+    const a = at(i - 1), b = at(i), d = at(i + 1), e = at(i + 2);
+    for (let j = 1; j <= 5; j++) {
+      const t = j / 5, t2 = t * t, t3 = t2 * t, f = (k) => 0.5 * (2 * b[k] + (d[k] - a[k]) * t + (2 * a[k] - 5 * b[k] + 4 * d[k] - e[k]) * t2 + (3 * b[k] - a[k] - 3 * d[k] + e[k]) * t3);
+      c.lineTo(f(0), f(1));
+    }
+  }
+  if (closed) c.closePath();
+}
+
+// ---------- раскладка ----------
+function lcLayout(W, H, p) {
+  const wide = W > H * 1.2, tn = Math.min(W, H) >= 320, k = Math.min(W, H) / 240, z = clamp(lcPct(p.size), 0.5, 2.5), s = k * z;
+  const place = p.place === "left" || p.place === "right" || p.place === "center" ? p.place : wide ? "right" : "left";
+  const dir = place === "right" ? -1 : 1, reach = 30, hp = (wide ? 120 : 118) * clamp(lcPct(p.tall), 0.6, 1.3);
+  const x0 = place === "center" ? W * 0.5 : place === "left" ? W * (wide ? 0.29 : 0.4) : W * (wide ? 0.69 : 0.6);
+  const hx = lvLerp(x0, W * 0.5, clamp((z - 1) / 1.5) * 0.75);
+  const by = Math.max(H * (wide ? 0.8 : 0.81), 8 * k + (hp + 32) * s), drop = 31, hz = by - drop * s;
+  const tan = 0.42 * clamp(lcPct(p.cone), 0.4, 2), R = 9.5 + hp * tan, ratio = 0.23;
+  return { W, H, wide, tn, k, z, s, dir, reach, hp, hx, hy: by - hp * s, by, hz, drop, px: hx - dir * reach * s, tan, R, ratio, dist: drop / ratio };
+}
+
+// ---------- события: слот n, случай — hash01(n); в сутках целое число слотов, поэтому каждый день в одно и то же время ----------
+// [слот, мс; зерно; сдвиг начала; доля слота, в которой событие может опоздать]: сдвиги разные, чтобы события не шли строем.
+const LC_EV = { blink: [30000, 0x1100, 0, 0], gust: [36000, 0x2200, 7000, 0.5], big: [90000, 0x3300, 31000, 0.5], animal: [96000, 0x4400, 64000, 0.4], far: [72000, 0x5500, 52000, 0.3] };
+function lcSlot(p, kind, now, back = 0) {
+  const ev = clamp(lcPct(p.events), 0, 4);
+  if (ev < 0.04) return null;
+  const [T0, seed, shift, late] = LC_EV[kind], T = T0 / ev, a = now + shift / ev, n = Math.floor(a / T) - back, N = Math.max(8, Math.round(LC_DAY / T)), m = ((n % N) + N) % N;
+  return { T, n, N, m, t: a - n * T - T * late * hash01(seed + m * 13 + 63), r: (i) => hash01(seed + m * 13 + i * 7) };
+}
+// Порыв: скорость — колокол с быстрым набором и длинным хвостом, смещение — его интеграл в замкнутом виде.
+const LC_SK = 0.72;
+const lcGustD = (e) => Math.min(8000, e.T * 0.5);
+const lcGustNet = (m) => { const a = hash01(0x2200 + m * 13), b = hash01(0x2200 + m * 13 + 7); return a < 0.2 ? 0 : (b < 0.24 ? -1 : 1) * (0.55 + 0.75 * hash01(0x2200 + m * 13 + 14)); };
+/** Ветер: d — смещение снега (u) с начала времён, v — скорость сейчас (u/с), g — сила порыва 0…1 со знаком. */
+function lcWind(p, now, mem, dir) {
+  const w = clamp(lcPct(p.wind), 0, 3), sp = clamp(lcPct(p.speed), 0.05, 3), ts = now / 1000, b = w * sp;
+  let d = b * (9 * ts - 5 * 11 * Math.cos(ts / 11) - 4 * 4.3 * Math.cos(ts / 4.3)), v = b * (9 + 5 * Math.sin(ts / 11) + 4 * Math.sin(ts / 4.3)), g = 0;
+  const e = p.gusts === false ? null : lcSlot(p, "gust", now);
+  if (e) {
+    if (mem.lcGN !== e.N) { mem.lcGN = e.N; mem.lcG = new Float64Array(e.N + 1); for (let i = 0; i < e.N; i++) mem.lcG[i + 1] = mem.lcG[i] + lcGustNet(i); }
+    const U = 440 * clamp(lcPct(p.gust), 0, 3) * Math.min(1.5, 0.3 + 0.7 * sp), net = lcGustNet(e.m), D = lcGustD(e), u = clamp(e.t / D), q = Math.pow(u, LC_SK);
+    d += U * (Math.floor(e.n / e.N) * mem.lcG[e.N] + mem.lcG[e.m] + net * (q - Math.sin(LV_TAU * q) / LV_TAU));
+    if (u > 0 && u < 1) { const f = (1 - Math.cos(LV_TAU * q)) * LC_SK * Math.pow(u, LC_SK - 1); v += (U * net * f) / (D / 1000); g = net * f / 2; }
+  }
+  return { d: d * dir, v: v * dir, g: g * dir, e };
+}
+// Моргания: [мс, уровень]. Провалы длиннее 240 мс, чтобы их поймал и кадр раз в 200 мс; не чаще двух в секунду.
+const LC_BLINK = [
+  [[0, 1], [50, 0.3], [310, 0.22], [360, 1], [800, 1], [850, 0.4], [1110, 0.35], [1160, 1]],
+  [[0, 1], [600, 0.5], [1100, 0.62], [2100, 0.42], [2900, 1]],
+  [[0, 1], [60, 0.03], [1900, 0], [1950, 0.75], [2250, 0.7], [2300, 0.04], [2900, 0.04], [2950, 0.8], [3500, 1]],
+  [[0, 1], [60, 0.35], [330, 0.35], [380, 0.9], [760, 0.9], [810, 0], [6200, 0], [6400, 0.16], [7600, 0.3], [9400, 0.75], [10600, 1]],
+];
+function lcKeys(ks, t) {
+  if (t <= 0 || t >= ks[ks.length - 1][0]) return 1;
+  let i = 1; while (ks[i][0] < t) i++;
+  return lvLerp(ks[i - 1][1], ks[i][1], (t - ks[i - 1][0]) / (ks[i][0] - ks[i - 1][0]));
+}
+function lcLevel(p, now) {
+  if (p.blink === false) return 1;
+  let l = 1;
+  const b = lcSlot(p, "blink", now);
+  if (b && b.r(0) < 0.62) { const kd = b.r(1), ks = LC_BLINK[kd < 0.45 ? 0 : kd < 0.72 ? 1 : kd < 0.94 ? 2 : 3], len = ks[ks.length - 1][0]; l = Math.min(l, lcKeys(ks, b.t - b.r(2) * Math.max(0, b.T - len))); }
+  const g = p.gusts === false ? null : lcSlot(p, "gust", now);       // сильный порыв качает провода — лампа мигает на его пике
+  if (g && Math.abs(lcGustNet(g.m)) > 0.85) l = Math.min(l, lcKeys(LC_BLINK[0], g.t - lcGustD(g) * 0.36));
+  return l;
+}
+
+// ---------- статика ----------
+const LC_BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 2);   // 0…8 — один уровень RGB555
+/** Освещённость поля: рельеф + лампа. На TN — плавный спад мелким узором 4×4 или, по настройке, плоские ступени в форме самого света. */
+function lcGround(a, b, L, p, lamp, bright) {
+  const { W, H, s, hp, R, tn } = L, gr = clamp(lcPct(p.ground), 0, 2), rel = clamp(lcPct(p.relief), 0, 2), spill = clamp(lcPct(p.spill), 0, 2), flat = tn && p.tone === "flat", soft = tn && !flat;
+  const y0 = Math.max(0, Math.floor(L.hz - 7 * s)), h = H - y0;
+  if (h <= 0) return;
+  const A = a.getImageData(0, y0, W, h), B = b.getImageData(0, y0, W, h), hgt = new Float32Array((W + 1) * (h + 1)), zz = new Float32Array(h + 1), hill = new Float32Array(W + 1);
+  for (let x = 0; x <= W; x++) hill[x] = (lcNoise((x - L.hx) / (62 * s) + 40, 3, 5) * 5 + 0.5) * s;
+  const bxw = -L.dir * L.reach;                                      // основание столба: у него надут сугроб
+  for (let j = 0; j <= h; j++) {
+    const z = L.drop / Math.max(0.9, (y0 + j - L.hz) / s + 1.2); zz[j] = z;
+    const fade = 1 / (1 + (z / 2.6) ** 2);
+    for (let x = 0; x <= W; x++) {
+      const X = ((x - L.hx) / s) * z, Z = z * L.dist;
+      const m1 = Math.exp(-(((X - bxw) / 15) ** 2) - ((Z - L.dist - 2) / 20) ** 2) * 5;
+      hgt[j * (W + 1) + x] = rel * (lcNoise(X / 74 + 9, Z / 96, 1) * 15 + lcNoise(X / 27, Z / 44, 2) * 4.2 * fade + (flat ? 0 : lcNoise(X / 8, Z / 13, 3) * 0.7 * fade * fade)) + m1;
+    }
+  }
+  const far = tn ? [32, 44, 84] : [36, 48, 84], near = tn ? [8, 14, 36] : [11, 15, 32], lc = rgb(lamp), wh = [255, 246, 226];
+  for (let j = 0; j < h; j++) {
+    const y = y0 + j, z = zz[j], Z = z * L.dist, dz = Z - L.dist, dzz = Math.max(0.5, (zz[j] - zz[j + 1]) * L.dist);
+    for (let x = 0; x < W; x++) {
+      const top = L.hz - hill[x], cov = tn ? (y >= top ? 1 : 0) : clamp(y + 1 - top);
+      if (cov <= 0) continue;
+      const i = j * (W + 1) + x, X = ((x - L.hx) / s) * z, sx = (hgt[i + 1] - hgt[i]) * s / z, sz = y > L.hz + s ? (hgt[i] - hgt[i + W + 1]) / dzz : 0;
+      const rr = Math.hypot(X, dz), q = hp / Math.hypot(rr, hp), slope = clamp(1 + (sx * X + sz * dz) / hp * 1.5 + sz * 0.6, 0.3, 1.5);
+      const core = lcStep(R * 1.1, R * 0.8, rr) * (0.72 + 0.28 * q) * (1 - 0.3 * Math.min(1, rr / R) ** 2);
+      let I = (core * q ** 1.5 * 0.98 + spill * 0.2 * q ** 1.8) * slope * bright;
+      let n = clamp((1 - lcStep(0, 60, (y - L.hz) / L.k)) * 0.95 + (sx * L.dir * 0.9 + sz * 0.6) * (tn ? 0.75 / (1 + (z / 3) ** 2) : 0.75) + 0.05, 0, 1.15);
+      if (flat) {                                                     // TN: ступени одного тёплого тона — эллипсы, вытянутые вдоль поля; край чуть по волнам снега
+        const e = (Math.hypot(X * 0.86, dz) / R) * (1 + (lcNoise(X / 52 + 5, Z / 17, 6) - 0.5) * 0.42 * lcStep(0.95, 1.5, rr / R)), t = spill;
+        I = (e < 0.74 ? 1.02 : e < 0.91 ? 0.84 : e < 1.02 ? 0.56 : e < 1.2 ? 0.31 * t : e < 1.52 ? 0.17 * t : 0) * bright;
+        n = Math.round(clamp(1 - lcStep(0, 60, (y - L.hz) / L.k) + (sx * L.dir * 0.9 + sz * 0.6) * 0.5 / (1 + (z / 3) ** 2), 0, 1) * 3) / 3; if (e < 2.3 && bright > 0.2) n = Math.max(n, 1 / 3);
+      }
+      const o = (j * W + x) * 4, w = clamp((I - 0.66) * 0.85, 0, 0.6), g = Math.min(1.05, I);
+      for (let c = 0; c < 3; c++) {
+        const am = (near[c] + (far[c] - near[c]) * n) * gr;
+        const un = A.data[o + c], ub = B.data[o + c];
+        A.data[o + c] = lvLerp(un, am, cov); B.data[o + c] = lvLerp(ub, am * (1 - 0.85 * lcStep(0.04, flat ? 0.3 : 0.6, I)) + (lc[c] * (1 - w) + wh[c] * w) * g, cov);
+      }
+      if (soft) { const t = LC_BAYER[(y & 3) * 4 + (x & 3)]; for (let c = 0; c < 3; c++) { A.data[o + c] = Math.min(255, A.data[o + c] + t) & 0xf8; B.data[o + c] = Math.min(255, B.data[o + c] + t) & 0xf8; } }
+      A.data[o + 3] = B.data[o + 3] = 255;
+    }
+  }
+  a.putImageData(A, 0, y0); b.putImageData(B, 0, y0);
+}
+/** Свет в воздухе: конус от кромки колпака. */
+function lcHaze(b, L, p, lamp, bright) {
+  const { W, H, s, tn } = L, f = clamp(lcPct(p.haze), 0, 2) * bright, sp = clamp(lcPct(p.spill), 0, 2) * bright;
+  if (f <= 0 && sp <= 0) return;
+  const im = b.getImageData(0, 0, W, H), lc = rgb(lamp), ry = L.R * L.ratio;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const X = (x + 0.5 - L.hx) / s, Y = (y + 0.5 - L.hy) / s;
+    let I = 0;
+    if (Y > 0 && Y < L.hp + ry) {
+      const low = Math.max(0, Y - L.hp), r = (9.5 + Math.min(Y, L.hp) * L.tan) * (low ? Math.sqrt(Math.max(0, 1 - (low / ry) ** 2)) : 1), e = r > 0.5 ? Math.abs(X) / r : 9;
+      if (e < 1.03) I = f * lcStep(1.02, tn ? 0.98 : 0.86, e) * (0.5 + 0.5 * Math.sqrt(Math.max(0, 1 - e * e))) * (0.1 + 0.5 / (1 + (Y / 30) ** 1.5)) * (1 - 0.75 * lcStep(L.hp * 0.7, L.hp + ry, Y));
+    }
+    if (!tn) I += sp * 0.2 / (1 + (X * X + Y * Y * (Y < 0 ? 1.8 : 0.7)) / 620);
+    else if (I > 0) {                                                // TN: одна слабая ступень и не поверх поля — свет держат сами снежинки
+      const e = Math.abs(X) / (9.5 + Math.min(Y, L.hp) * L.tan), v = Y / L.hp;
+      I = y < L.hz - 6 * s && e < 1 && v < 1 ? f * 0.07 : 0;
+    }
+    if (I < 0.004) continue;
+    const o = (y * W + x) * 4;
+    for (let c = 0; c < 3; c++) im.data[o + c] += lc[c] * I;
+    im.data[o + 3] = 255;
+  }
+  b.putImageData(im, 0, 0);
+}
+function lcSky(c, L, p) {
+  const { W, H, s, tn, hz } = L, f = clamp(lcPct(p.sky), 0, 2), col = (r, g, b) => hex([r * f, g * f, b * f]);
+  c.fillStyle = "#000000"; c.fillRect(0, 0, W, H);
+  if (!tn) {                                                         // TN: чистое чёрное небо без полос; заснеженный лес чуть светлее него
+    c.fillStyle = lvLinear(c, 0, 0, 0, Math.max(1, hz), [[0, col(0, 0, 3)], [0.5, col(2, 3, 9)], [1, col(14, 19, 38)]], col(2, 3, 9)); c.fillRect(0, 0, W, H); }
+  for (let row = 0; row < 2; row++) {                                // лес: дальний ряд бледнее, ближний темнее
+    c.fillStyle = row ? (tn ? lv565(col(8, 16, 40)) : col(3, 4, 10)) : tn ? lv565(col(0, 8, 24)) : col(7, 9, 21);
+    c.beginPath(); c.moveTo(-2, H);
+    const st = (row ? 5 : 4.2) * s;
+    for (let i = Math.floor(-L.hx / st) - 1; L.hx + i * st < W + st; i++) {
+      const x = L.hx + i * st, m = lcNoise(i / 9 + row * 50, 1, 8 + row), gap = row && m < 0.42 ? 0.25 : 1, hh = (row ? 3 + 13 * m : 8 + 9 * m) * gap * (0.6 + 0.6 * hash01(i * 31 + row * 977)) * s, g = hz - 1 * s;
+      c.lineTo(x - st * 0.55, g - hh * 0.25); c.lineTo(x - st * 0.3, g - hh * 0.55); c.lineTo(x, g - hh); c.lineTo(x + st * 0.3, g - hh * 0.5); 
+    }
+    c.lineTo(W + 2, H); c.closePath(); c.fill();
+  }
+}
+/** Столб, шея, колпак, скамейка. lit = null — ночной вид, иначе цвет добавки от лампы. */
+function lcThings(c, L, p, lit, bright) {
+  const { s, hx, hy, by, dir, tn } = L, X = (u) => hx + dir * u * s, Y = (u) => hy + u * s, G = (u) => by + u * s, gr = clamp(lcPct(p.ground), 0, 2);
+  const col = (night, lamp) => (lit ? hex(rgb(lit).map((v, i) => v * Math.min(1.1, lamp * bright) + rgb(night)[i] * (tn ? lvLerp(1, 0.4, Math.min(1, bright)) : 1) * (1 - 0.7 * clamp(lamp * bright)))) : night), lw = (u, m = tn ? 2 : 1) => Math.max(m, u * s);
+  const line = (pts, w, st, cap = "round") => { c.strokeStyle = st; c.lineWidth = w; c.lineCap = cap; c.lineJoin = "round"; c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.stroke(); };
+  const poly = (pts, f) => { c.fillStyle = f; c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); c.fill(); };
+  const P = -L.reach, arc = [], n = 16;
+  for (let i = 0; i <= n; i++) { const a = Math.PI * (1 - i / n); arc.push([X(P / 2 + (-P / 2) * Math.cos(a)), Y(-15 - 13 * Math.sin(a))]); }
+  // скамейка — под лампой, чуть позади оси света
+  if (p.bench !== false) {
+    const bl = 35, b0 = -9, q = (u, v, d = 0) => [X(b0 + u * bl + d * 0.9), G(v - u * 2.2 - d * 0.75)];   // u — вдоль, v — высота, d — вглубь
+    const wood = (i) => col(tn ? "#34406c" : "#141a2c", i), snow0 = lcMul(tn ? "#4a5a90" : "#42527e", gr), snow = (i) => (lit ? lcTop(lcGlow(lit, i * bright), lcMul(snow0, 1 - 0.5 * Math.min(1, bright))) : snow0);
+    for (const u of [0.06, 0.94]) { line([q(u, 1, 6), q(u, -15.5, 6)], lw(1.7), wood(0.2)); line([q(u, 2.4), q(u, -5)], lw(1.7), wood(0.16)); line([q(u, -5.2), q(u, -5.2, 6)], lw(1.5), wood(0.3)); }
+    poly([q(0, -5.4), q(1, -5.4), q(1, -5.4, 6), q(0, -5.4, 6)], wood(0.3));
+    line([q(-0.02, -9.2, 6), q(1.02, -9.2, 6)], lw(2), wood(0.44)); line([q(-0.02, -13.2, 6), q(1.02, -13.2, 6)], lw(2.2), wood(0.52));
+    line([q(-0.02, -4.6), q(1.02, -4.6)], lw(1.6), wood(0.34));
+    poly([q(0, -6), q(0.5, -6.5), q(1, -6), q(1, -8, 5.6), q(0.5, -8.7, 5.6), q(0, -8, 5.6)], snow(0.98));     // снежная подушка
+    line([q(0, -15, 6), q(0.5, -15.5, 6), q(1, -15, 6)], lw(2.3), snow(0.86));
+  }
+  // столб: снизу толще; со стороны лампы — светлая грань
+  const dark = tn ? "#283458" : "#161c2e", base = [X(P), G(0.5)], mid = [X(P), G(-34)], top = [X(P), Y(-15)];
+  line([base, mid], lw(4.2), col(dark, 0.1), "butt"); line([mid, top, ...arc], lw(2.7), col(dark, 0.1), "butt");
+  const e = (u) => u * s, rim = (y) => X(P) + dir * y;
+  if (lit) {
+    const seg = 12;
+    for (let i = 0; i < seg; i++) {                                  // грань ярче у лампы и у освещённой земли
+      const t0 = i / seg, t1 = (i + 1) / seg, ya = lvLerp(base[1], top[1], t0), yb = lvLerp(base[1], top[1], t1), v = 0.34 + 0.34 * Math.pow(Math.abs(t0 - 0.45) / 0.55, 1.3), low = ya > mid[1];
+      line([[rim(e(low ? 1.3 : 0.75)), ya], [rim(e(low ? 1.3 : 0.75)), yb]], lw(1.3), col(dark, tn ? Math.round(v * 5) / 5 + 0.1 : v), "butt");
+    }
+    line(arc.slice(1).map(([x, y]) => [x, y + e(0.7)]), lw(1.2), col(dark, 0.46), "butt");
+  }
+  line(arc.slice(1, 13).map(([x, y]) => [x, y - e(1.6)]), lw(1.7), lit ? col(dark, 0.12) : tn ? "#6078c0" : "#6f82b0");     // снег на шее
+  const mound0 = lcMul("#3c4b76", gr), moundC = lit ? lcTop(lcGlow(lit, 0.6 * bright), lcMul(mound0, 1 - 0.7 * Math.min(1, bright))) : mound0;
+  c.fillStyle = moundC; c.beginPath(); lcPath(c, [[X(P - 8), G(2.2)], [X(P - 4), G(0)], [X(P), G(-1.8)], [X(P + 4), G(-0.6)], [X(P + 9), G(2.2)], [X(P), G(3)]], true); c.fill();
+  // колпак
+  { const X = (u) => hx + dir * u * s * LC_HD, Y = (u) => hy + u * s * LC_HD;
+  line([[X(0), Y(-16)], [X(0), Y(-10)]], lw(2.6), col(dark, 0.12), "butt");
+  poly([[X(-2.6), Y(-12)], [X(2.6), Y(-12)], [X(3.8), Y(-8.5)], [X(7.4), Y(-4.8)], [X(10.6), Y(-1.2)], [X(10.6), Y(0.4)], [X(-10.6), Y(0.4)], [X(-10.6), Y(-1.2)], [X(-7.4), Y(-4.8)], [X(-3.8), Y(-8.5)]], col(tn ? "#182038" : "#1a2136", 0.09));
+  if (lit) line([[X(-9.8), Y(0.2)], [X(9.8), Y(0.2)]], lw(1.3), col(dark, 0.95), "butt"); }
+}
+const lcGlow = (lit, i) => { const w = clamp((i - 0.55) * 1.1, 0, 0.6); return hex(rgb(lit).map((v, c) => (v * (1 - w) + [255, 246, 226][c] * w) * Math.min(1.05, i))); };
+const lcTop = (a, b) => { const y = rgb(b); return hex(rgb(a).map((v, i) => Math.max(v, y[i]))); };
+/** Тени на освещённом снегу: столб и скамейка. Рисуются чёрным по «добавке от лампы». */
+function lcShade(b, L, p, bright) {
+  const { s, hx, by, dir, tn } = L, X = (u) => hx + dir * u * s, G = (u) => by + u * s;
+  const blob = (pts, a) => { b.fillStyle = `rgba(${tn ? "84,50,20" : "30,26,44"},${a})`; b.beginPath(); lcPath(b, pts.map(([x, y]) => [X(x), G(y)]), true); b.fill(); };
+  for (let i = tn ? 1 : 3; i > 0; i--) {
+    const o = (i - 1) * 0.7, a = (tn ? 0.62 : 0.32) * Math.min(1, bright * 1.5);
+    if (p.bench !== false) blob([[-12 - o, 1.5], [-4, 3.4 + o], [16, 3.2 + o], [36 + o, 1.2 + o], [42 + o, -3], [34, -5.4 - o], [8, -3.4 - o], [-8, -1 - o]], a);
+    blob([[-L.reach + 1, 1.4 + o * 0.5], [-L.reach - 20, 2.8 + o], [-L.reach - 46 - o * 3, 3.6], [-L.reach - 20, 1.2 - o], [-L.reach + 1, -0.6 - o * 0.5]], a * 0.9);
+  }
+}
+function lcStatic(mem, L, p, lamp, bright) {
+  const { W, H } = L, key = [W, H, L.z, p.tall, p.place, p.cone, p.haze, p.spill, p.ground, p.sky, p.relief, p.tone, p.bench, lamp, bright, lv565("#4488cc")].join();
+  if (mem.lcKey === key) return;
+  mem.lcKey = key;
+  const mk = () => new OffscreenCanvas(W, H), cx = (o) => o.getContext("2d", { willReadFrequently: true });
+  mem.lcA = mk(); mem.lcB = mk(); mem.lcFA = mk(); mem.lcFB = mk();
+  const a = cx(mem.lcA), b = cx(mem.lcB);
+  lcSky(a, L, p); b.drawImage(mem.lcA, 0, 0);
+  lcGround(a, b, L, p, lamp, bright); lcShade(b, L, p, bright); lcHaze(b, L, p, lamp, bright);
+  lcThings(cx(mem.lcFA), L, p, null, 1); lcThings(cx(mem.lcFB), L, p, lamp, bright);
+  const r = Math.ceil(9 * L.s) + 2, o = new OffscreenCanvas(r * 2, r * 2), oc = o.getContext("2d");                          // мягкое ближнее хлопье
+  oc.fillStyle = lvRadial(oc, r, r, r, [[0, "rgba(178,198,240,0.36)"], [0.6, "rgba(178,198,240,0.26)"], [1, "rgba(190,208,245,0)"]], "#ffffff"); oc.fillRect(0, 0, r * 2, r * 2);
+  mem.lcDot = o;
+}
+
+// ---------- снег ----------
+/** Ведро яркости 0…5 и цвета вёдер. На TN — чистые цвета, дальний снег мельче и реже. */
+function lcPalette(L, lamp, p) {
+  const dim = clamp(lcPct(p.cool), 0, 2), C = LC_COOL;
+  if (L.tn) return [lcMul("#8898d0", Math.min(1.2, 0.3 + 0.7 * dim)), mix("#b8c6ff", lamp, 0.14), mix("#e0d8e0", lamp, 0.5), vivid(lamp), mix(vivid(lamp), "#ffffff", 0.3), mix(vivid(lamp), "#fffaf0", 0.68)].map((c) => exact565(c));
+  return [rgba(C, Math.min(1, 0.42 * dim)), rgba(mix(C, lamp, 0.4), Math.min(1, 0.5 * (0.4 + 0.6 * dim))), rgba(mix(C, lamp, 0.75), 0.6), rgba(lamp, 0.78), rgba(mix(lamp, "#ffffff", 0.22), 0.94), mix(lamp, "#fffaf0", 0.6)];
+}
+const LC_CUT = [0.07, 0.15, 0.29, 0.5, 0.76];
+const lcBucket = (I) => { let i = 0; while (i < 5 && I > LC_CUT[i]) i++; return i; };
+/** Свет лампы в точке воздуха (u от лампы): внутри конуса — ярко и с чётким краем, снаружи — слабый рассеянный. */
+function lcAir(L, x, y, dz) {
+  const out = 0.42 / (1 + (x * x + y * y * (y < 0 ? 2.2 : 1)) / 1500);
+  if (y <= 0) return [out * 0.8, 0];
+  const r = (9.5 + y * L.tan) * Math.sqrt(1 - dz * dz), inn = lcStep(1.05, 0.93, Math.abs(x) / r);
+  return [Math.max(out, inn * (0.36 + 0.66 / (1 + (y / 70) ** 2))), inn];
+}
+/** Слои (cone — плотный снег луча: живёт в полосе шириной с луч, заворот полосы всегда в тени): n на 57600 u², v — скорость, u/с, w — ширина, u, par — доля ветра, g0…g1 — где хлопья ложатся (0 — горизонт, 1 — низ экрана). */
+const LC_LAYERS = {
+  far: { n: 620, v: [13, 20], w: [1, 1.3], par: 0.5, s: 11 },
+  beam: { n: 1250, v: [22, 36], w: [1.2, 2.1], par: 1, s: 23 },
+  cone: { n: 460, v: [24, 40], w: [1, 1.9], par: 1, s: 71 },
+  field: { n: 190, v: [34, 52], w: [1.5, 2.5], par: 1.35, s: 37 },
+  near: { n: 20, v: [66, 96], w: [2.9, 4.4], par: 2.1, s: 53 },
+};
+function lcFlakes(c, L, p, G, name, half) {
+  const { W, H, s, tn } = L, Q = LC_LAYERS[name], z = L.z, zs = Math.pow(z, 0.75), only = p.area === "lamp", more = clamp(lcPct(p.beam), 0, 3);
+  const cone = name === "cone", beam = cone || name === "beam", dens = clamp(lcPct(p.amount), 0, 3) * (G.red ? 0.5 : 1) * (beam ? 1 : 1);
+  const N = Math.round(cone ? Q.n * (tn ? 1.7 : 1) * dens * more : (Q.n * dens * ((W * H) / (L.k * L.k * 57600))) / Math.pow(z, beam ? 0.35 : 0.5)), u = L.k * zs;   // u — крупность хлопьев
+  const sp = clamp(lcPct(p.speed), 0.05, 3), vs = L.k * Math.pow(z, 0.8) * sp, Wx = cone ? L.R * 2.3 * s : W + 44 * s, size = clamp(lcPct(p.flake), 0.4, 3), lenK = clamp(lcPct(p.trail), 0, 2);
+  const bins = G.bins; for (const b of bins) b.length = 0;
+  const hx = L.hx, hy = L.hy, vx = G.w.v * Q.par * L.k * Math.pow(z, 0.8), disp = G.w.d * Q.par * L.k * Math.pow(z, 0.8), ts = G.ts, floorB = Math.min(H + 12 * s, L.by);
+  for (let i = half ?? 0; i < N; i += half === undefined ? 1 : 2) {
+    const q = i * 6 + Q.s * 100003, r0 = hash01(q), r1 = hash01(q + 1), r2 = hash01(q + 2), r3 = hash01(q + 3), r4 = hash01(q + 4);
+    const dz = beam ? (r3 - 0.5) * 1.5 : 0;
+    let gy = name === "far" ? L.hz + (2 + r3 * 12) * s : beam ? L.by - dz * L.R * L.ratio * s : name === "field" ? lvLerp(L.by + 2 * s, H + 10 * s, r3) : H + 14 * s;
+    gy = Math.min(gy, H + 14 * s);
+    const v = lvLerp(Q.v[0], Q.v[1], r2) * vs, top = -12 * s, span = gy - top, y = top + lcFrac(r1 + (ts * v) / span) * span;
+    const sw = (2 + 3 * r4) * s * (name === "far" ? 0.5 : 1), om = (0.7 + r4) * Math.min(1.5, 0.3 + 0.7 * sp), ph = r0 * 40 + ts * om;
+    const x = lcFrac(r0 + disp / Wx) * Wx + (cone ? hx - Wx / 2 : sw * Math.sin(ph) - 22 * s), xv = vx + sw * om * Math.cos(ph);
+    if (x < -10 * s || x > W + 10 * s) continue;
+    const ux = (x - hx) / s, uy = (y - hy) / s;
+    let [I, inn] = lcAir(L, ux, uy, dz);
+    if (!beam) { I = Math.min(I, (name === "near" ? 0.2 : 0.36) / (1 + (ux * ux + uy * uy) / (name === "field" ? 9000 : 2600))); inn = 0; }
+    I *= G.lv;
+    if (only && (inn < 0.05 || name !== "beam") && I < 0.13) continue;
+    if (cone) { if (inn < 0.12 || r4 > G.lv * 2.2) continue; } else if (beam) { const keep = inn > 0.5 ? 0.3 * Math.min(1, more) : 0.13 + I * 0.7; if (r4 > keep) continue; }
+    if (half === 1 && Math.abs(ux) < 8 && uy > -1 && uy < 9) continue;                  // колбу снег не перечёркивает
+    if (tn && !beam && I < 0.07 && r4 > 0.8) continue;
+    let b = lcBucket(I * (0.72 + 0.56 * r2));
+    const big = beam && inn > 0.5 ? 1.12 : 1;
+    const wd = Math.max(tn ? 2 : 1.05, (cone ? 0.5 + 0.5 * inn : 1) * lvLerp(Q.w[0], Q.w[1], r3 * 0.5 + r4 * 0.5) * u * size * big), wc = Math.min(5, Math.max(0, Math.round(wd * 2) - 2));
+    const sl = Math.hypot(xv, v) || 1, len = Math.max(tn ? (wc > 2 ? wd * 0.5 : wd) : wd * 0.6, Math.min(14 * s, sl * G.exp * lenK - (tn && wc > 2 ? wd : 0))), ex = (xv / sl) * len * 0.5, ey = (v / sl) * len * 0.5;
+    const yy = Math.min(y + ey, gy);
+    if (name === "near" && G.dot && r4 < 0.45 * Math.min(1, G.blur)) { G.soft.push(x, y, wd * (1.3 + r2 * 1.1) * Math.max(0.6, Math.min(1.8, G.blur)), I); continue; }
+    bins[b * 6 + wc].push(x - ex, y - ey, x + ex, yy);
+  }
+  lcStrokes(c, name === "far" ? { ...G, pal: [G.palFar, ...G.pal.slice(1)] } : G, tn);
+}
+function lcStrokes(c, G, tn) {
+  c.lineCap = tn ? "butt" : "round";
+  for (let b = 0; b < 6; b++) for (let w = 0; w < 6; w++) {
+    const a = G.bins[b * 6 + w]; if (!a.length) continue;
+    c.strokeStyle = G.pal[b]; c.lineWidth = (w + 2) / 2;
+    if (tn) { c.lineWidth = Math.max(2, Math.round(c.lineWidth)); c.lineCap = w > 2 ? "round" : "butt"; }
+    c.beginPath(); for (let i = 0; i < a.length; i += 4) { c.moveTo(a[i], a[i + 1]); c.lineTo(a[i + 2], a[i + 3] + 0.01); } c.stroke();
+  }
+}
+/** Свет лампы на земле в точке экрана. */
+function lcPool(L, x, y) { const X = (x - L.hx) / L.s, Y = (y - L.by) / L.s / L.ratio, r = Math.hypot(X, Y); return lcStep(L.R * 1.12, L.R * 0.72, r) * 0.8 + 0.18 / (1 + (r / 90) ** 2); }
+/** Позёмка: струи снега бегут над полем, пока дует. */
+function lcDrift(c, L, p, G) {
+  const g = Math.abs(G.w.g), amp = lcStep(0.12, 0.6, g);
+  if (amp <= 0 || L.hz > L.H) return;
+  const { W, H, s, tn } = L, N = Math.round((tn ? 74 : 52) * clamp(lcPct(p.gust), 0.3, 1.6)), Wx = W + 120 * s, bins = G.bins; for (const b of bins) b.length = 0;
+  const bot = Math.min(H, L.by + 34 * s), sg = Math.sign(G.w.v) || 1;
+  for (let i = 0; i < N; i++) {
+    const a = hash01(i * 5 + 70001), b = hash01(i * 5 + 70002), d = hash01(i * 5 + 70003); if (d > amp) continue;
+    const q = b * b, y = lvLerp(L.hz + 5 * s, bot, q), sp = 0.75 + 1.1 * q, x = lcFrac(a + (G.w.d * sp * s) / Wx) * Wx - 60 * s;
+    const len = Math.min(30, 8 + Math.abs(G.w.v) * 0.09) * (0.5 + 0.8 * sp) * s * (0.5 + 0.5 * amp) * (0.6 + hash01(i * 5 + 70004)), n = 4, I = lcPool(L, x, y) * G.lv, bk = Math.max(0, Math.min(4, lcBucket(I * 0.7))), w = tn ? 2 : Math.round((0.9 + q * 1.2) * L.k * 2) / 2, wc = Math.min(5, Math.max(0, Math.round(w * 2) - 2));
+    for (let j = 0; j < n; j++) {
+      const xa = x - sg * len * (j / n), xb = x - sg * len * ((j + 1) / n), f = (xx) => y + Math.sin(xx / (17 * s) + a * 20) * 1.5 * s - Math.abs(xx - x) * 0.03;
+      bins[bk * 6 + wc].push(xa, f(xa), xb, f(xb));
+    }
+  }
+  lcStrokes(c, { ...G }, tn);
+}
+/** Крупные хлопья: входят сверху и уходят вниз, без заворота. */
+function lcBig(c, L, p, G, now) {
+  const e = p.big === false ? null : lcSlot(p, "big", now);
+  if (!e || e.r(0) > 0.75) return;
+  const { W, H, s, tn } = L, sp = clamp(lcPct(p.speed), 0.2, 3), N = Math.round(L.wide ? 40 : 26), bins = G.bins, t = (e.t - 1500) / 1000; for (const b of bins) b.length = 0;
+  for (let i = 0; i < N; i++) {
+    const a = hash01(i * 4 + e.m * 97 + 81001), b = hash01(i * 4 + e.m * 97 + 81002), d = hash01(i * 4 + e.m * 97 + 81003), v = (30 + 16 * b) * sp * L.k * Math.pow(L.z, 0.8), tt = t - d * 9;
+    if (tt < 0) continue;
+    const gy = i % 2 ? L.by + (b - 0.5) * 8 * s : lvLerp(L.by, H + 12 * s, b), y = -8 * s + tt * v; if (y > gy) continue;
+    const x = a * W + Math.sin(tt * (1.3 + b) + a * 9) * (7 + 5 * b) * s + tt * 5 * s * (G.w.v > 0 ? 1 : -1), dz = (b - 0.5) * 1.3;
+    const [I] = lcAir(L, (x - L.hx) / s, (y - L.hy) / s, dz), r = (2 + 1.5 * d) * L.k * Math.pow(L.z, 0.7) * clamp(lcPct(p.flake), 0.6, 2), k = Math.max(1, lcBucket(I * G.lv)), rot = tt * (1 + b) + a * 6;
+    c.fillStyle = k < 3 ? (tn ? "#dce4ff" : rgba("#c8d6fa", 0.72)) : G.pal[k];
+    { c.beginPath(); for (let j = 0; j < 3; j++) { const an = rot + j * 2.1, rr = r * (0.62 + 0.14 * j), xx = x + Math.cos(an) * r * 0.45, yy = y + Math.sin(an) * r * 0.4; c.moveTo(xx + rr, yy); c.arc(xx, yy, rr, 0, LV_TAU); } c.fill(); }
+  }
+}
+
+// ---------- снег на колпаке ----------
+/** Когда с колпака в последний раз съехал снег: мс назад и сила ветра; null — давно. */
+function lcSlide(p, now) {
+  if (p.slide === false || p.gusts === false) return null;
+  for (let b = 0; b < 12; b++) {
+    const e = lcSlot(p, "gust", now, b); if (!e || (b && e.t > 80000 + e.T)) return null;
+    const t = e.t - lcGustD(e) * 0.5;
+    if (Math.abs(lcGustNet(e.m)) > 0.7 && e.r(5) < 0.75 && t >= 0) return { t, sg: Math.sign(lcGustNet(e.m)) * 1, m: e.m };
+  }
+  return null;
+}
+function lcCap(c, L, p, G, now) {
+  const { s, hx, hy, tn } = L, sl = lcSlide(p, now), full = clamp(lcPct(p.cap), 0, 2), h = (sl ? 0.22 + 0.78 * clamp(sl.t / 70000) : 1) * full * 5.8;
+  const X = (u) => hx + u * s * LC_HD, Y = (u) => hy + u * s * LC_HD, dirt = G.lv;
+  if (h > 0.3) {
+    const bell = [[-10.4, -1.6], [-7.2, -5.2], [-3.6, -9], [0, -11.6], [3.6, -9], [7.2, -5.2], [10.4, -1.6]], up = [[10.9, -2.6 - h * 0.25], [8.2, -5.6 - h * 0.72], [4.4, -9.4 - h * 0.8], [0, -12 - h * 0.62], [-4.4, -9.4 - h * 0.8], [-8.2, -5.6 - h * 0.72], [-10.9, -2.6 - h * 0.25]];
+    c.fillStyle = tn ? exact565(mix("#7088d0", G.lamp, 0.25 * Math.min(1, dirt))) : mix("#6f83b4", G.lamp, 0.3 * Math.min(1, dirt));
+    c.beginPath(); lcPath(c, [...bell, ...up].map(([x, y]) => [X(x), Y(y)]), true); c.fill();
+    c.strokeStyle = tn ? "#c8d8ff" : "#a8b9e0"; c.lineWidth = Math.max(tn ? 2 : 1, 1.1 * s); c.lineCap = "round";            // верхняя кромка светлее
+    c.beginPath(); lcPath(c, up.slice(1, 6).map(([x, y]) => [X(x), Y(y + 0.6)]), false); c.stroke();
+  }
+  if (sl && sl.t < 3200 && full > 0) {                              // съехавший ком рассыпается в луче
+    const n = 34, bins = G.bins; for (const b of bins) b.length = 0;
+    for (let i = 0; i < n; i++) {
+      const a = hash01(i * 3 + 90001), b = hash01(i * 3 + 90002), d = hash01(i * 3 + 90003), t = sl.t / 1000 - d * 0.5; if (t < 0) continue;
+      const vt = 46 + 60 * b, y = -2 + vt * (t - (1 - Math.exp(-t * 2.4)) / 2.4) * 1.15, x = G.sg * (8 + 4 * a + (10 + 26 * (1 - b)) * t * 0.8) + (a - 0.5) * 8; if (y > L.hp + 4) continue;
+      const [I] = lcAir(L, x, y, 0), w = (b > 0.75 ? 2.6 : 1.5) * L.k * Math.pow(L.z, 0.75), vy = vt * (1 - Math.exp(-t * 2.4)) * s * G.exp * 0.5;
+      bins[lcBucket(Math.max(0.3, I) * G.lv) * 6 + Math.min(5, Math.max(0, Math.round(Math.max(tn ? 2 : 1, w) * 2) - 2))].push(X(x), Y(y), X(x) + G.sg * 2 * s, Y(y) + vy);
+    }
+    lcStrokes(c, G, tn);
+  }
+}
+
+// ---------- зверь и следы ----------
+/** Ход: идёт к свету, замирает под лампой, уходит. d — пройдено (u), at(d) — когда там был. */
+function lcWalk(p, L, now, back) {
+  if (p.animal === "no") return null;
+  const e = lcSlot(p, "animal", now, back);
+  if (!e || e.r(0) > 0.8) return null;
+  const kind = p.animal === "fox" || p.animal === "hare" ? p.animal : e.r(1) < 0.62 ? "fox" : "hare";
+  const way = e.r(2) < 0.75 ? -L.dir : L.dir;                        // чаще из пустоты к фонарю
+  const wU = L.W / L.s, x0 = way > 0 ? -26 : wU + 26, hxU = L.hx / L.s, stop = Math.abs(hxU - L.dir * 20 - way * 3 - x0), all = wU + 52;
+  const v = kind === "fox" ? 34 : 46, look = kind === "fox" ? 3200 : 2200, t = e.t - 1200, t1 = (stop / v) * 1000, ease = 500;
+  const pos = (q) => (q <= t1 - ease ? (q / 1000) * v : q < t1 + ease ? stop - ((v / 1000) * (t1 + ease - q) ** 2) / (4 * ease) : q < t1 + ease + look ? stop : q < t1 + look + 3 * ease ? stop + ((v / 1000) * (q - t1 - ease - look) ** 2) / (4 * ease) : stop + ((q - t1 - look - 2 * ease) / 1000) * v);
+  const at = (d) => (d < stop ? (d / v) * 1000 : (d / v) * 1000 + look + 2 * ease);
+  const still = t > t1 + ease * 0.6 && t < t1 + ease + look + ease * 0.5, y = (d) => 8.5 + 1.8 * Math.sin(d / 46 + e.r(3) * 6);
+  return { e, kind, way, x0, all, v, t, d: t < 0 ? -1 : pos(t), at, still, rest: t - t1 - ease, look, y };
+}
+function lcTracks(c, L, p, G, w, whole) {                          // whole ≥ 0 — вся цепочка гаснет ступенями (снег только у фонаря)
+  const life = Math.max(3, lcN(p.tracks, 45)) * 1000, { s, tn } = L, hop = w.kind === "hare", step = hop ? 15 : 5.4;
+  if (w.d < 0) return;
+  const lists = [[], [], []], cold = [[], [], []];                    // cold — следы на тёмном поле TN: там видна светлая кромка, а не ямка
+  for (let d = 2, i = 0; d < Math.min(w.d - 6, w.all); d += step, i++) {
+    const age = whole >= 0 ? whole : (w.t - w.at(d + 6)) / life; if (age >= 1 || age < 0) continue;
+    const x = (w.x0 + w.way * d) * s, y = L.by + w.y(d) * s, f = Math.floor(age * 3), m = 1 - age * 0.45;
+    if (x < -4 || x > L.W + 4 || (tn && age > 0.8 && i % 2)) continue;
+    const jx = hash01(i + w.e.m * 41) * 2.6 - 1.3, jy = hash01(i * 3 + w.e.m * 17) * 1.4 - 0.7;
+    const to = (tn && Math.abs(x - L.hx) > L.R * 1.5 * s ? cold : lists)[f], put = (dx, dy, a, b) => to.push(x + w.way * (dx + (hop ? jx : jx * 0.3)) * s, y + (dy + jy * (hop ? 1 : 0.35)) * s, Math.max(1, a * s * m), Math.max(tn ? 1 : 0.6, b * s * m));
+    if (hop) { put(3.4, -0.9, 1.7, 0.62); put(3, 1.1, 1.7, 0.62); put(-0.6, 0.1, 0.9, 0.5); put(-3, 0.3, 0.9, 0.5); } else put(0, i % 2 ? 0.75 : -0.75, 1.25, 0.6);
+  }
+  [...lists, ...cold].forEach((l, i) => {
+    if (!l.length) return;
+    c.fillStyle = i < 3 ? `rgba(10,12,34,${[0.66, 0.46, 0.26][i]})` : `rgba(96,112,176,${[0.7, 0.5, 0.3][i - 3]})`; c.beginPath();
+    for (let i = 0; i < l.length; i += 4) { c.moveTo(l[i] + l[i + 2], l[i + 1]); c.ellipse(l[i], l[i + 1], l[i + 2], l[i + 3], 0, 0, LV_TAU); }
+    c.fill();
+  });
+}
+/** Лиса и заяц: гладкий силуэт, лапы по пройденному пути (не скользят), сверху — кромка света лампы. */
+function lcAnimal(c, L, p, G, w) {
+  if (w.d < 0 || w.d > w.all) return;
+  const { s, tn } = L, fox = w.kind === "fox", sz = fox ? 1.2 : 1.1, x = (w.x0 + w.way * w.d) * s, I = lcPool(L, x, L.by + 8 * s) * G.lv;
+  const ph = (w.d / (fox ? 19 : 30)) * LV_TAU, air = fox || w.still ? 0 : Math.abs(Math.sin(ph / 2)) * 5, y = L.by + (w.y(w.d) - air) * s, U = s * sz;
+  const T = (q) => q.map(([a, b]) => [x + w.way * a * U, y + b * U]), coat = fox ? "#c65a1c" : "#6a5548";
+  const body = mix(tn ? (fox ? "#4c5a94" : "#6070aa") : fox ? "#0d0d18" : "#2a3350", lcTint(coat, G.lamp), tn ? lcStep(0.12, 0.3, I) : clamp(I * 0.9)), dark = mix(tn ? "#34406e" : "#080a14", lcTint("#3a2218", G.lamp), tn ? lcStep(0.12, 0.3, I) : clamp(I * 0.7)), rimC = mix(body, lcGlow(G.lamp, 0.9), fox ? 0.42 : 0.7);
+  const gx = L.by + w.y(w.d) * s, sh = clamp(((x - L.hx) / s) * 0.12, -7, 7);
+  c.fillStyle = `rgba(34,20,30,${(0.22 + 0.36 * clamp(I)).toFixed(2)})`; c.beginPath(); c.ellipse(x + sh * s, gx + 0.8 * s, (fox ? 11 : 8.5) * U, 1.7 * U, 0, 0, LV_TAU); c.fill();
+  const leg = (a, top, f, bend) => { const st = w.still ? 0 : Math.sin(ph + f) * (fox ? 3.4 : 4), up = w.still ? 0 : Math.max(0, Math.cos(ph + f)) * 1.5; c.moveTo(...T([[a, top]])[0]); c.lineTo(...T([[a + st * 0.4 + bend, top * 0.5 - up * 0.5]])[0]); c.lineTo(...T([[a + st, -0.2 - up]])[0]); };
+  c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = dark; c.lineWidth = Math.max(tn ? 2 : 1.1, 1.35 * U);
+  const look = w.still ? lcStep(200, 700, w.rest) * lcStep(w.look - 100, w.look - 500, w.rest) : 0, bob = w.still ? 0 : Math.sin(ph * 2) * 0.35;
+  c.beginPath();
+  if (fox) { leg(-5.2, -5, 0, -0.8); leg(-4.4, -5, Math.PI, -0.8); leg(4.6, -5, Math.PI + 0.3, 0.3); leg(5.4, -5, 0.3, 0.3); c.stroke(); }
+  c.fillStyle = body; c.beginPath();
+  if (fox) {
+    const ty = w.still ? 1.6 : bob * 2;
+    lcPath(c, T([[-6.6, -7.4 + bob], [-10, -8 + ty], [-14.5, -6.6 + ty], [-18.5, -3.6 + ty], [-15, -3.4 + ty], [-10.5, -4.8 + ty], [-6.6, -5.4 + bob]]), true);                  // хвост
+    lcPath(c, T([[-7, -7.6 + bob], [-3, -8.5 + bob], [2, -8.2 + bob], [5.6, -9.2 + bob], [7.4, -7.2 + bob], [5.6, -4.6 + bob], [1, -4.2 + bob], [-4, -4.8 + bob], [-7.2, -4.6 + bob]]), true); c.fill();
+    const hx = 8.6 - look * 0.9, hy = -9.6 + bob - look * 3.4, n = 1.9 * look;                                                                                     // голова; look — поднял морду к лампе
+    c.beginPath(); lcPath(c, T([[hx - 4.4, hy + 3.2], [hx - 2.6, hy - 1.5], [hx + 0.6, hy - 2.2], [hx + 2.6, hy - 0.6 - n * 0.5], [hx + 5.6, hy + 1 - n * 1.6], [hx + 2.4, hy + 2 - n * 0.8], [hx - 0.6, hy + 2.8]]), true);
+    const ear = T([[hx - 2.4, hy - 1], [hx - 2.2, hy - 5.2], [hx - 0.2, hy - 1.8], [hx + 0.4, hy - 4.8], [hx + 1.5, hy - 1.2]]); c.moveTo(...ear[0]); for (const q of ear.slice(1)) c.lineTo(...q); c.closePath(); c.fill();
+    c.fillStyle = mix("#39425e", lcTint("#fff0dc", G.lamp), clamp(I)); c.beginPath(); lcPath(c, T([[-14.6, -6.2 + ty], [-18.8, -3.6 + ty], [-15, -3.7 + ty]]), true); lcPath(c, T([[hx - 2.4, hy + 3], [hx + 1.2, hy + 2], [6.4, -5.2], [5, -5.4]]), true); c.fill();   // белые кончик хвоста и грудка
+    if (I > 0.25) { c.strokeStyle = rimC; c.lineWidth = Math.max(tn ? 2 : 1, 0.8 * U); c.beginPath(); lcPath(c, T([[-9.5, -7.9 + ty], [-6, -7.6 + bob], [-3, -8.4 + bob], [2, -8.2 + bob], [4.6, -9 + bob]]), false); c.stroke(); }
+  } else {
+    const str = w.still ? 0 : Math.cos(ph) * 1.6, up = look * 5;      // сидит столбиком, когда слушает
+    lcPath(c, T([[-6 - str + up * 0.7, -1.4], [-5.6 - str * 0.6 + up * 0.5, -5.2], [-1.6, -7.8 - up * 0.5], [3 + str * 0.5 - up * 0.3, -7 - up], [5 + str - up * 0.5, -5 - up * 0.9], [3.6 + str - up * 0.4, -2.2], [0, -1.6], [-3.4, -0.4]]), true); c.fill();
+    const hx = 5.6 + str - up * 0.75, hy = -8 - up * 1.05, lay = w.still ? 0.3 : 2.6;
+    c.beginPath(); lcPath(c, T([[hx - 2.4, hy + 1.6], [hx - 1.6, hy - 1.4], [hx + 1, hy - 1.7], [hx + 2.9, hy + 0.2], [hx + 1.2, hy + 1.8]]), true);
+    lcPath(c, T([[hx - 1.5, hy - 1], [hx - 1.9 - lay, hy - 6], [hx - 0.6 - lay, hy - 6.4], [hx + 0.1, hy - 1.4]]), true); lcPath(c, T([[hx - 0.4, hy - 1.2], [hx + 0.4 - lay, hy - 6.6], [hx + 1.6 - lay, hy - 6.2], [hx + 1, hy - 1.3]]), true); c.fill();
+    c.strokeStyle = body; c.lineWidth = Math.max(tn ? 2 : 1.2, 1.5 * U); c.beginPath();
+    if (w.still) { c.moveTo(...T([[2.4, -4]])[0]); c.lineTo(...T([[3, -0.4]])[0]); } else { c.moveTo(...T([[3 + str, -4]])[0]); c.lineTo(...T([[5.5 + str * 2.2, -0.4]])[0]); c.moveTo(...T([[-5 - str, -3]])[0]); c.lineTo(...T([[-7 - str * 2, 0]])[0]); } c.stroke();
+    c.fillStyle = mix("#55628a", lcTint("#f0e4d8", G.lamp), clamp(I)); lvCircle(c, ...T([[-6.4 - str + up * 0.7, -3]])[0], Math.max(1, 1.3 * U)); c.fill();
+    if (I > 0.25) { c.strokeStyle = rimC; c.lineWidth = Math.max(tn ? 2 : 1, 0.8 * U); c.beginPath(); lcPath(c, T([[-5.4 - str * 0.6 + up * 0.5, -5.2], [-1.6, -7.7 - up * 0.5], [2.6 + str * 0.5 - up * 0.3, -7.2 - up]]), false); c.stroke(); }
+  }
+}
+const lcTint = (a, l) => { const y = rgb(l); return hex(rgb(a).map((v, i) => (v * (110 + y[i])) / 330)); };
+
+/** Огонёк вдали: кто-то едет за лесом. */
+function lcFar(c, L, p, G, now) {
+  const e = p.far === false ? null : lcSlot(p, "far", now);
+  if (!e || e.r(0) > 0.7 || L.hz > L.H - 2) return;
+  const D = Math.min(22000, e.T * 0.65), u = e.t / D; if (u < 0 || u >= 1) return;
+  const w = e.r(1) < 0.5 ? 1 : -1, x = (w > 0 ? u : 1 - u) * (L.W + 20) - 10, see = lcStep(0.3, 0.55, lcNoise(x / (6 * L.s), 4, 21)); if (see < 0.15) return;
+  const y = L.hz - 3.4 * L.s, r = (L.tn ? 1.5 : 1.15) * L.k;
+  if (!L.tn) { c.fillStyle = lvRadial(c, x, y, 8 * L.k, [[0, rgba("#ffcf80", 0.4 * see)], [1, rgba("#ffcf80", 0)]], "rgba(0,0,0,0)"); c.fillRect(x - 9 * L.k, y - 9 * L.k, 18 * L.k, 18 * L.k); }
+  c.fillStyle = L.tn ? "#ffcf70" : rgba("#ffe0a8", 0.4 + 0.6 * see);
+  if (L.tn) { c.fillRect(Math.round(x) - 2, Math.round(y) - 1, 3, 3); } else { lvCircle(c, x, y, r); c.fill(); }
+}
+/** Лампа: колба, и на IPS — короткий мягкий блик. */
+function lcBulb(c, L, G, bright) {
+  const { s, hx, hy, tn } = L, v = clamp(G.lv * Math.min(1, 0.35 + 0.65 * bright) * (bright > 0 ? 1 : 0)), y = hy + 1.6 * s;
+  c.save(); c.beginPath(); c.rect(hx - 60 * s, hy + 0.2 * s, 120 * s, 60 * s); c.clip();
+  if (!tn && v > 0.02) { const r = 17 * s; c.globalCompositeOperation = "lighter"; c.fillStyle = lvRadial(c, hx, y, r, [[0, rgba(G.lamp, 0.85 * v)], [0.3, rgba(G.lamp, 0.36 * v)], [0.62, rgba(G.lamp, 0.1 * v)], [1, rgba(G.lamp, 0)]], "rgba(0,0,0,0)"); c.fillRect(hx - r, y - r, r * 2, r * 2); c.globalCompositeOperation = "source-over"; }
+  if (tn && v > 0.05) { c.fillStyle = exact565(mix("#201810", vivid(G.lamp), Math.min(1, v * 1.2))); c.beginPath(); c.ellipse(hx, y, 9 * s, 7.2 * s, 0, 0, LV_TAU); c.fill(); }
+  c.fillStyle = v > 0.12 ? mix(G.lamp, "#ffffff", clamp(0.35 + 0.6 * v)) : mix("#1c1a28", "#8a3414", bright > 0.02 ? clamp(v * 7 + 0.3) : 0); c.beginPath(); c.ellipse(hx, y, 6.2 * s, 5.2 * s, 0, 0, LV_TAU); c.fill();
+  c.restore();
+}
+
+// ---------- кадр ----------
+function lcDraw(c, st, p, th, W, H, mem) {
+  const now = st.now, L = lcLayout(W, H, p), red = reduced(p), bright = clamp(lcPct(p.bright), 0, 2) ** 0.9, only = p.area === "lamp", more = clamp(lcPct(p.beam), 0, 3);
+  const lamp = p.hue === "own" ? vivid(p.color) : LC_HUES[p.hue] ?? LC_HUES.warm;
+  const lv = red && p.blink !== false ? 0.25 * Math.round(lcLevel(p, now) * 4) : lcLevel(p, now), wind = lcWind(p, now, mem, 1);
+  // рамка: весь экран или только у фонаря (тогда весь экран уходит лишь на моргании и пока бежит зверь)
+  const al = (v, up) => (up ? Math.ceil(v / 16) : Math.floor(v / 16)) * 16, rw = (L.R + 7) * L.s, x0 = Math.max(0, al(L.hx - rw)), y0 = Math.max(0, al(L.hy - 20 * L.s)), x1 = Math.min(W, al(L.hx + rw, 1)), y1 = Math.min(H, al(L.by + (L.R * L.ratio + 2) * L.s, 1));
+  const walks = []; for (let b = 0; b < 8; b++) { const w = lcWalk(p, L, now, b); if (!w) continue; if (w.t - w.at(w.all) > Math.max(3, lcN(p.tracks, 45)) * 1000) break; walks.push(w); }
+  const busy = only && walks.some((w) => w.d >= 0 && w.d <= w.all), fade = (w) => Math.floor(Math.max(0, w.t - w.at(w.all)) / (Math.max(3, lcN(p.tracks, 45)) * 200)) / 5;
+  const mark = [lv, ...walks.map((w) => (w.d < 0 ? -1 : fade(w)))].join(), flare = mem.lcLv !== undefined && mem.lcLv !== mark, rect = !only || busy || flare || mem.lcBusy ? [0, 0, W, H] : [x0, y0, x1 - x0, y1 - y0];
+  mem.lcLv = mark; mem.lcBusy = busy;
+  const share = p.$share > 0 ? p.$share : 1, ms = 1.5 + rect[2] * rect[3] * share * 0.00085, set = lcN(p.fps, 0);
+  const fps = lvFpsOf(p, set || (only ? [20, 15, 10].find((f) => f * ms <= 620) ?? 5 : [15, 10].find((f) => f * ms <= 530) ?? (W * H * share > 80000 ? 5 : 10)));
+
+  // статика
+  if (typeof OffscreenCanvas === "undefined") {                       // без холстов (тесты) — плоский вид
+    c.fillStyle = "#05070f"; c.fillRect(0, 0, W, H);
+    if (L.hz < H) { c.fillStyle = "#2c3860"; c.fillRect(0, Math.max(0, L.hz), W, H); c.fillStyle = mix("#2c3860", lamp, 0.8 * clamp(lv * bright)); c.beginPath(); c.ellipse(L.hx, L.by, L.R * L.s, L.R * L.ratio * L.s, 0, 0, LV_TAU); c.fill(); }
+    lcThings(c, L, p, null, 1);
+  } else {
+    lcStatic(mem, L, p, lamp, bright);
+    c.drawImage(mem.lcA, 0, 0);
+    if (lv > 0 && lv < 1 && bright > 0.1 && L.by < H + L.R * L.s) {   // слабый накал: синева снега под лампой гасится, иначе пятно сереет
+      c.fillStyle = `rgba(30,12,0,${((L.tn ? 0.75 : 0.4) * Math.min(1, lv * 3)).toFixed(3)})`; c.beginPath(); c.ellipse(L.hx, L.by, L.R * 1.06 * L.s, L.R * 1.06 * L.ratio * L.s, 0, 0, LV_TAU); c.fill();
+    }
+    if (lv > 0) { c.save(); c.globalAlpha = lv; c.drawImage(mem.lcB, 0, 0); c.restore(); }
+  }
+  const G = { now, ts: now / 1000, lv: lv * Math.min(1.5, bright), w: wind, exp: Math.max(0.07, 1 / fps) * (L.tn ? 0.44 : 0.75), red, lamp, pal: lcPalette(L, lamp, p), palFar: L.tn ? exact565(lcMul("#6878b8", Math.min(1.35, 0.3 + 0.7 * clamp(lcPct(p.cool), 0, 2)))) : rgba(LC_COOL, Math.min(1, 0.32 * clamp(lcPct(p.cool), 0, 2))), bins: Array.from({ length: 36 }, () => []), soft: [], blur: clamp(lcPct(p.blur), 0, 3), dot: L.tn ? null : mem.lcDot, sg: 1 };
+  const sl = lcSlide(p, now); if (sl) G.sg = lcGustNet(sl.m) < 0 ? -1 : 1;
+  if (!only) lcFar(c, L, p, G, now);
+  for (const w of walks) lcTracks(c, L, p, G, w, only && !busy ? fade(w) : -1);
+  c.save();
+  if (only) { c.beginPath(); c.rect(x0, y0, x1 - x0, y1 - y0); c.clip(); }
+  if (!only) lcFlakes(c, L, p, G, "far");
+  lcFlakes(c, L, p, G, "beam", 0); lcFlakes(c, L, p, G, "cone", 0);
+  c.restore();
+  // предметы — поверх дальнего снега
+  if (mem.lcFA) {
+    c.drawImage(mem.lcFA, 0, 0);
+    if (lv > 0) { c.save(); c.globalAlpha = lv; c.drawImage(mem.lcFB, 0, 0); c.restore(); }
+  }
+  lcBulb(c, L, G, bright); lcCap(c, L, p, G, now);
+  for (const w of walks) lcAnimal(c, L, p, G, w);
+  c.save();
+  if (only) { c.beginPath(); c.rect(x0, y0, x1 - x0, y1 - y0); c.clip(); }
+  lcFlakes(c, L, p, G, "beam", 1); lcFlakes(c, L, p, G, "cone", 1);
+  if (!only) lcFlakes(c, L, p, G, "field");
+  if (!only) lcDrift(c, L, p, G);
+  if (!only) { lcBig(c, L, p, G, now); lcFlakes(c, L, p, G, "near"); }
+  for (let i = 0; i < G.soft.length; i += 4) { const r = G.soft[i + 2]; c.drawImage(G.dot, G.soft[i] - r, G.soft[i + 1] - r, r * 2, r * 2); }
+  c.restore();
+  return lvRet(1000 / fps, { until: Infinity, fps, rect, steady: true });
+}
+
+// ---------- заставка «Фонарь: из окна» ----------
+// Вид сверху, из окна третьего этажа: фонарь, снег в его свете, котик ловит снежинки.
+// Мир — в метрах: X вправо, Y от зрителя, Z вверх; основание столба — (0, 0, 0). Камера смотрит вниз, кадр чуть завален, как на фото.
+// Неподвижное — карта высот (снег, ели, скамейка, машины): по ней один раз пускается луч на пиксель, свет и тени — от настоящей лампы.
+// Холсты: «ночь» и «под лампой»; кадр — их смесь по уровню света. Живое (снег, котик, прохожий, птица) рисуется поверх той же камерой.
+const LW_HUES = { cream: "#ffd694", ...LC_HUES };
+const lwSm = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const lwMax = (a, b, k) => { const h = clamp(0.5 + (0.5 * (a - b)) / k); return lvLerp(b, a, h) + k * h * (1 - h); };   // мягкий максимум: у предметов сам собой надувает сугроб
+
+// ---------- камера ----------
+function lwView(W, H, p) {
+  const wide = W > H * 1.2, tall = H > W * 1.2, tn = Math.min(W, H) >= 320, k = Math.min(W, H) / 240, z = clamp(lcPct(p.size), 0.5, 2.5);
+  const phi = (clamp(lcN(p.pitch, 45), 32, 62) * Math.PI) / 180, ro = (clamp(lcN(p.roll, 7), -15, 15) * Math.PI) / 180;
+  const sn = Math.sin(phi), cs = Math.cos(phi), cr = Math.cos(ro), sr = Math.sin(ro), D = 14 / Math.min(1, z), S = 51 * k * z * (tall ? 1.12 : 1), f = S * D;
+  const hl = 3.6 * clamp(lcPct(p.tall), 0.6, 1.25), V = { W, H, wide, tn, k, z, S, D, f, sn, cs, cr, sr, hl, ox: 0, oy: 0 };
+  V.lamp = [-1.12, -0.06, hl];
+  V.car = p.around === "cars";
+  V.cat = V.car ? [1.32, -0.42, 0.98] : [1.3, -0.3, 0.03];
+  /** Точка мира → [x, y экрана, px на метр в этом месте]. */
+  V.P = (x, y, zz = 0) => { const q = f / (D + y * cs - zz * sn), u = x * q, v = (y * sn + zz * cs) * q; return [V.ox + u * cr + v * sr, V.oy + u * sr - v * cr, q]; };
+  // место столба; крупнее — кадр едет к котику или к лампе
+  const place = p.place === "left" ? 0.3 : p.place === "right" ? 0.62 : p.place === "center" ? 0.5 : wide ? 0.43 : 0.47;
+  const ax = W * place, ay = H * (tall ? 0.72 : 0.81);
+  V.ox = W / 2 + (ax - W / 2) * z; V.oy = H * 0.52 + (ay - H * 0.52) * z;
+  if (z > 1) {
+    const q = p.focus === "lamp" ? [V.lamp[0], V.lamp[1], hl - 0.5] : [V.cat[0] - 0.25, V.cat[1], V.cat[2] + 0.3], [x, y] = V.P(...q), t = clamp((z - 1) / 0.7);
+    V.ox += (W * 0.5 - x) * t; V.oy += (H * (p.focus === "lamp" ? 0.42 : 0.6) - y) * t;
+  }
+  /** Пиксель → луч: направление (начало — камера). */
+  V.C = [0, -D * cs, D * sn];
+  V.ray = (sx, sy) => { const dx = sx - V.ox, dy = sy - V.oy, du = (dx * cr + dy * sr) / f, dv = (dx * sr - dy * cr) / f; return [du, cs + sn * dv, -sn + cs * dv]; };
+  V.down = (sx, sy, zz = 0) => { const d = V.ray(sx, sy), t = (V.C[2] - zz) / -Math.min(-0.02, d[2]); return [V.C[0] + d[0] * t, V.C[1] + d[1] * t]; };
+  /** Тень точки на плоскости z0 от лампы. */
+  V.shade = (x, y, zz, z0 = 0) => { const L = V.lamp, m = (L[2] - z0) / Math.max(0.35, L[2] - zz); return [L[0] + (x - L[0]) * m, L[1] + (y - L[1]) * m]; };
+  return V;
+}
+
+// ---------- тропинка: справа — бордюр, как линия на фото ----------
+const LW_DIR = [0.524, -0.852], LW_NRM = [0.852, 0.524], LW_CURB = -1.12, LW_WAY = -0.92;   // вдоль — к зрителю; поперёк — вправо
+const lwWay = (q, off = 0) => [LW_CURB + LW_DIR[0] * q + LW_NRM[0] * (LW_WAY + off), LW_DIR[1] * q + LW_NRM[1] * (LW_WAY + off)];
+
+// ---------- карта высот ----------
+const LW_X0 = -10, LW_Y0 = -6, LW_CELL = 0.05, LW_NX = 401, LW_NY = 421;
+// ели: x, y, радиус, высота
+const LW_FIRS = [[-2.65, 4.35, 1.05, 2.5], [-1.75, 6.5, 1.15, 2.9], [3.75, 4.5, 1.1, 2.6], [5.7, 2.6, 0.95, 2.2], [1.7, 7.7, 1.2, 3], [-7.4, 1.2, 1, 2.4], [-7.6, 6.2, 1.2, 3], [-3.6, 8.8, 1.2, 3], [6.8, 6.6, 1.2, 3], [4.4, 10, 1.2, 3], [8.4, -3, 1, 2.3], [-1.2, 11.5, 1.2, 3]];
+const LW_CARS = [[-1.55, 5.05, 0.3, 0], [2.36, 0.62, -2.36, 1], [3.6, 5.6, 2.5, 2], [-7.6, 3.4, 0.3, 1], [7.4, 2.2, -2.36, 0], [1.6, 9.4, 0.3, 2]];   // x, y, поворот, цвет
+const LW_BENCH = [2.35, 2.15, -0.16];
+const lwBox = (x, y, a, b, r) => { const u = Math.abs(x) - a + r, v = Math.abs(y) - b + r; return Math.hypot(Math.max(u, 0), Math.max(v, 0)) + Math.min(Math.max(u, v), 0) - r; };
+function lwTerrain(p) {
+  const n = LW_NX * LW_NY, h = new Float32Array(n), m = new Uint8Array(n), fi = new Uint8Array(n), hs = new Float32Array(n), rel = clamp(lcPct(p.relief), 0, 2), cap = clamp(lcPct(p.cover), 0, 2), park = p.around !== "cars" && p.around !== "none", cars = p.around === "cars";
+  for (let j = 0; j < LW_NY; j++) for (let i = 0; i < LW_NX; i++) {
+    const x = LW_X0 + i * LW_CELL, y = LW_Y0 + j * LW_CELL, o = j * LW_NX + i, edge = lwSm(0, 1.5, Math.min(i, LW_NX - 1 - i, j, LW_NY - 1 - j) * LW_CELL);
+    let g = rel * (lcNoise(x / 1.7 + 30, y / 1.7 + 9, 1) * 0.2 + lcNoise(x / 0.52 + 60, y / 0.52 + 20, 2) * 0.05 + lcNoise(x / 0.17 + 90, y / 0.17 + 40, 3) * 0.012 - 0.1);
+    const s = (x - LW_CURB) * LW_NRM[0] + y * LW_NRM[1];
+    if (p.path !== false) {                                            // протоптано: ниже, комковато; по краям валики, справа — бордюр
+      const w = lwSm(0.62, 0.42, Math.abs(s - LW_WAY));
+      g = lvLerp(g, -0.1 + (lcNoise(x / 0.2 + 7, y / 0.2 + 3, 5) - 0.5) * 0.07, w) + 0.06 * Math.exp(-(((Math.abs(s - LW_WAY) - 0.66) / 0.12) ** 2)) + 0.09 * lwSm(-0.02, 0.05, s) * lwSm(0.42, 0.1, s);
+    }
+    g = lwMax(g, 0.13 * (1 - Math.hypot(x, y) / 0.42), 0.05);          // сугроб у столба
+    let t = 0, sh = -1;
+    if (park) {
+      for (let q = 0; q < LW_FIRS.length; q++) {
+        const [fx, fy, R, F] = LW_FIRS[q], dx = x - fx, dy = y - fy, r = Math.hypot(dx, dy);
+        if (r > R * 1.5) continue;
+        const a = Math.atan2(dy, dx), T = 6;
+        let e = -1, best = -1;
+        for (let l = 0; l < T; l++) {                                  // ярусы: каждый — звезда из лап, провисшая к краям
+          const lr = R * (0.2 + (0.8 * (l + 1)) / T), nl = 7 + (l % 3), lobe = Math.abs(Math.cos((a * nl) / 2 + l * 1.3 + q)), out = lr * (0.7 + 0.3 * lobe ** 0.7 + 0.05 * hash01(q * 31 + l)), u = r / out;
+          if (u < 1) { const top = F * (1 - (l + 0.35) / (T + 0.4)) - 0.34 * u * u * (F / T) * 2 + 0.05 * lobe; if (top > e) { e = top; best = u; } }
+        }
+        if (e > g) { g = e; t = 1; fi[o] = q; } else if (r < R * 1.25) g = lwMax(g, 0.1 * (1.25 - r / R), 0.05);
+      }
+      const [bx, by, ba] = LW_BENCH, c = Math.cos(ba), z = Math.sin(ba), u = (x - bx) * c + (y - by) * z, v = (y - by) * c - (x - bx) * z;
+      if (Math.abs(u) < 1.4 && Math.abs(v) < 0.9) {
+        const seat = lwBox(u, v + 0.05, 0.78, 0.21, 0.05), back = lwBox(u, v - 0.24, 0.8, 0.055, 0.05);
+        g = lwMax(g, 0.1 * (1 - Math.hypot(u / 1.2, v / 0.7)), 0.05);
+        if (seat < 0.06) sh = 0.45 * lwSm(0.06, -0.06, seat); if (back < 0.05) sh = Math.max(sh, 0.88 * lwSm(0.05, -0.04, back));           // сама скамейка рисуется отдельно, карта знает только её тень
+      }
+    }
+    if (cars) for (let q = 0; q < LW_CARS.length; q++) {
+      const [cx, cy, a] = LW_CARS[q], c = Math.cos(a), z = Math.sin(a), u = (x - cx) * c + (y - cy) * z, v = (y - cy) * c - (x - cx) * z;
+      if (Math.abs(u) > 2.8 || Math.abs(v) > 1.6) continue;
+      const d = lwBox(u, v, 2.15, 0.88, 0.42), cab = lwBox(u + 0.32, v, 1.32, 0.76, 0.35);
+      if (d < 0) {
+        let e = 0.66 * clamp(-d / 0.13) ** 0.7 + (0.08 + 0.07 * Math.cos(u * 0.9) + 0.1 * cap) * lwSm(0.08, 0.36, -d) + 0.02 * lcNoise(x * 3, y * 3, 9);   // борт чуть наклонён, иначе край рвётся по сетке
+        if (cab < 0) e += 0.52 * lwSm(0, 0.42, -cab);
+        g = Math.max(g, e); t = 5; fi[o] = q;
+      } else { g = lwMax(g, 0.15 * (1 - d / 0.5), 0.05); if (d < 0.12) { t = 5; fi[o] = q; } }
+    }
+    h[o] = lvLerp(0, g, edge); m[o] = t; hs[o] = Math.max(h[o], sh);
+  }
+  // нормали и затенение впадин
+  const nx = new Float32Array(n), ny = new Float32Array(n), ao = new Float32Array(n), tmp = new Float32Array(n), R = 5;
+  for (let j = 0; j < LW_NY; j++) { let s = 0; for (let i = -R; i < LW_NX; i++) { s += h[j * LW_NX + Math.min(LW_NX - 1, i + R)] - (i - R - 1 >= 0 ? h[j * LW_NX + i - R - 1] : i <= -R ? 0 : h[j * LW_NX]); if (i >= 0) tmp[j * LW_NX + i] = s / (2 * R + 1); } }
+  for (let i = 0; i < LW_NX; i++) for (let j = 0; j < LW_NY; j++) {
+    const o = j * LW_NX + i, x0 = i ? o - 1 : o, x1 = i < LW_NX - 1 ? o + 1 : o, y0 = j ? o - LW_NX : o, y1 = j < LW_NY - 1 ? o + LW_NX : o;
+    nx[o] = (h[x0] - h[x1]) / (2 * LW_CELL); ny[o] = (h[y0] - h[y1]) / (2 * LW_CELL);
+    let s = 0; for (let q = -R; q <= R; q++) s += tmp[clamp(j + q, 0, LW_NY - 1) * LW_NX + i];
+    ao[o] = clamp(1 - 1.5 * Math.max(0, s / (2 * R + 1) - h[o]), 0.35, 1);
+  }
+  return { h, hs, m, fi, nx, ny, ao };
+}
+/** Билинейно из сетки. */
+function lwAt(a, x, y) {
+  const u = (x - LW_X0) / LW_CELL, v = (y - LW_Y0) / LW_CELL, i = Math.floor(u), j = Math.floor(v);
+  if (i < 0 || j < 0 || i >= LW_NX - 1 || j >= LW_NY - 1) return 0;
+  const o = j * LW_NX + i, fx = u - i, fy = v - j;
+  return (a[o] * (1 - fx) + a[o + 1] * fx) * (1 - fy) + (a[o + LW_NX] * (1 - fx) + a[o + LW_NX + 1] * fx) * fy;
+}
+/** Мягкая тень: 1 — свет виден, 0 — закрыт. */
+function lwOpen(h, x, y, z, L, soft, n = 30) {
+  const dx = L[0] - x, dy = L[1] - y, dz = L[2] - z, far = Math.hypot(dx, dy), top = 3.1;
+  let o = 1;
+  for (let i = 1; i <= n; i++) {
+    const t = (i / n) ** 1.5, zz = z + dz * t; if (zz > top) break;
+    const q = zz - lwAt(h, x + dx * t, y + dy * t); if (q < 0.02) { const v = (q - 0.02) / (0.03 + soft * far * t); if (1 + v < o) o = Math.max(0, 1 + v); if (!o) break; }
+  }
+  return o;
+}
+// цвет неснежного: хвоя, (снег на лапе), —, дерево, машины трёх цветов
+const LW_BARE = [[1, 1, 1], [0.09, 0.17, 0.12], [1, 1, 1], [1, 1, 1], [0.34, 0.2, 0.11], [0.3, 0.32, 0.36], [0.46, 0.09, 0.07], [0.1, 0.16, 0.3]];
+
+/** Поверхность в пикселе: точка, наклон, цвет. Пишет в g. */
+function lwHit(V, T, sx, sy, g) {
+  const d = V.ray(sx, sy), C = V.C, top = 3.1, dz = Math.min(-0.03, d[2]);
+  let t0 = (C[2] - top) / -dz, t1 = (C[2] + 0.2) / -dz, n = 56, dt = (t1 - t0) / n, t = t0, hit = false;
+  for (let i = 0; i < n; i++) { t += dt; if (C[2] + dz * t < lwAt(T.h, C[0] + d[0] * t, C[1] + d[1] * t)) { hit = true; break; } }
+  let a = t - dt, b = t; if (hit) for (let i = 0; i < 6; i++) { const m = (a + b) / 2; if (C[2] + dz * m < lwAt(T.h, C[0] + d[0] * m, C[1] + d[1] * m)) b = m; else a = m; }
+  let nx, ny, l; const x = C[0] + d[0] * b, y = C[1] + d[1] * b, z = hit ? C[2] + dz * b : 0; nx = lwAt(T.nx, x, y), ny = lwAt(T.ny, x, y); l = Math.hypot(nx, ny, 1);
+  const i = Math.round((x - LW_X0) / LW_CELL), j = Math.round((y - LW_Y0) / LW_CELL), id = i >= 0 && j >= 0 && i < LW_NX && j < LW_NY ? T.m[j * LW_NX + i] : 0;
+  let snow = 1;
+  g.sh = 1; let bare = LW_BARE[id];
+  if (id === 1) {                                                      // ель: снег лежит на лапах, между ярусами — хвоя; наклон — от дерева целиком
+    const [fx, fy, R, F] = LW_FIRS[T.fi[j * LW_NX + i]], a = Math.atan2(y - fy, x - fx), lv = ((F - z) / F) * 6.4, k = Math.floor(lv), nl = 7 + (((k % 3) + 3) % 3), ph = a * nl + k * 2.1, w = Math.cos(ph), q = lv - k + 0.16 * w + 0.22 * (lcNoise(a * 9 + 40, z * 5, 4) - 0.5);
+    snow = lwSm(0.06, 0.2, q) * lwSm(0.86, 0.68, q); g.sh = 0.55 + 0.45 * lwSm(0.95, 0.35, q);
+    const t = -0.55 * Math.sin(ph); nx = Math.cos(a) * 1.05 - Math.sin(a) * t; ny = Math.sin(a) * 1.05 + Math.cos(a) * t; l = Math.hypot(nx, ny, 1);
+  } else if (id === 5) {                                             // машина: где борт, стекло и колёса — по её собственным осям, без сетки
+    const [cx, cy, a, col] = LW_CARS[T.fi[j * LW_NX + i]], cs = Math.cos(a), sn = Math.sin(a), u = (x - cx) * cs + (y - cy) * sn, v = (y - cy) * cs - (x - cx) * sn, side = Math.abs(v) > 0.7;
+    if (z > 0.12 + 0.03 * lcNoise(x * 5, y * 5, 6)) { snow = lwSm(0.4, 0.62, 1 / l + 0.14 * (lcNoise(x * 9, y * 9, 6) - 0.5)); bare = LW_BARE[5 + col]; if (z > 0.86) bare = [0.05, 0.07, 0.1]; else if (z < 0.2 || (side && Math.hypot(Math.abs(u) - 1.3, (z - 0.24) * 1.1) < 0.31)) bare = [0.03, 0.03, 0.045]; }
+  }
+  g.x = x; g.y = y; g.z = z; g.nx = nx / l; g.ny = ny / l; g.nz = 1 / l; g.ao = id === 1 ? g.sh * lwSm(-0.1, 0.7, z) : lwAt(T.ao, x, y) || 1; g.r = lvLerp(bare[0], 1, snow); g.g = lvLerp(bare[1], 1, snow); g.b = lvLerp(bare[2], 1, snow); g.id = id;
+  return g;
+}
+/** Свет лампы в точке поверхности, 0…~1.1. */
+function lwLamp(V, T, g, p) {
+  const [lx, ly, lz] = V.lamp, dx = lx - g.x, dy = ly - g.y, dz = lz - g.z, d = Math.hypot(dx, dy, dz) || 1, cone = clamp(lcPct(p.cone), 0.4, 2);
+  if (dz <= 0.02) return 0;
+  const cs = Math.max(0, (g.nx * dx + g.ny * dy + g.nz * dz) / d), dn = dz / d, wrap = (cs + 0.18) / 1.18, r = Math.hypot(dx, dy) / cone;
+  let e = wrap * (1 / (1 + (r / 3.3) ** 2) ** 1.3) * lwSm(0.04 / cone, 0.5 / cone, dn) * (g.z > 0.6 ? 1.1 : 1);
+  e *= 0.1 + 0.9 * lwOpen(T.hs, g.x + g.nx * 0.03, g.y + g.ny * 0.03, g.z + 0.03, V.lamp, 0.03);
+  // столб: тонкая тень от основания прочь от лампы
+  const vx = lx - g.x, vy = ly - g.y, t = clamp((-g.x * vx - g.y * vy) / (vx * vx + vy * vy || 1)), q = Math.hypot(g.x + vx * t, g.y + vy * t);
+  if (t > 0.001 && t < 0.98 && g.z + dz * t < V.hl) { const rr = 0.055, w = 0.012 + 0.03 * t; e *= 1 - 0.82 * lwSm(rr + w, rr - w, q) * lwSm(3.4, 1.2, Math.hypot(g.x, g.y)); }
+  return e * (0.55 + 0.45 * g.ao);
+}
+
+const LW_G = () => ({ x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 1, ao: 1, r: 1, g: 1, b: 1, id: 0 });
+function lwStatic(mem, V, p, lamp, bright) {
+  const { W, H, tn } = V, tk = [p.around, p.relief, p.cover, p.path].join(), key = [W, H, V.z, p.pitch, p.roll, p.tall, p.place, p.focus, p.cone, p.night, p.tone, p.snowtint, tk, lamp, bright, lv565("#4488cc")].join();
+  if (mem.lwKey === key) return;
+  if (mem.lwTk !== tk) { mem.lwTk = tk; mem.lwT = lwTerrain(p); }
+  mem.lwKey = key; mem.lwWin = mem.lwCar = null;
+  const T = mem.lwT, mk = () => new OffscreenCanvas(W, H), A = mk(), B = mk(), a = A.getContext("2d"), b = B.getContext("2d"), ia = a.createImageData(W, H), ib = b.createImageData(W, H);
+  const n = W * H, zb = new Float32Array(n), idb = new Uint8Array(n), E = new Float32Array(n * 3), N = new Float32Array(n * 3), g = LW_G(), night = clamp(lcPct(p.night), 0, 2), flat = tn && p.tone === "flat", lc = rgb(lamp), wh = [255, 246, 226];
+  const cold = p.snowtint === "gray" ? (tn ? [52, 56, 72] : [50, 52, 60]) : p.snowtint === "violet" ? [58, 44, 88] : tn ? [36, 50, 96] : [36, 48, 84];
+  /** Цвет пикселя ночью (o[0…2]) и под лампой (o[3…5]). */
+  const look = (sx, sy, o) => {
+    lwHit(V, T, sx, sy, g);
+    const far = 1 - 0.45 * lwSm(3, 12, g.y), am = night * far * g.ao * (0.62 + 0.38 * g.nz + 0.22 * g.nx - 0.1 * g.ny);
+    let e = lwLamp(V, T, g, p) * bright;
+    if (flat) e = Math.round(clamp(e, 0, 1.2) * 6) / 6;
+    const w = clamp((e - 0.62) * 0.7, 0, 0.5), q = Math.min(1.04, e), al = [g.r, g.g, g.b];
+    for (let c = 0; c < 3; c++) { const v = cold[c] * am * (0.25 + 0.75 * al[c]); o[c] += v; o[c + 3] += v * (1 - 0.8 * lwSm(0.05, 0.6, e)) + (lc[c] * (1 - w) + wh[c] * w) * q * al[c]; }
+  };
+  const o = [0, 0, 0, 0, 0, 0];
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) {
+    o.fill(0); look(x + 0.5, y + 0.5, o);
+    zb[i] = g.z; idb[i] = g.id; for (let c = 0; c < 3; c++) { N[i * 3 + c] = o[c]; E[i * 3 + c] = o[c + 3]; }
+  }
+  // сглаживание — только на краях предметов
+  for (let y = 1, i; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    i = y * W + x;
+    if (idb[i] === idb[i - 1] && idb[i] === idb[i - W] && Math.abs(zb[i] - zb[i - 1]) < 0.07 && Math.abs(zb[i] - zb[i - W]) < 0.07 && idb[i] === idb[i + 1] && idb[i] === idb[i + W]) continue;
+    o.fill(0); for (const [u, v] of [[0.25, 0.12], [0.88, 0.25], [0.12, 0.75], [0.75, 0.88]]) look(x + u, y + v, o);
+    for (let c = 0; c < 3; c++) { N[i * 3 + c] = o[c] / 4; E[i * 3 + c] = o[c + 3] / 4; }
+  }
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) {
+    const t = tn && !flat ? LC_BAYER[(y & 3) * 4 + (x & 3)] : 0;
+    for (let c = 0; c < 3; c++) { const u = Math.min(255, N[i * 3 + c] + t), v = Math.min(255, E[i * 3 + c] + t); ia.data[i * 4 + c] = tn ? u & 0xf8 : u; ib.data[i * 4 + c] = tn ? v & 0xf8 : v; }
+    ia.data[i * 4 + 3] = ib.data[i * 4 + 3] = 255;
+  }
+  a.putImageData(ia, 0, 0); b.putImageData(ib, 0, 0);
+  if (p.around !== "cars" && p.around !== "none") { lwBench(a, V, p, cold.map((v) => v * night), null, 0); lwBench(b, V, p, cold.map((v) => v * night), lc, bright); }
+  mem.lwA = A; mem.lwB = B;
+  const r = Math.ceil(9 * V.k) + 2, D = new OffscreenCanvas(r * 2, r * 2), dc = D.getContext("2d");
+  dc.fillStyle = lvRadial(dc, r, r, r, [[0, "rgba(190,206,240,0.34)"], [0.6, "rgba(190,206,240,0.24)"], [1, "rgba(190,206,240,0)"]], "#ffffff"); dc.fillRect(0, 0, r * 2, r * 2);
+  mem.lwDot = D;
+}
+/** Скамейка: доски, просвет под ними, снег на сиденье и спинке. Ставится в оба холста. */
+function lwBench(c, V, p, cold, lamp, bright) {
+  const [bx, by, a] = LW_BENCH, cs = Math.cos(a), sn = Math.sin(a), Q = (u, v, z) => V.P(bx + u * cs - v * sn, by + u * sn + v * cs, z), cap = clamp(lcPct(p.cover), 0, 2), e = lamp ? 0.42 * bright / clamp(1 / clamp(lcPct(p.cone), 0.4, 2), 0.7, 2) : 0;
+  const col = (al, am, k) => { const v = [0, 1, 2].map((i) => cold[i] * am * (0.25 + 0.75 * al[i]) * (lamp ? 1 - 0.5 * Math.min(1, e * k) : 1) + (lamp ? lamp[i] * al[i] * e * k : 0)); return V.tn ? lv565(hex(v.map((x) => clamp(x, 0, 255)))) : hex(v.map((x) => clamp(x, 0, 255))); }, wood = (k, am = 0.7) => col([0.5, 0.31, 0.18], am, k), snow = (k, am = 1) => col([1, 1, 1], am, k), S = V.S;
+  const slab = (u0, u1, v0, v1, z0, z1, top, front) => { lwPoly(c, [Q(u0, v0, z1), Q(u1, v0, z1), Q(u1, v1, z1), Q(u0, v1, z1)], top); lwPoly(c, [Q(u0, v0, z0), Q(u1, v0, z0), Q(u1, v0, z1), Q(u0, v0, z1)], front); };
+  const leg = (u, v, z) => lwLine(c, [Q(u, v, 0), Q(u, v, z)], Math.max(V.tn ? 2 : 1.4, 0.05 * S), wood(0.5, 0.5), "butt");
+  for (const u of [-0.66, 0.66]) leg(u, 0.24, 0.86);
+  slab(-0.8, 0.8, 0.2, 0.26, 0.52, 0.64, wood(0.7), wood(0.9)); slab(-0.8, 0.8, 0.2, 0.27, 0.7, 0.86, wood(0.7), wood(1.1));
+  if (cap > 0.05) lwPoly(c, [Q(-0.81, 0.19, 0.85), Q(0.81, 0.19, 0.85), Q(0.8, 0.25, 0.87 + 0.07 * cap), Q(0.3, 0.25, 0.89 + 0.09 * cap), Q(-0.4, 0.25, 0.88 + 0.08 * cap), Q(-0.8, 0.25, 0.87 + 0.06 * cap)], snow(1.05));
+  for (const u of [-0.66, 0.66]) leg(u, -0.24, 0.4);
+  slab(-0.8, 0.8, -0.27, 0.17, 0.37, 0.43, wood(0.8), wood(1));
+  if (cap > 0.05) { const t = 0.43 + 0.08 * Math.min(1.6, cap); lwPoly(c, [Q(-0.79, -0.26, 0.42), Q(0.79, -0.26, 0.42), Q(0.77, -0.23, t), Q(-0.77, -0.23, t)], snow(1.3)); lwPoly(c, [Q(-0.77, -0.23, t), Q(0.77, -0.23, t), Q(0.78, 0.16, t), Q(-0.78, 0.16, t)], snow(1)); }
+}
+/** Второй свет на той же поверхности — отдельный холст, прибавляется сверху. fn(g) → сила 0…1. */
+function lwLayer(mem, V, col, fn) {
+  const { W, H, tn } = V, O = new OffscreenCanvas(W, H), c = O.getContext("2d"), im = c.createImageData(W, H), g = LW_G(), l = rgb(col);
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i += 4) {
+    lwHit(V, mem.lwT, x + 0.5, y + 0.5, g);
+    const e = fn(g); if (e <= 0.004) continue;
+    const al = [g.r, g.g, g.b], t = tn ? LC_BAYER[(y & 3) * 4 + (x & 3)] : 0;
+    for (let q = 0; q < 3; q++) { const v = l[q] * e * al[q] + t; im.data[i + q] = tn ? v & 0xf8 : v; } im.data[i + 3] = 255;
+  }
+  c.putImageData(im, 0, 0);
+  return O;
+}
+
+// ---------- события ----------
+// [слот, мс; зерно; сдвиг; доля слота, в которой событие может опоздать; как часто случается]
+const LW_EV = { walk: [84000, 0x6100, 58000, 0.3, 0.8], bird: [70000, 0x6200, 33000, 0.35, 0.8], win: [76000, 0x6300, 12000, 0.3, 0.8], car: [66000, 0x6400, 44000, 0.4, 0.75], visit: [75000, 0x6500, 9000, 0.1, 1] };
+function lwSlot(p, kind, now, back = 0) {
+  const ev = clamp(lcPct(p.events), 0, 4); if (ev < 0.04) return null;
+  const [T0, seed, shift, late, odds] = LW_EV[kind], T = T0 / ev, a = now + shift / ev, n = Math.floor(a / T) - back, N = Math.max(8, Math.round(LC_DAY / T)), m = ((n % N) + N) % N, r = (i) => hash01(seed + m * 13 + i * 7);
+  return r(0) > odds ? null : { T, n, m, t: a - n * T - T * late * r(9), r };
+}
+
+// ---------- снег ----------
+/** Свет лампы в воздухе. */
+function lwAir(V, x, y, z, cone) {
+  const dx = x - V.lamp[0], dy = y - V.lamp[1], dz = V.hl - z, r = Math.hypot(dx, dy); if (dz < 0.02) return 0;
+  return lwSm(1.12, 0.55, r / (0.32 + dz * 0.62 * cone)) / (1 + ((r * r + dz * dz) / 4.4));
+}
+function lwSnow(c, V, p, G, half) {
+  const { tn, k, z, W, H } = V, dens = clamp(lcPct(p.amount), 0, 3) * (G.red ? 0.5 : 1), size = clamp(lcPct(p.flake), 0.4, 3), len = clamp(lcPct(p.trail), 0, 2), sp = clamp(lcPct(p.speed), 0.05, 3), cone = clamp(lcPct(p.cone), 0.4, 2), bins = G.bins; for (const b of bins) b.length = 0;
+  const w0 = k * Math.pow(z, 0.7) * size, put = (x, y, zz, v, I, w, par) => {
+    const [ax, ay] = V.P(x, y, zz); if (ax < -9 || ay < -9 || ax > W + 9 || ay > H + 9) return;
+    const e = G.exp * len, [bx, by] = V.P(x - G.wv * par * e, y, zz + v * e), wd = Math.max(tn ? 2 : 1, w * w0), f = G.rect ? lwSm(0, 12 * k, Math.min(ax - G.rect[0], ay - G.rect[1], G.rect[0] + G.rect[2] - ax, G.rect[1] + G.rect[3] - ay)) : 1;
+    if (f <= 0.02) return;
+    const wc = Math.min(5, Math.max(0, Math.round(wd * 2) - 2)); let vx = bx - ax, vy = by - ay; const l = Math.hypot(vx, vy); if (l < wd * 0.6) { vx = 0; vy = -wd * 0.6; }
+    bins[lcBucket(I * f) * 6 + wc].push(ax, ay, ax + vx, ay + vy);
+  };
+  // снег у лампы: столб воздуха вокруг неё, за его краем света нет — заворот не виден
+  const more = clamp(lcPct(p.beam), 0, 3), N = Math.round((tn ? 1150 : 1000) * dens * more), R = 2.5 * Math.max(1, cone), top = V.hl + 0.1;
+  for (let i = half; i < N; i += 2) {
+    const q = i * 5 + 300007, y0 = (half ? -1 : 1) * hash01(q + 1) * 1.9 * Math.max(1, cone);   // чётные — за столбом, нечётные — перед ним
+    const v = (0.75 + 0.55 * hash01(q + 2)) * sp, par = 0.8 + 0.4 * hash01(q + 3), ph = hash01(q + 4), zz = top * (1 - lcFrac(ph + (G.ts * v) / top)), x = V.lamp[0] + (lcFrac(hash01(q) + (G.wd * par) / (2 * R)) * 2 - 1) * R + 0.05 * Math.sin(G.ts * (0.8 + ph) + ph * 30), I = lwAir(V, x, V.lamp[1] + y0, zz, cone);
+    if (I < 0.05 || hash01(q + 3) > (0.35 + I * 1.5) * Math.min(1, 0.16 + 1.2 * G.lv)) continue;
+    put(x, V.lamp[1] + y0, zz, v, Math.min(1, I * 1.25 * (0.6 + 0.8 * ph)) * G.lv, 1.05 + 0.9 * hash01(q + 2), par);
+  }
+  // снег по всему экрану: столбы над видимой землёй, холодный и слабый
+  if (p.area !== "lamp") {
+    const M = Math.round((tn ? 300 : 260) * dens * ((W * H) / (k * k * 57600)) ** 0.8), zt = 4.6, dim = clamp(lcPct(p.cool), 0, 2);
+    if (dim > 0) for (let i = half; i < M; i += 2) {
+      const q = i * 5 + 500009, vv = hash01(q + 1) * 1.75 - 0.05, d = V.ray(V.ox, vv * H), t = V.C[2] / -Math.min(-0.03, d[2]), y = V.C[1] + d[1] * t, wide = (W * 1.3 * t) / V.f, v = (0.7 + 0.6 * hash01(q + 2)) * sp, par = 0.8 + 0.5 * hash01(q + 3);
+      const xc = V.down(W / 2, vv * H)[0], x = xc + (lcFrac(hash01(q) + (G.wd * par) / wide) - 0.5) * wide + 0.06 * Math.sin(G.ts * (0.7 + hash01(q + 4)) + i), zz = zt * (1 - lcFrac(hash01(q + 4) + (G.ts * v) / zt)) - 0.02;
+      put(x, y, zz, v, Math.max(0.03, lwAir(V, x, y, zz, cone * 1.4) * 0.8 * G.lv), 0.9 + 0.8 * hash01(q + 2) + zz * 0.09, par);
+    }
+  }
+  lcStrokes(c, G, tn);
+}
+/** Близкие к окну хлопья: крупные, размытые. */
+function lwNear(c, V, p, G) {
+  const { W, H, k, tn } = V, b = clamp(lcPct(p.blur), 0, 3), N = Math.round(9 * Math.min(1.6, b) * (V.wide ? 1.6 : 1)), sp = clamp(lcPct(p.speed), 0.05, 3);
+  for (let i = 0; i < N; i++) {
+    const a = hash01(i * 4 + 700001), d = hash01(i * 4 + 700002), e = hash01(i * 4 + 700003), y = lcFrac(d + (G.ts * (70 + 50 * e) * sp * k) / (H + 40 * k)) * (H + 40 * k) - 20 * k, x = lcFrac(a + (G.wd * 95 * k) / (W + 60 * k)) * (W + 60 * k) - 30 * k, r = (3 + 3.5 * e) * k * Math.max(0.6, Math.min(1.6, b));
+    if (tn || !G.dot) { c.fillStyle = "#dfe6ff"; lvCircle(c, x, y, r * 0.38); c.fill(); } else c.drawImage(G.dot, x - r, y - r, r * 2, r * 2);
+  }
+}
+/** Позёмка: струи снега бегут по земле, пока дует. */
+function lwDrift(c, V, p, G) {
+  const amp = lwSm(0.12, 0.6, Math.abs(G.w.g)); if (amp <= 0) return;
+  const bins = G.bins, N = Math.round(130 * clamp(lcPct(p.gust), 0.3, 1.6)), sg = Math.sign(G.wv) || 1, X = 9; for (const b of bins) b.length = 0;
+  for (let i = 0; i < N; i++) {
+    const a = hash01(i * 5 + 800001), b = hash01(i * 5 + 800002), e = hash01(i * 5 + 800003); if (e > amp) continue;
+    const y = -2.4 + (V.car || p.around === "none" ? 8.4 : 5.4) * b, sp = 1.1 + 0.8 * a, x = lcFrac(a * 7 + (G.wd * sp) / (2 * X)) * 2 * X - X, L = (0.22 + 0.34 * e) * (0.5 + 0.5 * amp), n = 4, r = Math.hypot(x - V.lamp[0], y - V.lamp[1]), I = clamp(0.62 / (1 + (r / 2.6) ** 2) * G.lv, 0.05, 1), bk = Math.min(4, lcBucket(I));
+    const f = (t) => V.P(x - sg * L * t, y + 0.07 * Math.sin((x - sg * L * t) * 3.2 + a * 20), 0.07);
+    for (let j = 0; j < n; j++) { const u = f(j / n), w = f((j + 1) / n); if (Math.max(u[0], w[0]) < 0 || Math.min(u[0], w[0]) > V.W) continue; bins[bk * 6 + (V.tn ? 2 : 0)].push(u[0], u[1], w[0], w[1]); }
+  }
+  lcStrokes(c, G, V.tn);
+}
+
+// ---------- фонарь ----------
+const lwLine = (c, pts, w, st, cap = "round") => { c.strokeStyle = st; c.lineWidth = w; c.lineCap = cap; c.lineJoin = "round"; c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.stroke(); };
+const lwPoly = (c, pts, f) => { c.fillStyle = f; c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); c.fill(); };
+/** Сколько снега на плафоне, 0…1: после порыва или птицы нарастает заново. */
+function lwPost(c, V, p, G, now) {
+  const { hl, tn, P, S } = V, lit = (n, l, v) => mix(n, mix("#000000", l, clamp(v)), clamp(G.lv * Math.min(1, G.bright))), lw = (m, min = tn ? 2 : 1.2) => Math.max(min, m * S);
+  const dark = tn ? "#3a4878" : "#29304a", cream = mix(G.lamp, "#ffffff", 0.25), sl = lcSlide(p, now), cap = clamp(lcPct(p.cap), 0, 2) * (sl ? 0.2 + 0.8 * clamp(sl.t / 70000) : 1);
+  // столб: внизу толще, светлее к лампе; левая грань светлая, правая в тени
+  const seg = 10, R = 0.052, zt = hl - 0.42, at = (t) => P(0, 0, zt * t);
+  for (let i = 0; i < seg; i++) {
+    const a = at(i / seg), b = at((i + 1) / seg), v = 0.5 + 0.42 * lwSm(0.2, 1, (i + 1) / seg), w = R * 2 * (1.12 - 0.18 * (i / seg));
+    lwLine(c, [a, b], lw(w, tn ? 4 : 3), lit(dark, cream, v * 0.52), "butt");
+    lwLine(c, [[a[0] - w * S * 0.24, a[1]], [b[0] - w * S * 0.24, b[1]]], lw(w * 0.46, tn ? 2 : 1.4), lit(tn ? "#5468a8" : "#4a5678", cream, v), "butt");
+  }
+  const arm = []; for (let i = 0; i <= 9; i++) { const a = (i / 9) * (Math.PI / 2); arm.push(P(-0.42 * (1 - Math.cos(a)), 0, zt + 0.46 * Math.sin(a))); } arm.push(P(-0.76, -0.02, hl + 0.05));
+  lwLine(c, arm, lw(0.088, tn ? 4 : 3), lit(dark, cream, 0.42), "butt"); lwLine(c, arm.map(([x, y]) => [x - 0.012 * S, y + 0.018 * S]), lw(0.036, tn ? 2 : 1), lit(dark, cream, 0.8), "butt");
+  const snow = tn ? exact565(mix("#8fa4e8", G.lamp, 0.3 * G.lv)) : mix("#8493bd", G.lamp, 0.25 * G.lv), snowHi = tn ? "#d6e0ff" : "#b9c7e8";
+  if (cap > 0.15) lwLine(c, arm.slice(4).map(([x, y]) => [x + 0.004 * S, y - (0.035 + 0.012 * cap) * S]), lw(0.05 * Math.min(1.5, cap)), snow);
+  // плафон
+  const [lx, ly] = V.lamp, body = tn ? "#1c2440" : "#151a2a", v = clamp(G.lv * Math.min(1, 0.35 + 0.65 * G.bright) * (G.bright > 0 ? 1 : 0)), core = v > 0.12 ? mix(G.lamp, "#ffffff", clamp(0.35 + 0.6 * v)) : mix("#1c1a28", "#8a3414", G.bright > 0.02 ? clamp(v * 7 + 0.3) : 0), hot = tn ? exact565(mix("#201810", vivid(G.lamp), Math.min(1, v * 1.2))) : mix("#201810", G.lamp, v);
+  const glow = (r0, zz) => { if (tn || v < 0.02) return; const [x, y] = P(lx, ly - 0.1, zz), r = r0 * S; c.globalCompositeOperation = "lighter"; c.fillStyle = lvRadial(c, x, y, r, [[0, rgba(G.lamp, 0.75 * v)], [0.25, rgba(G.lamp, 0.34 * v)], [0.6, rgba(G.lamp, 0.09 * v)], [1, rgba(G.lamp, 0)]], "rgba(0,0,0,0)"); c.fillRect(x - r, y - r, r * 2, r * 2); c.globalCompositeOperation = "source-over"; };
+  if (p.head === "globe") {
+    const [x, y] = P(lx, ly, hl - 0.06), r = 0.2 * S; lwLine(c, [arm[arm.length - 1], P(lx, ly, hl + 0.1)], lw(0.07, 3), lit(dark, cream, 0.5)); c.fillStyle = hot; lvCircle(c, x, y, r * (tn ? 1.12 : 1)); c.fill(); c.fillStyle = core; lvCircle(c, x, y, r * 0.84); c.fill();
+    if (cap > 0.15) { c.fillStyle = snow; c.beginPath(); lcPath(c, [[-0.95, -0.35], [-0.6, -0.95 - 0.2 * cap], [0, -1.15 - 0.3 * cap], [0.6, -0.95 - 0.2 * cap], [0.95, -0.35], [0, -0.62]].map(([a, b]) => [x + a * r, y + b * r]), true); c.fill(); }
+    glow(0.62, hl - 0.06);
+  } else if (p.head === "bell") {
+    const ring = (r, zz) => { const o = []; for (let i = 0; i < 20; i++) { const a = (i / 20) * LV_TAU; o.push(P(lx + r * Math.cos(a), ly + r * Math.sin(a), zz)); } return o; };
+    lwLine(c, [arm[arm.length - 1], P(lx, ly, hl + 0.2)], lw(0.07, 3), lit(dark, cream, 0.5));
+    const [x, y] = P(lx, ly - 0.02, hl - 0.13); c.fillStyle = hot; c.beginPath(); c.ellipse(x, y, 0.2 * S, 0.17 * S, 0, 0, LV_TAU); c.fill(); c.fillStyle = core; c.beginPath(); c.ellipse(x, y, 0.15 * S, 0.13 * S, 0, 0, LV_TAU); c.fill(); glow(0.62, hl - 0.13);
+    lwPoly(c, ring(0.29, hl - 0.02), body); lwPoly(c, ring(0.17, hl + 0.1), lit(dark, cream, 0.1)); if (cap > 0.15) { lwPoly(c, ring(0.12 + 0.13 * Math.min(1, cap), hl + 0.1), snow); lwPoly(c, ring(0.07 + 0.08 * Math.min(1, cap), hl + 0.14 + 0.05 * cap), snowHi); }
+  } else {                                                             // плоский уличный, как на фото
+    const q = (u, w, zz) => P(-0.72 - u * 0.78, ly + w, zz), y0 = -0.15;
+    c.fillStyle = hot; lwPoly(c, [q(0.3, y0, hl + 0.0), q(0.98, y0 + 0.02, hl), q(0.93, y0, hl - 0.15), q(0.36, y0, hl - 0.15)], hot);
+    lwPoly(c, [q(0.36, y0, hl + 0.0), q(0.92, y0 + 0.02, hl), q(0.88, y0, hl - 0.105), q(0.41, y0, hl - 0.105)], core);
+    glow(0.72, hl - 0.08);
+    lwPoly(c, [q(-0.04, -0.06, hl + 0.05), q(0.22, y0, hl + 0.02), q(1, y0 + 0.03, hl), q(1.06, 0, hl), q(1, 0.13, hl), q(0.22, 0.15, hl + 0.04), q(-0.04, 0.06, hl + 0.06)], body);
+    if (cap > 0.15) { const e = Math.min(1.2, cap), t = hl + 0.05 + 0.06 * e; lwPoly(c, [q(0.12, -0.06 * e, t), q(0.3, -0.1 * e, t), q(0.94, -0.09 * e, t - 0.04), q(1, 0.02, t - 0.03), q(0.92, 0.12, t), q(0.25, 0.14, t + 0.02), q(0.08, 0.06, t + 0.02)], snow); lwLine(c, [q(0.24, 0.1, t + 0.04), q(0.6, 0.11, t + 0.04), q(0.9, 0.09, t + 0.01)], lw(0.035), snowHi); }
+  }
+  // съехавший снег
+  const fall = (t, m, n) => {
+    if (t < 0 || t > 1900) return;
+    const bins = G.bins; for (const b of bins) b.length = 0;
+    for (let i = 0; i < n; i++) {
+      const a = hash01(i * 3 + m * 7 + 90001), b = hash01(i * 3 + 90002), d = hash01(i * 3 + 90003), tt = t / 1000 - d * 0.35; if (tt < 0) continue;
+      const zz = hl + 0.05 - (0.6 * tt + 2.4 * tt * tt) * (0.7 + 0.5 * b); if (zz < 0) continue;
+      const [x, y] = P(-0.8 - 0.7 * a + G.sg * 0.35 * tt * d, ly - 0.16 - 0.3 * tt * (b - 0.2), zz), w = (b > 0.7 ? 2.8 : 1.6) * V.k * Math.pow(V.z, 0.8);
+      bins[Math.max(1, lcBucket(0.75 * G.lv)) * 6 + Math.min(5, Math.max(0, Math.round(Math.max(tn ? 2 : 1, w) * 2) - 2))].push(x, y, x, y - (1.5 + 3 * tt) * V.k);
+    }
+    lcStrokes(c, G, tn);
+  };
+  if (sl && cap > 0) fall(sl.t, sl.m, 40);
+  const b = lwBirdAt(p, now); if (b && lcPct(p.cap) > 0) { fall(b.t - b.in, b.e.m, 16); fall(b.t - b.in - b.sit, b.e.m + 50, 12); }
+}
+
+// ---------- котик ----------
+// Поза: таз, грудь, голова [x вперёд, y вверх, радиус], наклон головы, лапы передние и задние, хвост — три точки; единица ≈ 1,2 см.
+const LW_POSE = {
+  sit: [-7, 9, 9, 3, 19, 7, 8, 31, 7.2, 0.05, 7, 0, 10, 0, -1, 0, 1, 0, -14, 4, -21, 3, -27, 6, 0],
+  look: [-7, 9, 9, 2, 19.5, 7, 6, 32.5, 7.2, 0.85, 7, 0, 10, 0, -1, 0, 1, 0, -14, 4, -22, 3, -28, 8, 0],
+  stand: [-4, 15, 8.6, 1, 32, 7.2, 5, 45.5, 7, 0.75, 15, 45, 13, 37, -7, 0, 2, 0, -12, 9, -20, 6, -29, 11, 0],
+  left: [-4, 15, 8.6, 1.5, 32.5, 7.2, 6, 46, 7, 0.95, 17, 57, 13, 36, -7, 0, 3, 0, -12, 9, -21, 9, -29, 16, 0],
+  right: [-3, 15, 8.6, 2, 32.5, 7.2, 6.5, 46, 7, 0.9, 14, 35, 19, 54, -6, 0, 3, 0, -12, 9, -20, 5, -30, 7, 0],
+  clap: [-4, 16, 8.4, 1, 34, 7.2, 4, 47.5, 7, 1.05, 13, 60, 16.5, 58, -6, 0, 1, 0, -12, 10, -20, 8, -28, 15, 0],
+  crouch: [-12, 10, 8.6, 6, 8.5, 7, 15, 14, 7, 0.45, 16, 0, 11, 0, -10, 0, -6, 0, -20, 9, -28, 13, -34, 9, 0],
+  jump: [-4, 17, 8, 3, 33, 7, 8, 45.5, 7, 0.95, 17, 58, 14, 54, -10, 5, -5, 1, -12, 13, -18, 6, -21, -3, 17],
+  wash: [-7, 9, 9, 3, 18.5, 7, 9, 28, 7.2, -0.55, 14, 24, 9, 0, -1, 0, 1, 0, -14, 4, -21, 3, -27, 5, 0],
+  walk: [-11, 19, 7.6, 8, 20, 6.8, 18, 28, 6.8, 0.05, 9, 0, 8, 0, -12, 0, -11, 0, -18, 23, -25, 30, -28, 39, 0],
+};
+// Сценки: [мс, поза]; начало и конец — sit. hits — [мс, x, y]: сюда в этот миг прилетает снежинка.
+const LW_PLAY = {
+  catch: { keys: [[0, "sit"], [700, "look"], [2000, "look"], [2600, "stand"], [3400, "stand"], [3650, "left"], [3850, "left"], [4250, "stand"], [4900, "stand"], [5150, "right"], [5350, "right"], [5800, "stand"], [6700, "stand"], [7000, "clap"], [7600, "clap"], [8300, "sit"], [9200, "sit"]], hits: [[3700, 18, 59], [5200, 20, 57], [7050, 15, 61]] },
+  leap: { keys: [[0, "sit"], [600, "look"], [1800, "look"], [2400, "crouch"], [3700, "crouch"], [3950, "jump"], [4250, "jump"], [4550, "crouch"], [5100, "crouch"], [5900, "look"], [6900, "look"], [7600, "sit"], [8200, "sit"]], hits: [[4050, 17, 76]] },
+  wash: { keys: [[0, "sit"], [900, "wash"], [5200, "wash"], [6100, "sit"], [7000, "sit"]], hits: [] },
+  rest: { keys: [[0, "sit"], [2200, "sit"], [3000, "look"], [5600, "look"], [6400, "sit"], [8000, "sit"]], hits: [] },
+};
+const lwMix = (a, b, k) => a.map((v, i) => lvLerp(v, b[i], k));
+function lwKeys(keys, t) {
+  let i = 1; while (i < keys.length - 1 && keys[i][0] < t) i++;
+  return lwMix(LW_POSE[keys[i - 1][1]], LW_POSE[keys[i][1]], easeInOutCubic(clamp((t - keys[i - 1][0]) / (keys[i][0] - keys[i - 1][0]))));
+}
+/** Что делает котик сейчас: место, направление, поза, снежинка у лап. null — его нет. */
+function lwCat(p, V, now, back = 0) {
+  if (p.cat === "no") return null;
+  const lazy = 1 - clamp(lcPct(p.play, 60)), T = 10000, step = (ms) => {
+    const n = Math.floor(ms / T), t = ms - n * T, a = hash01(n * 3 + 41), b = hash01(n * 3 + 42), kind = a < lazy ? (b < 0.5 ? "wash" : "rest") : b < 0.68 ? "catch" : "leap", Q = LW_PLAY[kind];
+    return { kind, t, q: lwKeys(Q.keys, t), hits: Q.hits };
+  };
+  const sway = (q) => { const s = now / 1000; q[21] += 1.6 * Math.sin(s * 1.9); q[23] += 2.4 * Math.sin(s * 1.9 - 0.7); q[4] += 0.35 * Math.sin(s * 2.4); return q; };
+  let r = { dir: -1, dx: 0, w: 0 }, came = 1;
+  if (p.cat === "visit") {
+    const e = lwSlot(p, "visit", now, back); if (!e) return null;
+    const stay = Math.min(clamp(lcN(p.stay, 35), 5, 120) * 1000, e.T * 0.75), far = Math.max(1.2, V.down(V.W + 30 * V.k, V.P(...V.cat)[1], V.cat[2])[0] - V.cat[0]), go = (far / 0.75) * 1000, t = e.t; if (t < 0) return null;
+    r = { ...r, e, far, go, stay, t };
+    if (t > stay + go * 2) return { ...r, gone: t - stay - go * 2 };
+    if (t < go || t > go + stay) {
+      const dist = t < go ? far * (1 - t / go) : (far * (t - go - stay)) / go, ph = dist * 21, q = LW_POSE.walk.slice(), f = [[10, 0], [12, Math.PI], [14, Math.PI * 0.55], [16, Math.PI * 1.55]];
+      for (const [i, a] of f) { q[i] += 6 * Math.sin(ph + a); q[i + 1] = Math.max(0, 3.4 * Math.cos(ph + a)); }
+      q[7] += 0.6 * Math.sin(ph * 2);
+      const near = t < go ? lwSm(0, 0.16, dist / far) : lwSm(0, 0.12, dist / far);
+      return { ...r, dx: dist, dir: t < go ? -1 : near < 0.5 ? -1 : 1, q: lwMix(LW_POSE.sit, q, near), hits: [], walk: true };
+    }
+    came = t - go;
+    const s = step(came); if (stay - came < T - (came % T)) s.q = lwMix(s.q, LW_POSE.sit, lwSm(stay - 1400, stay - 500, came)), s.hits = stay - came < 1400 ? [] : s.hits;
+    r = { ...r, ...s };
+  } else r = { ...r, ...step(now) };
+  // гость или птица: садится и смотрит
+  const w = lwGuest(p, V, now); if (w.k > 0) { r.q = lwMix(r.q, LW_POSE[w.up ? "look" : "sit"], w.k); if (w.k > 0.3) r.hits = []; }
+  if (r.kind === "wash") { const u = lwSm(900, 1300, r.t) * lwSm(5300, 4900, r.t) * (1 - w.k); r.q[7] += u * 1.6 * Math.sin(now / 130); r.q[11] += u * 1.8 * Math.sin(now / 130 + 0.6); }
+  if (r.kind === "leap" && r.t > 2600 && r.t < 3700) r.q[0] += 0.9 * Math.sin(now / 55);                     // примеривается
+  r.q = sway(r.q);
+  return r;
+}
+/** Кого разглядывает котик: 0…1 и вверх ли смотреть. */
+function lwGuest(p, V, now) {
+  const b = lwBirdAt(p, now); if (b) return { k: lwSm(300, 900, b.t) * lwSm(b.in * 2 + b.sit + 500, b.in * 2 + b.sit - 300, b.t), up: true };
+  const w = lwWalker(p, V, now, 0); if (w && w.on) return { k: lwSm(0, 900, w.t) * lwSm(w.T, w.T - 900, w.t), up: false };
+  return { k: 0 };
+}
+const LW_COAT = { tabby: ["#8a5228", "#4a2812", "#e8c79c"], ginger: ["#d8691c", "#8e3a0c", "#ffdcae"], gray: ["#6c7180", "#3a3e4c", "#c9ccd6"], black: ["#23222c", "#121118", "#3a3844"], white: ["#efe6da", "#b9ab9c", "#ffffff"] };
+function lwCatDraw(c, V, p, G, r, now) {
+  if (!r || !r.q) return;
+  const { tn, k } = V, q = r.q, [gx0, gy, gz] = V.cat, gx = gx0 + r.dx, sz = 0.0122 * clamp(lcPct(p.catsize), 0.5, 2), [ox, oy, pm] = V.P(gx, gy, gz), u = pm * sz, d = r.dir;
+  const lit = clamp(G.lv * Math.min(1.1, G.bright)), [coat, dark, light] = LW_COAT[p.coat] ?? LW_COAT.tabby, nt = tn ? "#26305a" : "#141828", col = (h, v = 1) => mix(mix(nt, h, 0.18), mix("#000000", h, Math.min(1, v)), lit);
+  const M = (x, y) => [ox + (d * x * V.cr + (y + q[24]) * V.sr) * u, oy + (d * x * V.sr - (y + q[24]) * V.cr) * u];
+  // тень: те же шары и лапы, спроецированные от лампы
+  const cosA = 0.78, sinA = 0.5, SH = (x, y) => { const [a, b] = V.shade(gx + d * x * sz * cosA, gy - d * x * sz * sinA, gz + Math.max(0, y + q[24]) * sz, gz); return V.P(a, b, gz); };
+  const limb = (map, a, b, ra, rb, uu) => { const [x0, y0] = map(...a), [x1, y1] = map(...b), l = Math.hypot(x1 - x0, y1 - y0) || 1, nx = -(y1 - y0) / l, ny = (x1 - x0) / l, A = ra * uu, B = rb * uu; c.moveTo(x0 - nx * A, y0 - ny * A); c.lineTo(x1 - nx * B, y1 - ny * B); c.lineTo(x1 + nx * B, y1 + ny * B); c.lineTo(x0 + nx * A, y0 + ny * A); c.closePath(); c.moveTo(x0 + A, y0); c.arc(x0, y0, A, 0, LV_TAU); c.moveTo(x1 + B, y1); c.arc(x1, y1, B, 0, LV_TAU); };
+  const hip = [q[0], q[1]], ch = [q[3], q[4]], hd = [q[6], q[7]], up = q[9], ca = Math.cos(up), sa = Math.sin(up), h = (a, b) => [hd[0] + a * ca - b * sa, hd[1] + a * sa + b * ca], ce = Math.cos(up * 0.45), se = Math.sin(up * 0.45), ear = (a, b) => [hd[0] + a * ce - b * se, hd[1] + a * se + b * ce];
+  const tail = [[hip[0] - q[2] * 0.6, hip[1] - 1], [q[18], q[19]], [q[20], q[21]], [q[22], q[23]]], fem = [hip[0] + 1.5, hip[1] - 2], sho = [ch[0] + 1.5, ch[1] - 1];
+  if (lit > 0.03) {
+    c.fillStyle = `rgba(${tn ? "56,32,24" : "44,36,44"},${(0.66 * lit).toFixed(3)})`; c.beginPath();
+    const s = u * 0.82; limb(SH, hip, ch, q[2], q[5], s); limb(SH, ch, hd, q[5] * 0.8, q[8] * 0.95, s); limb(SH, sho, [q[10], q[11]], 2.6, 2, s); limb(SH, sho, [q[12], q[13]], 2.6, 2, s); limb(SH, fem, [q[14], q[15]], 3.4, 2.2, s); limb(SH, fem, [q[16], q[17]], 3.4, 2.2, s);
+    for (let i = 0; i < 3; i++) limb(SH, tail[i], tail[i + 1], 2.4, 2.2, s); for (const e of [-1, 1]) limb(SH, ear(-1 + e * 2.8, 5), ear(-1.2 + e * 4, 11), 2, 0.4, s);
+    c.fill();
+  }
+  c.fillStyle = `rgba(20,20,40,${(0.3 + 0.2 * lit).toFixed(2)})`; c.beginPath(); c.ellipse(ox + d * -1.5 * u, oy + 0.6 * u, (11 - q[24] * 0.2) * u, 3.2 * u, 0, 0, LV_TAU); c.fill();   // примятый снег под лапами
+  const body = (cBody, cFar, cTail, cHead, wide) => {
+    const b = (f) => { c.beginPath(); f(); c.fill(); }, e = wide;
+    c.fillStyle = cTail; b(() => { const pts = []; for (let i = 0; i < 3; i++) for (let j = 0; j < 4; j++) { const t = j / 4, A = tail[Math.max(0, i - 1)], B = tail[i], C = tail[i + 1], E = tail[Math.min(3, i + 2)]; pts.push([0, 1].map((n) => 0.5 * (2 * B[n] + (C[n] - A[n]) * t + (2 * A[n] - 5 * B[n] + 4 * C[n] - E[n]) * t * t + (3 * B[n] - A[n] - 3 * C[n] + E[n]) * t * t * t))); } pts.push(tail[3]); for (let i = 0; i < pts.length - 1; i++) limb(M, pts[i], pts[i + 1], 2.5 + e, 2.4 + e, u); });
+    c.fillStyle = cFar; b(() => { limb(M, sho, [q[12], q[13] + 1.8], 3.2 + e, 2.4 + e, u); limb(M, fem, [q[14], q[15] + 1.8], 4 + e, 2.5 + e, u); });
+    c.fillStyle = cBody; b(() => { limb(M, hip, ch, q[2] + e, q[5] + e, u); limb(M, ch, hd, q[5] * 0.82 + e, q[8] * 0.8 + e, u); limb(M, fem, [q[16], q[17] + 1.8], 4.6 + e, 2.6 + e, u); limb(M, sho, [q[10], q[11] + 1.8], 3.3 + e, 2.5 + e, u); });
+    c.fillStyle = cHead; b(() => { const [x, y] = M(...hd); lvCircle(c, x, y, (q[8] + e) * u); c.fill(); c.beginPath(); limb(M, h(2, -1.2), h(5.6, -1.6), 4 + e, 2.9 + e, u); });
+    for (const s of [1, -1]) lwPoly(c, [M(...ear(s * 3.4 - 3.6 - e, 4.4)), M(...ear(s * 3.8 - 1, 12.6 + e * 1.3)), M(...ear(s * 3 + 2.4 + e, 4.8))], s > 0 ? cFar : cHead);
+  };
+  const rim = col(mix(light, G.lamp, 0.35), 1);
+  c.save(); c.translate(-0.7 * k * Math.min(1.6, V.z), -0.75 * k * Math.min(1.6, V.z)); if (lit > 0.1) body(rim, rim, rim, rim, 0.2); c.restore();                      // кромка света от лампы
+  body(col(coat, 0.86), col(dark, 0.95), col(dark, 1), col(coat, 0.95), 0);
+  if (p.coat !== "black" && p.coat !== "white") { const n = 4; for (let i = 0; i < n; i++) { const t = 0.12 + (0.8 * i) / n, x = lvLerp(hip[0], ch[0], t), y = lvLerp(hip[1], ch[1], t), rr = lvLerp(q[2], q[5], t), l = Math.hypot(ch[0] - hip[0], ch[1] - hip[1]) || 1, nx = -(ch[1] - hip[1]) / l, ny = (ch[0] - hip[0]) / l; lwLine(c, [M(x + nx * rr * 0.95, y + ny * rr * 0.95), M(x + nx * rr * 0.1, y + ny * rr * 0.1 - 1)], Math.max(1, 2 * u), col(dark, 0.9)); } }
+  c.fillStyle = col(light, 0.95); { const [x, y] = M(...h(5.2, -2.4)); lvCircle(c, x, y, 2.9 * u); c.fill(); } for (const i of [10, 16]) { const [x, y] = M(q[i] + 0.6, q[i + 1] + 1.6); lvCircle(c, x, y, 2.5 * u); c.fill(); } { const a = M(ch[0] + 4.2, ch[1] + 2), b = M(ch[0] + 3.4, ch[1] - 5); lwLine(c, [a, b], Math.max(1, 4.2 * u), col(light, 0.8)); }
+  const [ex, ey] = M(...h(3, 1.8)), shut = lcFrac(now / 3700) < 0.04; if (!shut) { c.fillStyle = lit < 0.35 ? (tn ? "#b0ff60" : "#a8e860") : "#0c0a0c"; lvCircle(c, ex, ey, Math.max(tn ? 1.1 : 0.8, (lit < 0.35 ? 1.9 : 1.25) * u)); c.fill(); if (lit < 0.35) { const [x, y] = M(...h(5.6, 1.2)); lvCircle(c, x, y, Math.max(tn ? 1 : 0.7, 1.5 * u)); c.fill(); } }   // без света глаза светятся
+  // снежинки, которых он ловит
+  for (const [th, hx, hy] of r.hits) {
+    const t = r.t - th, [x, y] = M(hx, hy); c.fillStyle = tn ? "#ffffff" : mix("#aab8e0", "#fffdf4", lit);
+    if (t < 0 && t > -2600) { const w = -t / 1000; lvCircle(c, x + d * (5 * Math.sin(w * 2.6)) * u, y - w * 17 * k * Math.pow(V.z, 0.8), Math.max(tn ? 2 : 1.5, 2.3 * u)); c.fill(); }
+    else if (t >= 0 && t < 650) for (let i = 0; i < 7; i++) { const a = -0.3 - i * 0.42, s = t / 1000, v = 34 + 16 * hash01(i + 5); lvCircle(c, x + d * -Math.cos(a) * v * s * u, y + (Math.sin(a) * v * s + 60 * s * s) * u, Math.max(tn ? 1.2 : 0.8, 1.5 * u * (1 - s))); c.fill(); }
+  }
+  if (r.kind === "leap" && r.t > 4500 && r.t < 5200) { const s = (r.t - 4500) / 1000; c.fillStyle = tn ? "#ffffff" : rgba(mix("#aab8e0", "#fffaf0", lit), 0.9 - s); for (let i = 0; i < 12; i++) { const a = (i / 11) * Math.PI, v = 22 + 20 * hash01(i + 60); lvCircle(c, ox + Math.cos(a) * v * (0.3 + s) * u, oy - (Math.sin(a) * v * s - 40 * s * s) * u, Math.max(1, 1.7 * u * (1 - s))); c.fill(); } }
+}
+/** Следы котика: от края кадра к месту, где он сидит. */
+function lwPaws(c, V, p, G, r) {
+  if (!r || V.car) return;
+  const sz = 0.0122 * clamp(lcPct(p.catsize), 0.5, 2), far = r.far ?? Math.max(1.2, V.down(V.W + 30 * V.k, V.P(...V.cat)[1])[0] - V.cat[0]), life = clamp(lcN(p.tracks, 45), 3, 120) * 1000, lit = clamp(G.lv * Math.min(1, G.bright));
+  const lanes = r.e ? [[0, Math.min(1, r.t / r.go)], ...(r.t > r.go + r.stay ? [[1, (r.t - r.go - r.stay) / r.go]] : [])] : [[0, 1]], step = 13 * sz;
+  for (const [lane, part] of lanes) for (let i = 0, x; (x = i * step) < far; i++) {
+    const done = lane ? x / far < part : 1 - x / far < part; if (!done) continue;
+    let f = 1; if (r.e) { const at = lane ? r.go + r.stay + (x / far) * r.go : r.go * (1 - x / far); f = 1 - (r.t - at) / life; if (f <= 0) continue; f = Math.ceil(f * 3) / 3; }
+    const wx = V.cat[0] + x + 0.09, wy = V.cat[1] - 0.03 + (lane ? -0.16 : 0) + 0.1 * Math.sin(x * 2.1 + lane) + (i % 2 ? 0.032 : -0.032), [sx, sy, q] = V.P(wx, wy, 0.02); if (sx > V.W + 5) continue;
+    c.fillStyle = `rgba(${V.tn ? "44,28,40" : "40,36,56"},${((0.34 + 0.24 * lit) * f).toFixed(2)})`; c.beginPath(); c.ellipse(sx, sy, Math.max(V.tn ? 1.6 : 1.1, 2.9 * sz * q), Math.max(V.tn ? 1.1 : 0.8, 2 * sz * q), 0, 0, LV_TAU); c.fill();
+  }
+}
+
+// ---------- прохожий под зонтом ----------
+function lwWalker(p, V, now, back) {
+  if (p.walk === false) return null;
+  const e = lwSlot(p, "walk", now, back); if (!e || e.t < 0) return null;
+  V.lwQ ??= (() => { const inside = (q) => { const [x, y] = lwWay(q), a = V.P(x, y, 0), b = V.P(x, y, 2); return Math.max(a[0], b[0]) > -45 * V.k * V.z && Math.min(a[0], b[0]) < V.W + 45 * V.k * V.z && a[1] > -10 && b[1] < V.H + 30 * V.k; }; let a = 9, b = -14; for (let q = -14; q <= 9; q += 0.25) if (inside(q)) { a = Math.min(a, q); b = Math.max(b, q); } return a < b ? [a - 0.3, b + 0.3] : [0, 0.5]; })();
+  const [a, b] = V.lwQ, v = 1.02, T = ((b - a) / v) * 1000, way = e.r(1) < 0.5 ? 1 : -1, t = e.t, on = t < T, s = (Math.min(t, T) / 1000) * v;
+  return { e, a, b, T, way, t, on, s, v, q: way > 0 ? a + s : b - s, at: (q) => ((way > 0 ? q - a : b - q) / v) * 1000 };
+}
+function lwSteps(c, V, p, G, w) {
+  const life = clamp(lcN(p.tracks, 45), 3, 120) * 1000, lit = clamp(G.lv * Math.min(1, G.bright)), step = 0.36;
+  for (let i = 0, q; (q = w.a + i * step) < w.b; i++) {
+    const age = (w.t - w.at(q)) / life; if (age < 0 || age >= 1) continue;
+    const f = Math.ceil((1 - age) * 3) / 3, [x, y] = lwWay(q, i % 2 ? 0.09 : -0.09), m = V.P(x, y, -0.06), n = V.P(x + LW_DIR[0] * 0.13, y + LW_DIR[1] * 0.13, -0.06);
+    lwLine(c, [m, n], Math.max(2, 0.085 * V.S), `rgba(${V.tn ? "44,28,40" : "40,36,56"},${((0.34 + 0.26 * lit) * f).toFixed(2)})`);
+  }
+}
+const LW_UMB = { red: "#e0281c", yellow: "#ffbe1a", blue: "#2f7dff", green: "#22b45a", dark: "#343a52" };
+function lwWalkDraw(c, V, p, G, w) {
+  if (!w.on) return;
+  const { tn, S } = V, [x, y] = lwWay(w.q), lit = clamp(G.lv * Math.min(1.1, G.bright)), ph = (w.s / 0.72) * Math.PI, bob = 0.02 * Math.abs(Math.cos(ph)), lean = clamp(G.w.g, -1, 1) * 0.12, um = LW_UMB[p.umbrella] ?? LW_UMB.red;
+  const dx = LW_DIR[0] * w.way, dy = LW_DIR[1] * w.way, nt = tn ? "#26305a" : "#10131f", at = (f, s, z) => [x + dx * f - dy * s, y + dy * f + dx * s, z];
+  const top = 2.02 + bob, rim = 1.8 + bob, R = 0.56, ring = []; for (let i = 0; i < 16; i++) { const a = (i / 16) * LV_TAU, r = i % 2 ? R * 0.94 : R; ring.push([x + dx * 0.1 + lean + r * Math.cos(a), y + dy * 0.1 + r * Math.sin(a), rim + (i % 2 ? 0.03 : -0.02) - lean * Math.cos(a) * 0.8]); }
+  const feet = [0, 1].map((i) => { const s = Math.sin(ph + i * Math.PI) * 0.3; return at(s, i ? 0.09 : -0.09, Math.max(0, Math.cos(ph + i * Math.PI)) * 0.1 - 0.05); });
+  // тень зонта и ног: поворачивается, пока он идёт мимо лампы
+  if (lit > 0.03) {
+    c.fillStyle = `rgba(${tn ? "50,30,26" : "40,34,46"},${(0.56 * lit).toFixed(3)})`; c.beginPath(); ring.forEach((q, i) => { const [a, b] = V.shade(...q), [u, v] = V.P(a, b, 0); if (i) c.lineTo(u, v); else c.moveTo(u, v); }); c.closePath(); c.fill();
+    const g0 = V.P(x, y, 0), g1 = V.P(...V.shade(x, y, 1.45), 0); lwLine(c, [g0, g1], Math.max(3, 0.3 * S), `rgba(${tn ? "50,30,26" : "40,34,46"},${(0.4 * lit).toFixed(3)})`);
+  }
+  const coat = mix(nt, "#4a3a34", 0.55 * lit), coatHi = mix(nt, mix("#8a6a50", G.lamp, 0.35), 0.8 * lit);
+  for (const f of feet) lwLine(c, [V.P(...at(0, 0, 0.72)), V.P(...f)], Math.max(2, 0.12 * S), mix(nt, "#1c1a24", 0.6 * lit));
+  const a = V.P(...at(0, 0, 0.45)), b = V.P(...at(0, 0, 1.42)), hw = 0.25 * S, hs = 0.17 * S, r = (q, o) => [q[0] + o * V.cr, q[1] + o * V.sr];
+  lwPoly(c, [r(a, -hw), r(b, -hs), r(b, hs), r(a, hw)], coat); lwLine(c, [r(a, -hw * 0.6), r(b, -hs * 0.6)], Math.max(1.5, 0.07 * S), coatHi);
+  const hand = V.P(...at(0.16, 0.1, 1.15)); lwLine(c, [V.P(...at(0, 0.12, 1.36)), hand], Math.max(2, 0.09 * S), coatHi);
+  { const [hx, hy] = V.P(...at(0.02, 0, 1.6)); c.fillStyle = mix(nt, "#6a4432", 0.7 * lit); lvCircle(c, hx, hy, 0.12 * S); c.fill(); }
+  const ax = V.P(x + dx * 0.1 + lean * 1.4, y + dy * 0.1, top + 0.03), pr = ring.map((q) => V.P(...q)), lv = [V.lamp[0] - x, V.lamp[1] - y], ll = Math.hypot(...lv) || 1;
+  for (let i = 0; i < 16; i += 2) {
+    const am = ((i + 1) / 16) * LV_TAU, f = 0.62 + 0.38 * ((Math.cos(am) * lv[0] + Math.sin(am) * lv[1]) / ll) * Math.min(1, ll);
+    lwPoly(c, [ax, pr[i], pr[i + 1], pr[(i + 2) % 16]], mix(mix(nt, um, tn ? 0.35 : 0.2), mix("#000000", um, clamp(f + (i % 4 ? 0.06 : 0))), lit));
+  }
+  for (let i = 0; i < 16; i += 2) lwLine(c, [ax, pr[i]], Math.max(1, 0.012 * S), rgba("#000000", 0.28));
+  // снег на куполе
+  c.fillStyle = mix("#7d8cba", mix(G.lamp, "#ffffff", 0.5), lit); c.beginPath(); lcPath(c, Array.from({ length: 9 }, (_, i) => { const a = (i / 9) * LV_TAU, r = R * (0.3 + 0.22 * hash01(i + w.e.m * 11)); return V.P(x + dx * 0.1 + lean * 1.2 + r * Math.cos(a), y + dy * 0.1 + 0.05 + r * Math.sin(a), top - 0.06); }), true); c.fill();
+}
+
+// ---------- птица на фонаре ----------
+function lwBirdAt(p, now) {
+  if (p.bird === "no") return null;
+  const e = lwSlot(p, "bird", now); if (!e) return null;
+  const fly = 1700, sit = 7000 + 5000 * e.r(2); return e.t < 0 || e.t > fly * 2 + sit ? null : { e, t: e.t, in: fly, sit };
+}
+function lwBird(c, V, p, G, now) {
+  const b = lwBirdAt(p, now); if (!b) return;
+  const { hl, tn, S } = V, red = p.bird === "bullfinch", u = S * (red ? 0.0135 : 0.0185) * clamp(lcPct(p.birdsize), 0.5, 2), perch = [-0.06, 0, hl - 0.1], lit = clamp(G.lv * Math.min(1, G.bright)), ink = mix(tn ? "#2c3868" : "#0d1020", "#2b2730", lit), hi = mix(tn ? "#5c70b8" : "#39435f", mix("#6a5f60", G.lamp, 0.3), lit), belly = mix("#4a2030", "#f0402c", 0.25 + 0.75 * lit);
+  const go = b.t < b.in ? 1 - easeOutCubic(b.t / b.in) : b.t > b.in + b.sit ? easeInOutCubic((b.t - b.in - b.sit) / b.in) : 0, away = b.t > b.in, sd = (away ? b.e.r(4) : b.e.r(3)) < 0.5 ? -1 : 1;
+  const [x, y] = V.P(perch[0] + sd * 4.6 * go, perch[1] + 1.8 * go, perch[2] + 1.6 * go * (2 - go)), face = go > 0 ? (away ? sd : -sd) : b.e.r(5) < 0.5 ? -1 : 1, M = (a, h) => [x + (face * a * V.cr + h * V.sr) * u, y + (face * a * V.sr - h * V.cr) * u], el = (a, h, rx, ry, col) => { c.fillStyle = col; c.beginPath(); const [X, Y] = M(a, h); c.ellipse(X, Y, rx * u, ry * u, 0, 0, LV_TAU); c.fill(); };
+  if (go > 0.015) {
+    const fl = Math.sin(now / (red ? 38 : 62)), w = 15 * (0.35 + 0.65 * Math.abs(fl)), s = fl > 0 ? 1 : -0.5;
+    lwPoly(c, [M(4, 5), M(-3, 5 + w * s), M(-9, 6 + w * s * 0.9), M(-5, 4)], hi); lwPoly(c, [M(-8, 6), M(-17, 7), M(-17, 3.5), M(-8, 3)], ink); el(0, 5, 9, 4, ink); if (red) el(3, 3.6, 5, 2.8, belly); el(8.5, 7, 3.3, 3, ink); lwPoly(c, [M(11, 8), M(15, 6.6), M(11, 5.8)], ink); lwPoly(c, [M(5, 5), M(0, 5 + w * s * 1.1), M(-6, 5 + w * s), M(-4, 4)], ink);
+    return;
+  }
+  const t = (b.t - b.in) / 1000, peek = Math.floor(t / 1.3), turn = hash01(peek + b.e.m * 7), hop = t < 0.35 ? Math.sin((t / 0.35) * Math.PI) * 2 : 0, hx = turn < 0.4 ? 5 : 2.4, hy = 14 + (turn > 0.75 ? -1.5 : 0) + hop, beak = turn < 0.7 ? 1 : -1;
+  lwPoly(c, [M(-5, 6 + hop), M(-14, -1 + hop), M(-11.5, -3 + hop), M(-2, 3 + hop)], ink); el(-1, 6.5 + hop, 7, 5.8, ink); if (red) el(2.6, 6 + hop, 4.4, 4.8, belly); el(2, 10 + hop, 4.6, 4.6, red ? belly : ink); el(hx, hy, 3.9, 3.7, ink); lwPoly(c, [M(hx + beak * 3, hy + 1.2), M(hx + beak * (red ? 6 : 8.4), hy - 0.6), M(hx + beak * 3, hy - 1.6)], ink); lwLine(c, [M(-6, 9 + hop), M(-1, 11.4 + hop), M(2, 11.6 + hop)], Math.max(1, 1.5 * u), hi);
+}
+
+// ---------- свет со стороны: окно и фары ----------
+/** Окно дома напротив: прямоугольник с переплётом ложится на снег, внутри проходит тень человека. */
+function lwWindow(c, mem, V, p, G) {
+  const e = p.win === false ? null : lwSlot(p, "win", G.now); if (!e) return;
+  const D = Math.min(24000, e.T * 0.5), t = e.t; if (t < 0 || t > D) return;
+  const a = (t < 80 ? 0.6 : 1) * (t > D - 60 ? 0.5 : 1), X = V.wide ? 1.75 : 1.5, Y = 4.75, w = 1.55, h = 2.1, sk = 0.2, un = (x, y) => [(x - X - sk * (y - Y)) / w, (y - Y) / h];
+  if (!mem.lwA) return;
+  mem.lwWin ??= lwLayer(mem, V, "#ffb24a", (g) => {
+    const [u, v] = un(g.x + g.z * 0.25, g.y - g.z * 0.75), b = 0.035, s = (q, l, r) => lwSm(l - b, l + b, q) * lwSm(r + b, r - b, q); if (u < -0.6 || u > 0.6 || v < -0.6 || v > 0.6) return 0;
+    return s(v, -0.5, 0.5) * (s(u, -0.5, -0.04) + s(u, 0.04, 0.5)) * (1 - 0.9 * s(v, 0.17, 0.23)) * (0.35 + 0.65 * Math.max(0, 0.75 * g.nz - 0.5 * g.ny)) * 0.72 * (0.5 + 0.5 * g.ao);
+  });
+  const f = a * clamp(lcPct(p.side), 0, 2); c.save(); c.globalCompositeOperation = "lighter"; c.globalAlpha = Math.min(1, f); c.drawImage(mem.lwWin, 0, 0); c.restore();
+  // силуэт за стеклом
+  const s = (t - D * 0.3) / (D * 0.32); if (s <= 0 || s >= 1) return;
+  const sd = e.r(3) < 0.5 ? -1 : 1, ux = sd * (s * 1.5 - 0.75), hl = 0.2, pt = (u, v) => { const y = Y + clamp(v, -0.5, 0.47) * h, x = X + sk * (y - Y) + clamp(u, -0.49, 0.49) * w; return V.P(x, y, 0.03); }, q = [[-0.17, -0.5], [-0.17, -0.02], [-0.06, 0.06], [-0.09, 0.14], [-0.07, 0.26], [0, 0.31], [0.07, 0.26], [0.09, 0.14], [0.06, 0.06], [0.17, -0.02], [0.17, -0.5]];
+  if (Math.abs(ux) < 0.5 + hl) lwPoly(c, q.map(([u, v]) => pt(ux + u, v)), rgba(V.tn ? "#181c38" : "#1a2038", 0.72));
+}
+/** Во двор заехала машина: сама за кадром, веер фар с длинными тенями проходит по снегу. */
+function lwBeams(c, mem, V, p, G) {
+  const e = p.car === false ? null : lwSlot(p, "car", G.now); if (!e || !mem.lwA) return;
+  const D = 5200, u = e.t / D; if (u <= 0 || u >= 1) return;
+  const O = [8.6, 0.9, 0.8], f = clamp(lcPct(p.side), 0, 2);
+  mem.lwCar ??= lwLayer(mem, V, "#e8f0ff", (g) => {
+    const dx = O[0] - g.x, dy = O[1] - g.y, dz = O[2] - g.z, d = Math.hypot(dx, dy, dz) || 1, n = Math.max(0, (g.nx * dx + g.ny * dy + g.nz * dz) / d);
+    const q = Math.hypot(-g.x * (O[1]) + g.y * O[0]) / Math.hypot(O[0], O[1]), pole = g.x * O[0] + g.y * O[1] < 0 ? 1 - 0.8 * lwSm(0.1, 0.05, q) : 1;
+    return (0.5 + 1.5 * n) * (0.1 + 0.9 * lwOpen(mem.lwT.hs, g.x, g.y, g.z + 0.09, O, 0.07, 90)) * pole * (0.7 / (1 + (d / 8) ** 2)) * (0.4 + 0.6 * g.ao);
+  });
+  const T = (mem.lwTmp ??= new OffscreenCanvas(V.W, V.H)), t = T.getContext("2d"), ang = lvLerp(2.3, 3.75, easeInOutCubic(u)), arc = (h) => { const o = [V.P(O[0], O[1], 0)]; for (let i = -6; i <= 6; i++) { const a = ang + (h * i) / 6; o.push(V.P(O[0] + 17 * Math.cos(a), O[1] + 17 * Math.sin(a), 0)); } return o; };
+  t.globalCompositeOperation = "source-over"; t.clearRect(0, 0, V.W, V.H); const n = V.tn ? 7 : 14; for (let i = 0; i < n; i++) lwPoly(t, arc(0.44 - (0.34 * i) / n), `rgba(255,255,255,${V.tn ? 0.26 : 0.15})`);   // край веера — плавный
+  t.globalCompositeOperation = "source-in"; t.drawImage(mem.lwCar, 0, 0);
+  c.save(); c.globalCompositeOperation = "lighter"; c.globalAlpha = Math.min(1, lwSm(0, 0.14, u) * lwSm(1, 0.86, u) * f); c.drawImage(T, 0, 0); c.restore();
+}
+
+// ---------- гирлянда на ели ----------
+function lwGarland(c, V, p, G) {
+  if (p.garland !== "warm" && p.garland !== "color" || p.around === "cars" || p.around === "none") return;
+  const cols = p.garland === "warm" ? ["#ffc060"] : ["#ff4030", "#ffc030", "#40e070", "#50a0ff"];
+  for (const [n, q] of [[0, 0], [1, 1], [2, 2]].map(([a, b]) => [a, LW_FIRS[b]])) { const [fx, fy, R, F] = q; if (n === 2 && !V.wide) continue; for (let i = 0; i < 26; i++) {
+    const t = (i + 0.7) / 26.5, a = -Math.PI / 2 + Math.sin(i * 2.4 + n) * 1.25, r = R * (0.14 + 0.8 * t), [x, y, m] = V.P(fx + r * Math.cos(a), fy + r * Math.sin(a), F * (0.97 - 0.86 * t) + 0.06), col = cols[i % cols.length], on = p.area === "lamp" ? 1 : 0.55 + 0.45 * Math.sin(G.ts * 1.3 + i * 2.1 + n), s = Math.max(V.tn ? 1.5 : 1.1, 0.028 * m);
+    if (!V.tn) { c.fillStyle = lvRadial(c, x, y, s * 4.5, [[0, rgba(col, 0.55 * on)], [1, rgba(col, 0)]], "rgba(0,0,0,0)"); c.fillRect(x - s * 5, y - s * 5, s * 10, s * 10); }
+    c.fillStyle = V.tn ? (on > 0.4 ? exact565(col) : exact565(mix("#000000", col, 0.55))) : mix(col, "#ffffff", 0.45 * on); lvCircle(c, x, y, s); c.fill();
+  } }
+}
+
+// ---------- кадр ----------
+function lwDraw(c, st, p, th, W, H, mem) {
+  const now = st.now, V = lwView(W, H, p), red = reduced(p), bright = clamp(lcPct(p.bright), 0, 2) ** 0.9, only = p.area === "lamp", lamp = p.hue === "own" ? vivid(p.color) : LW_HUES[p.hue] ?? LW_HUES.cream;
+  const lv = red && p.blink !== false ? 0.25 * Math.round(lcLevel(p, now) * 4) : lcLevel(p, now), w = lcWind(p, now, mem, 1);
+  // рамка «только у фонаря»: воздух под лампой и котик; событие за её краем — на это время весь экран
+  const al = (v, up) => (up ? Math.ceil(v / 16) : Math.floor(v / 16)) * 16, lampS = V.P(...V.lamp), foot = V.P(V.lamp[0], V.lamp[1], 0), catS = V.P(...V.cat), cu = catS[2] * 0.0122 * clamp(lcPct(p.catsize), 0.5, 2), cat = p.cat !== "no";
+  const box = (() => {
+    const x1 = clamp(al(Math.max(foot[0] + 0.9 * V.S, cat ? catS[0] + 46 * cu : 0), 1), 64, W), y1 = clamp(al(Math.max(foot[1] + 0.1 * V.S, cat ? catS[1] + 19 * cu : 0), 1), 64, H), cap = Math.min(0.68 * W * H, 75000);
+    let x0 = clamp(al(lampS[0] - 0.9 * V.S), 0, x1 - 64), y0 = clamp(al(lampS[1] - 0.25 * V.S), 0, y1 - 64);
+    for (let i = 0; i < 24 && (x1 - x0) * (y1 - y0) > cap; i++) { if (i % 3 < 2 && x0 + 16 < lampS[0] - 0.35 * V.S) x0 += 16; else y0 += 16; }   // больше 70 % экрана ушло бы целым кадром
+    return [x0, y0, x1 - x0, y1 - y0];
+  })();
+  const walks = []; for (let b = 0; b < 2; b++) { const q = lwWalker(p, V, now, b); if (q && q.t < q.T + clamp(lcN(p.tracks, 45), 3, 120) * 1000) walks.push(q); }
+  const kit = lwCat(p, V, now), bird = lwBirdAt(p, now), slot = (k, on, D) => { const e = on === false ? null : lwSlot(p, k, now); return e && e.t > -300 && e.t < D(e) + 400; };
+  const busy = only && (walks.some((q) => q.t < q.T + 300) || !!bird || slot("car", p.car, () => 5200) || slot("win", p.win, (e) => Math.min(24000, e.T * 0.5)) || !!kit?.walk || kit?.gone < 400 || Math.abs(w.g) > 0.1), fade = (t) => Math.floor(Math.max(0, t) / (clamp(lcN(p.tracks, 45), 3, 120) * 1000 / 6));
+  const mark = [lv, ...walks.map((q) => fade(q.t)), kit?.e ? fade(kit.t) : 0, busy].join(), flare = mem.lwMark !== undefined && mem.lwMark !== mark, rect = !only || busy || flare ? [0, 0, W, H] : box; mem.lwMark = mark;
+  const share = p.$share > 0 ? p.$share : 1, ms = 1.5 + rect[2] * rect[3] * share * 0.00085, fps = lvFpsOf(p, lcN(p.fps, 0) || [20, 15, 10].find((f) => f * ms <= (only && rect[2] < W ? 660 : 530)) || (W * H * share > 80000 ? 5 : 10));
+
+  if (typeof OffscreenCanvas === "undefined") {                         // без холстов (тесты) — плоский вид
+    c.fillStyle = "#1c2644"; c.fillRect(0, 0, W, H); c.fillStyle = mix("#1c2644", lamp, 0.75 * clamp(lv * bright)); c.beginPath(); c.ellipse(foot[0], foot[1], 2.6 * V.S, 1.9 * V.S, 0, 0, LV_TAU); c.fill();
+  } else {
+    lwStatic(mem, V, p, lamp, bright);
+    c.drawImage(mem.lwA, 0, 0); if (lv > 0) { c.save(); c.globalAlpha = lv; c.drawImage(mem.lwB, 0, 0); c.restore(); }
+  }
+  const G = { now, ts: now / 1000, lv: lv * Math.min(1.4, bright), bright, w, wd: w.d / 85, wv: w.v / 85, exp: Math.max(0.07, 1 / fps) * (V.tn ? 0.42 : 0.7), red, lamp, sg: 1, pal: lcPalette(V, lamp, p), bins: Array.from({ length: 36 }, () => []), dot: V.tn ? null : mem.lwDot, rect: only ? box : null };
+  const sl = lcSlide(p, now); if (sl) G.sg = lcGustNet(sl.m) < 0 ? -1 : 1;
+  lwWindow(c, mem, V, p, G); lwBeams(c, mem, V, p, G); lwGarland(c, V, p, G);
+  for (const q of walks) lwSteps(c, V, p, G, q);
+  lwPaws(c, V, p, G, kit); if (!only || busy) lwDrift(c, V, p, G);
+  const inBox = (f) => { c.save(); if (only) { c.beginPath(); c.rect(...(busy ? [0, 0, W, H] : box)); c.clip(); } f(); c.restore(); };   // вне рамки ничего не движется
+  inBox(() => lwSnow(c, V, p, G, 0));
+  for (const q of walks) lwWalkDraw(c, V, p, G, q);
+  inBox(() => lwCatDraw(c, V, p, G, kit, now)); lwPost(c, V, p, G, now); lwBird(c, V, p, G, now);
+  inBox(() => lwSnow(c, V, p, G, 1)); if (!only) lwNear(c, V, p, G);
+  return lvRet(1000 / fps, { until: Infinity, fps, rect, steady: true });
+}
+
+const AMBIENT_SKINS = [
+  {
+    id: "warp", name: "Варп",
+    params: [{ key: "speed", type: "range", label: "Скорость", min: 1, max: 10, def: 4 },
+      { key: "accent", type: "color", label: "Цвет редких звёзд", theme: "accent2" }],
+    period: () => 1000,
+    draw(c, st, p, th, W, H, mem) {
+      // полёт сквозь звёзды в круглом иллюминаторе: рама стоит, движется только круг
+      const b = lvEnter(c, W, H), dt = lvDt(mem, st.now), fps = lvFpsOf(p, 20), CX = 120, CY = 120, R = 100;
+      const COLS = [th.fg, th.fg, th.fg, th.fg, p.accent, mix(p.accent, th.fg, 0.5), th.accent];
+      mem.st ??= Array.from({ length: 140 }, (_, i) => ({ x: lvRnd(i) * 2 - 1, y: lvRnd(i + 500) * 2 - 1, z: 0.05 + lvRnd(i + 900) * 0.95, c: COLS[i % COLS.length] }));
+      const v = 0.08 + p.speed * 0.06;
+      c.save(); lvCircle(c, CX, CY, R); c.fillStyle = th.bg; c.fill(); c.clip();
+      c.lineCap = "round";
+      for (const q of mem.st) {
+        q.z -= v * dt;
+        if (q.z < 0.03) { q.x = Math.random() * 2 - 1; q.y = Math.random() * 2 - 1; q.z = 1; continue; }
+        const z1 = Math.min(1, q.z + v * 0.09), x0 = CX + (q.x / q.z) * 60, y0 = CY + (q.y / q.z) * 60, x1 = CX + (q.x / z1) * 60, y1 = CY + (q.y / z1) * 60;
+        if (Math.hypot(x0 - CX, y0 - CY) > R + 10) { q.z = 0; continue; }
+        c.globalAlpha = lvClamp(1.2 - q.z, 0.15, 1); c.strokeStyle = q.c; c.lineWidth = 0.6 + (1 - q.z) * 2.6;
+        c.beginPath(); c.moveTo(x1, y1); c.lineTo(x0 + 0.01, y0); c.stroke();
+      }
+      c.restore(); c.globalAlpha = 1; c.lineCap = "butt";
+      c.strokeStyle = th.card; c.lineWidth = 12; lvCircle(c, CX, CY, R + 6); c.stroke();
+      c.fillStyle = th.dim; for (let i = 0; i < 12; i++) { const a = (i * LV_TAU) / 12; lvCircle(c, CX + Math.cos(a) * (R + 6), CY + Math.sin(a) * (R + 6), 2); c.fill(); }
+      return lvRet(1000 / fps, { until: Infinity, fps, rect: b.r(CX - R, CY - R, 2 * R, 2 * R) });
+    },
+  },
+  {
+    id: "fire", name: "Камин",
+    pull: { src: "clock", skins: ["swarm", "nixie", "seg"] },  // настройки этих скинов берутся у источника «Часы» (Scene → p.$pull)
+    params: [
+      { key: "dir", type: "select", label: "Направление", options: [["fwd", "вперёд"], ["back", "назад (перемотка)"], ["ping", "туда и обратно"]], def: "fwd" },
+      { key: "swing", type: "range", label: "Туда и обратно: полпериода, с", min: 5, max: 120, def: 20 },
+      { key: "tongues", type: "range", label: "Языков пламени", min: 3, max: 12, def: 7 },
+      { key: "cell", type: "select", label: "Пиксель пламени", options: [[3, "крупный (3 px)"], [2, "мелкий (2 px)"]], def: 3 },
+      { key: "fps", type: "select", label: "Кадров в секунду (потолок)", options: [[10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: 15 },
+      { key: "fsize", type: "range", label: "Размер пламени, % (кирпичи и поленья не меняются)", min: 40, max: 130, def: 100 },
+      { key: "clock", type: "select", label: "Часы (у скинов — настройки из источника «Часы»)", options: [["no", "нет"], ["text", "текст"], ["swarm", "Рой"], ["nixie", "Газоразрядные лампы"], ["seg", "ВЛИ"]], def: "text",
+        compat: { true: "text", false: "no", top: "text", mid: "text", bottom: "text" } },
+      { key: "cx", type: "range", label: "Часы: по горизонтали, % (0 — слева, 100 — справа)", min: 0, max: 100, def: 50 },
+      { key: "cy", type: "range", label: "Часы: по вертикали, % (0 — сверху, 100 — снизу)", min: 0, max: 100, def: 0 },
+      { key: "cscale", type: "range", label: "Размер часов-прибора (Рой, лампы, ВЛИ), %", min: 25, max: 100, def: 40 },
+      { key: "csize", type: "range", label: "Размер текстовых часов, px", min: 16, max: 64, def: 22 },
+      { ...H24, label: "Текстовые часы: 24 часа" },
+      { key: "csec", type: "bool", label: "Текстовые часы: секунды", def: false },
+      { key: "cdate", type: "bool", label: "Текстовые часы: дата", def: false },
+      { key: "ccolor", type: "select", label: "Текстовые часы: цвет", options: [["warm", "тёплый"], ["fg", "цвет темы"], ["white", "белый"]], def: "warm" },
+    ],
+    period: () => 1000,
+    draw(c, st, p, th, W, H, mem = {}) {
+      // костёр крупным планом: красная кирпичная стенка, груда поленьев и высокие языки пламени с бело-жёлтым ядром.
+      // Языки — слои плоских цветов на сетке 2–3 px (сужаются к кончику, качаются, рваный край мерцает по пикселю);
+      // кирпичи подсвечены огнём в 8 ступеней и мерцают по одному; на поленьях пульсируют угли; летят искры.
+      // Вся картина — функция одного времени tt (искры тоже), поэтому «назад» — настоящая перемотка, без памяти кадров
+      const red = p.$motion === "reduced", b = lvEnter(c, W, H), fps = p.fps || 15, CELL = p.cell === 2 && !red ? 2 : 3, N = lvClamp(Math.round(p.tongues ?? 7), 3, 12), K = lvClamp((p.fsize ?? 100) / 100, 0.4, 1.3);
+      // всё, что мерцает вне пламени (свет на кирпичах, полена, искры), — в полосе ZONE: изменившиеся плитки и рамка движения
+      // остаются уже 70 % экрана, и страница шлёт обычное движение, а не «видео» на весь экран. В режиме «reduced» (страница
+      // не успевает) — без мерцания кирпичей, без шума по краю пламени и без искр через одну, а кадры в секунду те же
+      const HALF = Math.min(120, Math.round(88 * Math.max(1, K))), ZL = 120 - HALF;
+      const fr = (x) => x - Math.floor(x), t = st.now, P = Math.max(5, p.swing || 20) * 1000, m2 = ((t % (2 * P)) + 2 * P) % (2 * P);
+      const tt = p.dir === "back" ? -t : p.dir === "ping" ? (m2 < P ? m2 : 2 * P - m2) : t, TK = Math.floor(tt / 110);
+      const clamp8 = (v) => (v < 0 ? 0 : v > 7 ? 7 : v);
+      lvFill(c, b, "#0a0302");
+      // стенка: кладка вразбежку 44×16 (кирпич 42×14); ступень света — от расстояния до костра и мерцания
+      const Fb = (x, y) => 0.5 + 0.5 * (0.5 * Math.sin(tt / 530 - x / 40) + 0.3 * Math.sin(tt / 310 + y / 30) + 0.2 * Math.sin(tt / 1170));
+      for (let r = 0; r < 15; r++) {
+        const by = r * 16 + 8, off = r % 2 ? 22 : 0;
+        for (let k = -1; k < 6; k++) {
+          const bx = off + k * 44 + 22, L = Math.exp(-(((bx - 120) ** 2) / (2 * 85 * 85) + ((by - 205) ** 2) / (2 * 105 * 105)));
+          const amp = red ? 0 : lvClamp((HALF - 22 - Math.abs(bx - 120)) / 32, 0, 1) * lvClamp((by - 44) / 32, 0, 1);  // у края полосы и вверху — без мерцания, шва нет
+          const q = clamp8(Math.round(L * (0.45 + 0.7 * (0.5 + (Fb(bx, by) - 0.5) * amp)) * 7.4 + (lvRnd(r * 11 + k + 3) - 0.5) * 0.9));
+          c.fillStyle = LV_MORTAR[q]; c.fillRect(off + k * 44, r * 16, 44, 16);
+          c.fillStyle = LV_BRICK[q]; c.fillRect(off + k * 44 + 1, r * 16 + 1, 42, 14);
+        }
+      }
+      // языки: tg — {x, H, w, sw, sf, ph, lean}; поле заливается уровнями огня 1…6
+      const flames = (tg, X0, Y0, NX, NY, yBase) => {
+        const lv = new Uint8Array(NX), hc = CELL / 2;
+        for (let j = 0; j < NY; j++) {
+          const Y = Y0 + j * CELL + hc;
+          for (let i = 0; i < NX; i++) {
+            const X = X0 + i * CELL + hc;
+            let keep = 1;
+            for (const q of tg) {
+              const h = (yBase - Y) / q.H;
+              if (h <= 0 || h >= 1) continue;
+              const w = q.w * (1 - h) ** 0.8, d = (X - (q.x + q.sw * Math.sin(tt * q.sf + h * 3.4 + q.ph) * h ** 1.1 * 16 + q.lean * h * 16)) / w;
+              if (d * d < 1) keep *= 1 - (1 - d * d) * (1 - h * 0.55);
+            }
+            let I = 1 - keep;
+            if (I > 0.02 && !red) I += (lvRnd(i * 17 + j * 31 + TK * 101 + CELL) - 0.5) * 0.1;
+            lv[i] = I < 0.1 ? 0 : I < 0.25 ? 1 : I < 0.42 ? 2 : I < 0.6 ? 3 : I < 0.78 ? 4 : I < 0.9 ? 5 : 6;
+          }
+          lvRuns(c, lv, LV_FLAME, X0, Y0 + j * CELL, CELL);
+        }
+      };
+      // n языков поровну на ширине span от x0; у краёв ниже и шире у основания, когда языков мало
+      // K — размер пламени: высота, ширина, разлёт и раскачка; основание (низ) стоит на месте. Высота мягко упирается в поле
+      const soft = (h, k0, mx) => (h <= k0 ? h : k0 + (mx - k0) * Math.tanh((h - k0) / (mx - k0)));
+      const tongues = (n, x0, span, hMax, drop, w0, seed, k0, mx) => Array.from({ length: n }, (_, j) => {
+        const rn = (a) => lvRnd(seed + j * 13 + a), mid = Math.abs(j - (n - 1) / 2), dx = n > 1 ? span / (n - 1) : 0;
+        const live = 0.68 + 0.32 * (0.6 * (0.5 + 0.5 * Math.sin(tt * (0.0011 + rn(1) * 0.0012) + rn(2) * 6.28)) + 0.4 * (0.5 + 0.5 * Math.sin(tt * (0.0029 + rn(3) * 0.002) + rn(4) * 6.28)));
+        const fl = lvRnd(Math.floor(tt / 1400) * 7 + seed + j) > 0.82 ? 0.2 * Math.sin(Math.PI * fr(tt / 1400)) : 0;  // редкая вспышка языка
+        const ctr = x0 + span / 2, x = n > 1 ? x0 + j * dx + (rn(5) - 0.5) * 10 : ctr;
+        return { x: ctr + (x - ctr) * K, H: soft((hMax - mid * drop + rn(6) * 20) * (live + fl) * K, k0, mx), w: (w0 + rn(7) * 8) * K, sw: (0.6 + rn(8) * 0.6) * K, sf: 0.0035 + rn(9) * 0.003, ph: rn(10) * 6.28, lean: (rn(11) - 0.5) * 1.2 * K };
+      });
+      const nMain = N, nLow = Math.round(N * 9 / 7);
+      const w0m = 16 * lvClamp(Math.sqrt(7 / nMain), 0.85, 1.5), spanM = Math.min(126, 168 - 2 * (w0m + 8));  // широкое основание — меньше разлёт, чтобы пламя не уходило за полосу
+      const mainTg = tongues(nMain, 119 - spanM / 2, spanM, 185, nMain > 1 ? 132 / (nMain - 1) : 0, w0m, 100, 170, 198);
+      const lowTg = tongues(nLow, 52, 136, 46, nLow > 1 ? 36 / (nLow - 1) : 0, 9 * lvClamp(Math.sqrt(9 / nLow), 0.85, 1.4), 300, 60, 100);
+      const ext = CELL * Math.ceil(Math.max(0, K - 1) * 40 / CELL);  // при K > 1 поле шире, чтобы края не обрезались
+      flames(mainTg, 21 - ext, 24, Math.round(198 / CELL) + (2 * ext) / CELL, Math.round(198 / CELL), 222);
+      // три полена: два сзади (под ними видны языки), спереди — большое и малое
+      const F = red ? 0.5 : 0.5 + 0.5 * (0.5 * Math.sin(tt / 530) + 0.3 * Math.sin(tt / 310 + 1) + 0.2 * Math.sin(tt / 1170 + 2)), LIT = LV_LOGLIT[F < 0.33 ? 0 : F < 0.66 ? 1 : 2];
+      const logT = (q, fn) => { c.save(); c.translate(q.x, q.y); lvRot(c, q.a); fn(); c.restore(); };
+      const log = (q) => {
+        logT(q, () => {  // тело и полоска света постоянны; мерцание света и угли — ниже, только внутри полосы ZONE
+          c.fillStyle = LV_BARK; lvRR(c, -q.L / 2, -q.T / 2, q.L, q.T, q.T * 0.42); c.fill();
+          c.fillStyle = LV_BARK_D; lvRR(c, -q.L / 2 + 4, q.T / 2 - 7, q.L - 8, 6, 3); c.fill();
+          c.fillStyle = LV_LOGLIT[1]; lvRR(c, -q.L / 2 + 6, -q.T / 2 + 1, q.L - 12, 5, 2.5); c.fill();
+          c.fillStyle = LV_RING; c.beginPath(); c.ellipse(q.L / 2 - 5, 0, 5, q.T / 2 - 2, 0, 0, LV_TAU); c.fill();
+          c.strokeStyle = LV_RING_D; c.lineWidth = 1; c.beginPath(); c.ellipse(q.L / 2 - 5, 0, 2.5, q.T / 2 - 6, 0, 0, LV_TAU); c.stroke();
+        });
+        c.save(); c.beginPath(); c.rect(ZL, 0, 2 * HALF, 240); c.clip();
+        logT(q, () => {
+          if (LIT !== LV_LOGLIT[1]) { c.fillStyle = LIT; lvRR(c, -q.L / 2 + 6, -q.T / 2 + 1, q.L - 12, 5, 2.5); c.fill(); }
+          for (let k = 0; k < 5; k++) {  // трещины с углями: каждая пульсирует по-своему
+            const e = Math.sin(tt / (520 + k * 140 + q.id * 90) + k * 2.3 + q.id), col = LV_EMBER[e < -0.25 ? 0 : e < 0.45 ? 1 : 2];
+            c.fillStyle = col; c.fillRect(-q.L / 2 + 14 + k * (q.L - 30) / 4.4, -2 + (k % 2) * 3, 8 + (k % 3) * 3, 2);
+          }
+        });
+        c.restore();
+      };
+      log({ id: 0, x: 84, y: 204, L: 104, T: 24, a: -0.28 });
+      log({ id: 1, x: 158, y: 202, L: 100, T: 22, a: 0.3 });
+      flames(lowTg, 30 - ext, 114, Math.round(180 / CELL) + (2 * ext) / CELL, Math.round(102 / CELL), 216);  // низкие языки между поленьев
+      log({ id: 2, x: 116, y: 227, L: 172, T: 30, a: -0.03 });
+      log({ id: 3, x: 194, y: 231, L: 80, T: 24, a: -0.1 });
+      // искры: у каждой дорожки свой цикл — взлёт с раскачкой, остывание от белого к красному; позиция — из времени
+      for (let i = 0; i < 22; i++) {
+        const Ti = 2600 + 1800 * lvRnd(i + 700), a = tt / Ti + lvRnd(i + 720), cyc = Math.floor(a), u = a - cyc, hh = (k) => lvRnd(i * 131 + cyc * 17 + k);
+        if (hh(1) > 0.65) continue;
+        const tau = (u * Ti) / 1000, ph = hh(6) * 6, x = 84 + 72 * hh(2) + (hh(4) - 0.5) * 14 * tau + 6 * (Math.sin(tau * 3.8 + ph) - Math.sin(ph)), y = 130 + 40 * hh(3) - (40 + 50 * hh(5)) * tau;
+        if (y < 40 || x < ZL || x > ZL + 2 * HALF - 3 || (red && i % 2)) continue;
+        const l = 1 - u, z = l > 0.5 ? 3 : 2;
+        c.fillStyle = l > 0.66 ? LV_FLAME[6] : l > 0.33 ? LV_FLAME[4] : LV_FLAME[2];
+        c.fillRect(Math.round(x), Math.round(y), z, z);
+      }
+      // часы: настоящее время (не tt). Положение — ползунками: 0…100 % свободного хода блока по экрану (у краёв блок касается края)
+      const sharp = [];
+      if (p.clock && p.clock !== "no") {
+        const M = 6, pos = (w, h) => [Math.round(M + lvClamp((p.cx ?? 50) / 100, 0, 1) * (240 - w - 2 * M)), Math.round(M + lvClamp((p.cy ?? 0) / 100, 0, 1) * (240 - h - 2 * M))];
+        const sk = CLOCK_SKINS.find((k) => k.id === p.clock);
+        if (sk) {
+          // скин из источника «Часы»: настройки — те, что сохранены там (Scene кладёт их в p.$pull), без анимаций:
+          // свежая память скина (цифры стоят, как после смены), доли секунды — 0 (двоеточие и точки горят)
+          const w = Math.round(240 * lvClamp((p.cscale ?? 40) / 100, 0.25, 1)), [x, y] = pos(w, w), cp = { ...lvSkinDefaults(sk, th), ...(p.$pull?.[sk.id] ?? {}) };
+          if ("anim" in cp) cp.anim = false;
+          if (sk.id === "swarm") cp.wave = "no";
+          // фон часов — сам костёр: скин рисуется в OffscreenCanvas, чёрное стекло вырезается (прозрачность = яркость, цвет
+          // без чёрной примеси: на огне свечение складывается с фоном, а пустое место прозрачно), вокруг — тёмный ореол для
+          // читаемости на оранжевом. Рой чёрного не рисует — у него прозрачность своя. Кадр кэшируется на секунду.
+          const keyStr = `${sk.id}|${w}|${th.bg}|${JSON.stringify(cp)}|${Math.floor(st.now / 1000)}`;
+          let cv = mem.ck?.key === keyStr ? mem.ck.cv : null;
+          if (!cv && typeof OffscreenCanvas !== "undefined") {
+            cv = new OffscreenCanvas(w, w);
+            const o = cv.getContext("2d", { willReadFrequently: true });
+            o.save(); o.scale(w / 240, w / 240); o.textBaseline = "alphabetic";
+            sk.draw(o, { ...st, ms: 0 }, cp, th, 240, 240, {});
+            o.restore();
+            if (sk.id !== "swarm") {
+              const im = o.getImageData(0, 0, w, w), d = im.data;
+              for (let i = 0; i < d.length; i += 4) {
+                const a = Math.max(d[i], d[i + 1], d[i + 2]);
+                if (a) { d[i] = Math.min(255, (d[i] * 255) / a); d[i + 1] = Math.min(255, (d[i + 1] * 255) / a); d[i + 2] = Math.min(255, (d[i + 2] * 255) / a); }
+                d[i + 3] = a;
+              }
+              o.putImageData(im, 0, 0);
+            }
+            mem.ck = { key: keyStr, cv };
+          }
+          c.save();
+          if (cv) {
+            c.shadowColor = "rgba(0,0,0,0.95)"; c.shadowBlur = 7;
+            c.drawImage(cv, x, y); c.drawImage(cv, x, y); c.drawImage(cv, x, y);
+          } else {  // без OffscreenCanvas (тесты): рисуем прямо, не давая скину залить квадрат чёрным
+            const raw = c;
+            const px = new Proxy(raw, {
+              get: (t, k) => (k === "fillRect" ? (X, Y, Wd, Ht) => { if (!(X === 0 && Y === 0 && Wd === 240 && Ht === 240)) t.fillRect(X, Y, Wd, Ht); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]),
+              set: (t, k, v) => { t[k] = v; return true; },
+            });
+            c.translate(x, y); c.scale(w / 240, w / 240);
+            sk.draw(px, { ...st, ms: 0 }, cp, th, 240, 240, {});
+          }
+          c.restore();
+          // без sharp: прозрачный блок над живым огнём менялся бы каждый кадр, и страница слала бы его без потерь (~24 КБ/кадр)
+        } else {
+          // текст с тёмной обводкой — читается и поверх огня
+          const size = lvClamp(p.csize || 22, 16, 64), col = lv565(p.ccolor === "fg" ? th.fg : p.ccolor === "white" ? "#ffffff" : "#ffd9a8");
+          const txt = `${P2(hour(st.H, p.h24 ?? true))}:${P2(st.M)}${p.csec ? `:${P2(st.S)}` : ""}`;
+          lvFont(c, size, 600);
+          const px = Math.min(size, Math.floor((size * 220) / Math.max(1, c.measureText(txt).width)));
+          lvFont(c, px, 600);
+          const tw = c.measureText(txt).width, date = p.cdate ? dateLines(st.d) : null, dpx = Math.max(12, Math.round(px * 0.5));
+          let dl = null, dw = 0;
+          if (date) {
+            lvFont(c, dpx, 600);
+            dl = date.find((x) => c.measureText(x).width <= 220) ?? date[date.length - 1]; dw = c.measureText(dl).width;
+          }
+          const bw = Math.ceil(Math.max(tw, dw)) + 8, bh = Math.ceil(px * 0.85 + (date ? dpx * 1.25 : 0)) + 6, [x, y] = pos(bw, bh), mx = x + bw / 2;
+          const ink = (str, xx, yy, color) => { c.lineJoin = "round"; c.lineWidth = 4; c.strokeStyle = "#0a0302"; c.textAlign = "center"; c.strokeText(str, xx, yy); lvText(c, str, xx, yy, color, "center"); c.lineJoin = "miter"; };
+          lvFont(c, px, 600); ink(txt, mx, y + 3 + px * 0.85, col);
+          if (dl) { lvFont(c, dpx, 600); ink(dl, mx, y + 3 + px * 0.85 + dpx * 1.2, col); }
+          sharp.push(b.r(x - 2, y - 2, bw + 4, bh + 4));
+        }
+      }
+      return lvRet(1000 / fps, { until: Infinity, fps, rect: b.r(ZL, 40, 2 * HALF, 200) }, sharp.length ? sharp : null);
+    },
+  },
+  {
+    id: "plasma", name: "Плазма",
+    params: [
+      { key: "hue", type: "select", label: "Цвет разряда", options: [["ion", "ион (бирюза)"], ["neon", "неон (пурпур)"], ["amber", "янтарь"], ["mint", "мятный"]], def: "ion" },
+      { key: "arcs", type: "range", label: "Нитей", min: 3, max: 10, def: 6 },
+      { key: "speed", type: "range", label: "Скорость, % (100 — как есть)", min: 70, max: 500, step: 10, def: 100 },
+      { key: "fps", type: "select", label: "Кадров в секунду", options: [[20, "20"], [30, "30"]], def: 30 },
+      { key: "glow", type: "bool", label: "Свечение вокруг шара", def: true },
+    ],
+    period: () => 1000,
+    draw: plDraw,
+  },
+  {
+    id: "pet", name: "Питомец",
+    params: [COORDS],
+    period: () => 1000,
+    draw(c, st, p, th, W, H) {
+      // пиксельный зверёк у окна: ночью (23–7) спит и летят «з», днём моргает, смотрит по сторонам и раз в 8 с
+      // подпрыгивает; за окном небо по времени суток. Между событиями кадр стоит
+      const b = lvEnter(c, W, H), now = st.now, t = now, CELL = 6, h = lvHours(now), red = p.$motion === "reduced";
+      const co = parseCoords(p.coords), sun = co ? sunTimes(now, co.lat, co.lon) : null;
+      const rise = sun && !sun.polar ? lvHours(sun.rise) : 7, set = sun && !sun.polar ? lvHours(sun.set) : 19;
+      const sleep = h >= 23 || h < 7, BODY = sleep ? "#d8a64c" : "#f5be4f", BELLY = "#ffe6ae", CHEEK = "#ff6f91", LINE = "#2a1a10";
+      lvFill(c, b, "#17121f");
+      c.fillStyle = "#231b2c"; c.fillRect(-b.ox / b.s - 1, 192, b.W / b.s + 2, 60);
+      const dusk = Math.abs(h - rise) < 0.7 || Math.abs(h - set) < 0.7, day = h > rise && h < set, SKY = dusk ? "#5b3a6e" : day ? "#3d78b0" : "#0a1030";
+      c.fillStyle = "#3e3654"; c.fillRect(134, 22, 92, 80);
+      c.fillStyle = SKY; c.fillRect(140, 28, 80, 68);
+      if (!day || dusk) { c.fillStyle = "#e8e0c8"; for (let i = 0; i < 6; i++) c.fillRect(146 + ((lvRnd(i) * 68) | 0), 32 + ((lvRnd(i + 3) * 40) | 0), 2, 2); }
+      if (day && !dusk) {
+        c.fillStyle = "#ffd36b"; lvCircle(c, 198, 48, 10); c.fill();
+        const cx = 140 + (Math.floor(t / 400) % 110) - 20;  // облако — пиксель за 0,4 с
+        c.save(); c.beginPath(); c.rect(140, 28, 80, 68); c.clip();
+        c.fillStyle = "#dce8f4"; c.beginPath(); c.arc(cx, 76, 8, 0, LV_TAU); c.arc(cx + 10, 72, 10, 0, LV_TAU); c.arc(cx + 21, 77, 7, 0, LV_TAU); c.fill(); c.restore();
+      } else if (dusk) { c.save(); c.beginPath(); c.rect(140, 28, 80, 68); c.clip(); c.fillStyle = "#ff9e5a"; lvCircle(c, 166, 94, 14); c.fill(); c.restore(); }
+      else { c.fillStyle = "#ede6d6"; lvCircle(c, 196, 46, 9); c.fill(); c.fillStyle = SKY; lvCircle(c, 201, 42, 8); c.fill(); }
+      c.fillStyle = "#3e3654"; c.fillRect(178, 28, 4, 68); c.fillRect(140, 60, 80, 4);
+      c.fillStyle = "#2e2540"; c.fillRect(128, 102, 104, 6);
+      const hopK = (t % 8000) / 8000, hopping = !sleep && !red && hopK > 0.92;
+      const hop = hopping ? -Math.round((Math.sin(((hopK - 0.92) / 0.08) * Math.PI) * 30) / CELL) * CELL : 0;
+      const br = Math.sin(t / (sleep ? 1800 : 1000)) > 0.35 ? 1 : 0, rxe = 8 + (br && !hop ? 1 : 0), rye = 6 + (hop ? 1 : 0) - (sleep ? 1 : 0) - (br && !hop ? 1 : 0) + 1;
+      const cx = 90, floorY = 194, cyc = floorY - rye * CELL + hop;
+      const inside = (gx, gy) => {
+        const x = gx + 0.5, y = gy + 0.5;
+        if ((x * x) / (rxe * rxe) + (y * y) / (rye * rye) <= 1) return true;
+        if (sleep) return false;  // уши во сне прижаты
+        for (const e of [-rxe * 0.55, rxe * 0.55]) { const dx = Math.abs(x - e); if (y < -rye * 0.5 && y > -rye - 2.6 + dx * 1.7 && dx < 2) return true; }
+        return false;
+      };
+      c.fillStyle = "#130e18"; c.beginPath(); c.ellipse(cx, floorY + 2, Math.max(4, (rxe + 1) * CELL - (hop ? 10 : 0)), 6, 0, 0, LV_TAU); c.fill();
+      const cell = (gx, gy, col) => { c.fillStyle = col; c.fillRect(cx + gx * CELL, cyc + gy * CELL, CELL, CELL); };
+      for (let gy = -rye - 4; gy <= rye; gy++) for (let gx = -rxe - 1; gx <= rxe; gx++) {
+        if (!inside(gx, gy)) continue;
+        const edge = !inside(gx - 1, gy) || !inside(gx + 1, gy) || !inside(gx, gy - 1) || !inside(gx, gy + 1);
+        const bx = (gx + 0.5) / (rxe * 0.6), by = (gy + 0.5 - rye * 0.45) / (rye * 0.5);
+        cell(gx, gy, edge ? LINE : bx * bx + by * by <= 1 ? BELLY : BODY);
+      }
+      const look = sleep ? 0 : [0, 0, 1, 1, 0, -1, 0, 0][Math.floor(t / 1400) % 8], blink = !sleep && !red && t % 3900 < 150;
+      for (const ex of [-4, 2]) {
+        const gx = ex + look;
+        if (sleep || blink) { cell(gx, -1, LINE); cell(gx + 1, -1, LINE); }
+        else { cell(gx, -2, LINE); cell(gx, -1, LINE); c.fillStyle = "#ffffff"; c.fillRect(cx + gx * CELL + 1, cyc - 2 * CELL + 1, 2, 2); }
+      }
+      cell(-6 + look, 0, CHEEK); cell(5 + look, 0, CHEEK);
+      if (!sleep) { cell(-1 + look, 1, LINE); cell(look, 1, LINE); }
+      if (sleep && !red) for (let i = 0; i < 3; i++) {
+        const k = (t / 2400 + i / 3) % 1;
+        c.globalAlpha = 1 - k; lvSerif(c, 16 + k * 14); lvText(c, "з", cx + 24 + k * 18 + Math.sin(k * 6) * 5, cyc - 34 - k * 64, "#ede6d6"); c.globalAlpha = 1;
+      }
+      lvSerif(c, 20); lvText(c, sleep ? "спит" : day ? "смотрит в окно" : "скучает", 14, 230, "#bfb4cf");
+      const sharp = [b.r(0, 208, LV, 32)];
+      if (sleep && !red) return lvRet(125, { until: Infinity, fps: 8, rect: b.r(100, 20, 90, 150) }, sharp);
+      if (hopping) return lvRet(50, { until: now - (t % 8000) + 8000, fps: 20, rect: b.r(30, 100, 130, 106) }, sharp);
+      if (sleep) return lvRet(lvToMin(now), null, sharp);
+      // следующее событие: моргнуть, перестать моргать, повернуть голову, прыжок, шаг облака
+      const ms = [blink ? 150 - (t % 3900) : 3900 - (t % 3900), 1400 - (t % 1400), red ? Infinity : 7360 - (t % 8000) > 0 ? 7360 - (t % 8000) : Infinity, day && !dusk ? 400 - (t % 400) : Infinity, lvToMin(now)];
+      return lvRet(Math.max(15, Math.min(...ms)), null, sharp);
+    },
+  },
+  {
+    id: "firtree", name: "Ёлка",
+    params: [
+      { key: "hue", type: "select", label: "Цвет огней", options: [["ice", "лёд (синий)"], ["gold", "золото"], ["green", "изумруд"], ["party", "гирлянда"]], def: "ice" },
+      { key: "size", type: "range", label: "Приближение, %", min: 50, max: 250, step: 5, def: 100 },
+      { key: "hold", type: "range", label: "Дольше: ёлка − / рой +, с", min: -60, max: 60, step: 2, def: 0 },
+      { key: "lights", type: "range", label: "Огней", min: 80, max: 360, step: 10, def: 260 },
+      { key: "speed", type: "range", label: "Вращение, %", min: 5, max: 300, step: 5, def: 100 },
+      { key: "fps", type: "select", label: "Кадров в секунду (не больше, чем успевает плата)", options: [["auto", "авто (под плату)"], [10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: "auto" },
+      { key: "snow", type: "select", label: "Падающий снег", options: [["no", "нет"], ["few", "редкий"], ["many", "густой"],
+        ["all", "по всему экрану"], ["heavy", "по всему экрану, густой"], ["storm", "по всему экрану, метель"]], def: "no" },
+      { key: "place", type: "select", label: "На широком экране", options: [["wood", "левее, с ёлочками вдали"], ["center", "по центру, без ёлочек"]], def: "wood" },
+      { key: "light", type: "select", label: "Свет", options: [["star", "лучи от звезды"], ["aurora", "полярное сияние"], ["dawn", "зарево за лесом"], ["ice", "отражение на льду"], ["shape", "ореол по форме ёлки"],
+        ["mix", "каждый раз другой"], ["round", "круг за ёлкой"]], def: "star" },
+      { key: "halo", type: "select", label: "Цвет света", options: [["auto", "под цвет огней"], ["blue", "синее"], ["cyan", "бирюзовое"], ["violet", "фиолетовое"], ["pink", "розовое"],
+        ["red", "красное"], ["amber", "янтарное"], ["green", "зелёное"], ["theme", "свой цвет"], ["no", "нет"]], def: "auto" },
+      { key: "power", type: "range", label: "Яркость света, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "color", type: "color", label: "Свой цвет света", theme: "accent" },
+      { key: "floor", type: "select", label: "Пол", options: [["snow", "снежные волны"], ["flat", "ровный"], ["no", "не выделять"]], def: "snow", compat: { edge: "no" } },
+      { key: "fpower", type: "range", label: "Яркость пола, %", min: 0, max: 200, step: 10, def: 100 },
+    ],
+    period: () => 1000,
+    draw: ftDraw,
+  },
+  {
+    id: "star", name: "Солнце",
+    params: [
+      { key: "hue", type: "select", label: "Цвет солнца", options: [["gold", "золото (как в образце)"], ["amber", "янтарь, чёрные пятна"], ["lava", "красный карлик"], ["blue", "голубой гигант"], ["own", "свой цвет"]], def: "gold" },
+      { key: "color", type: "color", label: "Свой цвет солнца", theme: "accent" },
+      { key: "size", type: "range", label: "Приближение солнца, %", min: 50, max: 250, step: 5, def: 100 },
+      { key: "speed", type: "range", label: "Скорость солнца, %", min: 5, max: 300, step: 5, def: 100 },
+      { key: "bright", type: "range", label: "Яркость солнца, %", min: 10, max: 200, step: 5, def: 100 },
+      { key: "flares", type: "range", label: "Размер вспышек и протуберанцев, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "loops", type: "range", label: "Протуберанцев сразу", min: 0, max: 8, step: 1, def: 4 },
+      { key: "big", type: "bool", label: "Большие вспышки", def: true },
+      { key: "every", type: "range", label: "Большая вспышка раз в, с", min: 5, max: 60, step: 1, def: 18 },
+      { key: "spots", type: "range", label: "Тёмные пятна, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "grain", type: "range", label: "Крупность рисунка, %", min: 50, max: 250, step: 10, def: 100 },
+      { key: "spin", type: "range", label: "Вращение солнца, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "tilt", type: "range", label: "Наклон оси, °", min: -60, max: 60, step: 5, def: 15 },
+      { key: "rim", type: "range", label: "Белый край диска, %", min: 0, max: 120, step: 10, def: 100 },
+      { key: "glow", type: "range", label: "Сияние у края, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "planet", type: "select", label: "Планета перед солнцем", options: [["one", "проходит"], ["moon", "проходит с луной"], ["no", "нет"]], def: "one" },
+      { key: "psize", type: "range", label: "Размер планеты, %", min: 50, max: 300, step: 10, def: 100 },
+      { key: "pevery", type: "range", label: "Планета проходит раз в, с", min: 30, max: 600, step: 10, def: 90 },
+      { key: "pdur", type: "range", label: "Проход планеты длится, с", min: 6, max: 60, step: 2, def: 24 },
+      { key: "sky", type: "select", label: "Движение неба", options: [["drift", "плывёт мимо"], ["turn", "вращается вокруг солнца"], ["still", "только мерцает"]], def: "drift" },
+      { key: "bgspeed", type: "range", label: "Скорость фона, %", min: 0, max: 300, step: 5, def: 100 },
+      { key: "bgbright", type: "range", label: "Яркость фона, %", min: 0, max: 200, step: 5, def: 100 },
+      { key: "stars", type: "range", label: "Звёзд", min: 0, max: 400, step: 10, def: 130 },
+      { key: "dust", type: "range", label: "Млечный путь, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "meteor", type: "bool", label: "Падающие звёзды", def: true },
+      { key: "mevery", type: "range", label: "Падающая звезда раз в, с", min: 10, max: 300, step: 5, def: 45 },
+      { key: "mlen", type: "range", label: "След падающей звезды, %", min: 30, max: 200, step: 10, def: 100 },
+      { key: "place", type: "select", label: "На широком экране", options: [["center", "солнце по центру"], ["left", "солнце левее"]], def: "center" },
+      { key: "area", type: "select", label: "Небо движется", options: [["step", "шагами, солнце плавнее"], ["all", "плавно, но кадров меньше"]], def: "step" },
+      { key: "fps", type: "select", label: "Кадров в секунду (не больше, чем успевает плата)", options: [["auto", "авто (под плату)"], [10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: "auto" },
+    ],
+    period: () => 1000,
+    draw(c, st, p, th, W, H, mem) {
+      const now = st.now, L = suLayout(W, H, p), tn = Math.min(W, H) >= 320, [X, Y, w, h] = L.rect;
+      const fall = suMeteor(W, H, L, p, now), share = p.$share > 0 ? p.$share : 1, erase = !!mem.suFl;
+      mem.suFl = !!fall;
+      // пока летит звезда, уходит весь экран: частота — сколько успевает плата
+      const fps = L.all || (!fall && !erase) ? L.fps : Math.min(L.fps, [15, 10].find((v) => v * suMs(W * H * share) <= 770) || Math.max(2, Math.floor(700 / suMs(W * H * share))));
+      const out = (full) => lvRet(1000 / fps, { until: Infinity, fps, rect: full ? [0, 0, W, H] : L.rect, steady: true });
+      if (typeof OffscreenCanvas === "undefined") {                            // без холстов (тесты) — простой диск
+        c.fillStyle = "#000000"; c.fillRect(0, 0, W, H);
+        c.fillStyle = suStops(p)[4][1]; lvCircle(c, L.cx, L.cy, L.R); c.fill();
+        return out(L.all);
+      }
+      // небо: свой холст, перерисовывается на шаге tick; между шагами меняется только рамка солнца
+      const bs = Math.max(0, (p.bgspeed ?? 100) / 100), step = L.all ? now : Math.floor(now / L.tick) * L.tick, skyKey = [bs ? step : 0, bs, p.bgbright, p.stars, p.dust, p.sky, L.cx, L.cy, L.R, W, H].join();
+      if (mem.suW !== W || mem.suH !== H) { mem.suW = W; mem.suH = H; mem.suBg = new OffscreenCanvas(W, H); mem.suKey = null; }
+      const moved = mem.suKey !== skyKey;
+      if (moved) { mem.suKey = skyKey; suSky(mem.suBg.getContext("2d"), W, H, L, p, (step / 1000) * bs, tn, mem); }
+      // солнце
+      const geo = [X, Y, w, h, L.cx, L.cy, L.R, p.tilt].join(), lut = [p.hue, p.color, p.bright, tn].join();
+      if (mem.suGk !== geo) {
+        mem.suGk = geo; mem.suG = suGeo(L, (-(p.tilt ?? 15) * Math.PI) / 180);
+        mem.suCv = new OffscreenCanvas(w, h); mem.suCx = mem.suCv.getContext("2d"); mem.suIm = mem.suCx.createImageData(w, h);
+      }
+      if (mem.suLk !== lut) { mem.suLk = lut; mem.suT = suTables(p, tn); }
+      suSun(mem.suIm, L, mem.suG, mem.suT, p, now);
+      mem.suCx.putImageData(mem.suIm, 0, 0);
+      c.save();
+      c.drawImage(mem.suBg, 0, 0);
+      if (fall) suFall(c, L, fall, p, tn);
+      c.globalCompositeOperation = "lighter";                                  // звёзды просвечивают сквозь плазму, диск их закрывает
+      c.drawImage(mem.suCv, X, Y);
+      c.restore();
+      suPlanet(c, L, p, now, tn);
+      return out(L.all || moved || !!fall || erase);
+    },
+  },
+  {
+    id: "lampfield", name: "Фонарь: один в поле",
+    params: [
+      { key: "bright", type: "range", label: "Яркость фонаря, %", min: 0, max: 200, step: 5, def: 100 },
+      { key: "hue", type: "select", label: "Цвет фонаря", options: [["warm", "тёплая лампа"], ["sodium", "натриевая, оранжевая"], ["white", "белая"], ["mercury", "ртутная, холодная"], ["own", "свой цвет"]], def: "warm" },
+      { key: "color", type: "color", label: "Свой цвет фонаря", theme: "accent" },
+      { key: "speed", type: "range", label: "Скорость снега, %", min: 5, max: 300, step: 5, def: 100 },
+      { key: "events", type: "range", label: "Скорость событий, % (0 — без событий)", min: 0, max: 400, step: 10, def: 100 },
+      { key: "size", type: "range", label: "Приближение, %", min: 50, max: 250, step: 5, def: 100 },
+      { key: "place", type: "select", label: "Где стоит фонарь", options: [["auto", "авто (под экран)"], ["left", "слева"], ["right", "справа"], ["center", "по центру"]], def: "auto" },
+      { key: "tall", type: "range", label: "Высота фонаря, %", min: 60, max: 130, step: 5, def: 100 },
+      { key: "cone", type: "range", label: "Ширина луча, %", min: 40, max: 200, step: 5, def: 100 },
+      { key: "haze", type: "range", label: "Свет в воздухе, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "spill", type: "range", label: "Свет вокруг луча, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "amount", type: "range", label: "Количество снега, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "beam", type: "range", label: "Снега в луче, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "flake", type: "range", label: "Размер хлопьев, %", min: 50, max: 300, step: 10, def: 100 },
+      { key: "trail", type: "range", label: "Длина штриха снега, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "cool", type: "range", label: "Яркость снега вдали от лампы, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "blur", type: "range", label: "Размытые ближние хлопья, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "area", type: "select", label: "Где идёт снег", options: [["all", "по всему экрану"], ["lamp", "только у фонаря"]], def: "all" },
+      { key: "wind", type: "range", label: "Постоянный ветер, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "gusts", type: "bool", label: "Порывы ветра и позёмка", def: true },
+      { key: "gust", type: "range", label: "Сила порывов, %", min: 20, max: 250, step: 10, def: 100 },
+      { key: "blink", type: "bool", label: "Моргание фонаря", def: true },
+      { key: "big", type: "bool", label: "Крупные хлопья время от времени", def: true },
+      { key: "slide", type: "bool", label: "Снег срывается с колпака", def: true },
+      { key: "animal", type: "select", label: "Кто пробегает", options: [["both", "лиса и заяц"], ["fox", "только лиса"], ["hare", "только заяц"], ["no", "никто"]], def: "both" },
+      { key: "tracks", type: "range", label: "Следы заметает за, с", min: 5, max: 120, step: 5, def: 45 },
+      { key: "far", type: "bool", label: "Огонёк за лесом", def: true },
+      { key: "ground", type: "range", label: "Яркость земли без фонаря, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "tone", type: "select", label: "Свет на земле (большой экран)", options: [["soft", "плавно, мелким узором"], ["flat", "плоскими ступенями"]], def: "soft" },
+      { key: "relief", type: "range", label: "Сугробы, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "sky", type: "range", label: "Яркость неба и леса, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "cap", type: "range", label: "Снега на колпаке, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "bench", type: "bool", label: "Скамейка", def: true },
+      { key: "fps", type: "select", label: "Кадров в секунду", options: [["auto", "авто (под плату)"], [10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: "auto" },
+    ],
+    period: () => 1000,
+    draw: lcDraw,
+  },
+  {
+    id: "lampwindow", name: "Фонарь: из окна",
+    params: [
+      { key: "bright", type: "range", label: "Яркость фонаря, %", min: 0, max: 200, step: 5, def: 100 },
+      { key: "hue", type: "select", label: "Цвет фонаря", options: [["cream", "кремовая, как на фото"], ["warm", "тёплая лампа"], ["sodium", "натриевая, оранжевая"], ["white", "белая"], ["mercury", "ртутная, холодная"], ["own", "свой цвет"]], def: "cream" },
+      { key: "color", type: "color", label: "Свой цвет фонаря", theme: "accent" },
+      { key: "head", type: "select", label: "Вид фонаря", options: [["flat", "плоский уличный, как на фото"], ["bell", "колпак"], ["globe", "шар"]], def: "flat" },
+      { key: "around", type: "select", label: "Что вокруг", options: [["park", "сквер: ели и скамейка"], ["cars", "двор с машинами, как на фото"], ["none", "только снег"]], def: "park" },
+      { key: "cat", type: "select", label: "Котик", options: [["live", "живёт под фонарём"], ["visit", "приходит поиграть"], ["no", "нет"]], def: "live" },
+      { key: "coat", type: "select", label: "Окрас котика", options: [["tabby", "бурый полосатый, как на фото"], ["ginger", "рыжий"], ["gray", "серый"], ["black", "чёрный"], ["white", "белый"]], def: "tabby" },
+      { key: "catsize", type: "range", label: "Размер котика, %", min: 50, max: 200, step: 5, def: 100 },
+      { key: "play", type: "range", label: "Игривость котика, %", min: 0, max: 100, step: 5, def: 65 },
+      { key: "stay", type: "range", label: "Котик в гостях, с", min: 5, max: 120, step: 5, def: 35 },
+      { key: "speed", type: "range", label: "Скорость снега, %", min: 5, max: 300, step: 5, def: 100 },
+      { key: "events", type: "range", label: "Частота событий, % (0 — без событий)", min: 0, max: 400, step: 10, def: 100 },
+      { key: "size", type: "range", label: "Приближение, %", min: 50, max: 250, step: 5, def: 100 },
+      { key: "focus", type: "select", label: "Приближать", options: [["cat", "к котику"], ["lamp", "к лампе"]], def: "cat" },
+      { key: "place", type: "select", label: "Где стоит фонарь", options: [["auto", "авто (под экран)"], ["left", "слева"], ["center", "по центру"], ["right", "справа"]], def: "auto" },
+      { key: "pitch", type: "range", label: "Взгляд вниз, градусов", min: 32, max: 62, step: 1, def: 45 },
+      { key: "roll", type: "range", label: "Наклон кадра, градусов", min: -15, max: 15, step: 1, def: 7 },
+      { key: "tall", type: "range", label: "Высота фонаря, %", min: 60, max: 125, step: 5, def: 100 },
+      { key: "cone", type: "range", label: "Ширина света, %", min: 40, max: 200, step: 5, def: 100 },
+      { key: "night", type: "range", label: "Яркость снега в темноте, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "snowtint", type: "select", label: "Цвет темноты", options: [["blue", "холодный синий"], ["gray", "серый, как на фото"], ["violet", "сиреневый"]], def: "blue" },
+      { key: "tone", type: "select", label: "Свет на снегу (большой экран)", options: [["soft", "плавно, мелким узором"], ["flat", "плоскими ступенями"]], def: "soft" },
+      { key: "amount", type: "range", label: "Количество снега, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "beam", type: "range", label: "Снега у лампы, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "flake", type: "range", label: "Размер хлопьев, %", min: 50, max: 300, step: 10, def: 100 },
+      { key: "trail", type: "range", label: "Длина штриха снега, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "cool", type: "range", label: "Яркость снега вдали от лампы, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "blur", type: "range", label: "Размытые хлопья у окна, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "area", type: "select", label: "Где идёт снег", options: [["all", "по всему экрану"], ["lamp", "только у фонаря"]], def: "all" },
+      { key: "wind", type: "range", label: "Постоянный ветер, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "gusts", type: "bool", label: "Порывы ветра и позёмка", def: true },
+      { key: "gust", type: "range", label: "Сила порывов, %", min: 20, max: 250, step: 10, def: 100 },
+      { key: "blink", type: "bool", label: "Моргание фонаря", def: true },
+      { key: "slide", type: "bool", label: "Снег срывается с фонаря", def: true },
+      { key: "walk", type: "bool", label: "Прохожий под зонтом", def: true },
+      { key: "umbrella", type: "select", label: "Цвет зонта", options: [["red", "красный"], ["yellow", "жёлтый"], ["blue", "синий"], ["green", "зелёный"], ["dark", "тёмный"]], def: "red" },
+      { key: "bird", type: "select", label: "Птица на фонаре", options: [["crow", "ворона"], ["bullfinch", "снегирь"], ["no", "нет"]], def: "crow" },
+      { key: "birdsize", type: "range", label: "Размер птицы, %", min: 50, max: 200, step: 10, def: 100 },
+      { key: "win", type: "bool", label: "Свет из окна напротив", def: true },
+      { key: "car", type: "bool", label: "Фары въезжающей машины", def: true },
+      { key: "side", type: "range", label: "Яркость окна и фар, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "tracks", type: "range", label: "Следы заметает за, с", min: 5, max: 120, step: 5, def: 45 },
+      { key: "relief", type: "range", label: "Сугробы, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "path", type: "bool", label: "Тропинка и бордюр", def: true },
+      { key: "cover", type: "range", label: "Снега на скамейке и машинах, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "cap", type: "range", label: "Снега на фонаре, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "garland", type: "select", label: "Гирлянда на елях", options: [["no", "нет"], ["warm", "тёплая"], ["color", "цветная"]], def: "no" },
+      { key: "fps", type: "select", label: "Кадров в секунду", options: [["auto", "авто (под плату)"], [10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: "auto" },
+    ],
+    period: () => 1000,
+    draw: lwDraw,
+  },
+];
+
+// ---------- переходы между сценами ----------
+// TRANSITIONS: {id, name, dur (мс), fps, draw(c, from, to, k, W, H)} — from и to: холсты W×H (canvas или
+// OffscreenCanvas) со старой и новой сценой, k — 0..1. На k = 1 картинка — ровно to. Переход — короткое движение на
+// весь экран: рантайм шлёт его как motion {kind: "transition"}, а последний кадр — key. Дешевле всех — «Плиточная
+// волна»: идёт ровно по сетке передачи 16×16 и меняет за кадр только фронт волны.
+
+const LV_AMBER = "#ffb000";
+const LV_BAYER8 = [0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
+  3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21].map((v) => (v + 0.5) / 64);
+/** Пиксели холста (RGBA) или null, если их не прочитать. */
+function lvPixels(cv, W, H) {
+  try { return cv.getContext?.("2d", { willReadFrequently: true })?.getImageData(0, 0, W, H)?.data ?? null; } catch { return null; }
+}
+const lvDust = new WeakMap();  // пылинки старой сцены: снимок цвета на начало перехода
+
+export const TRANSITIONS = [
+  {
+    id: "tiles", name: "Плиточная волна", dur: 800, fps: 30,
+    draw(c, from, to, k, W, H) {
+      // плитки 16×16 раскрываются диагональной волной из угла; за кадр меняется только фронт волны
+      c.drawImage(k >= 1 ? to : from, 0, 0);
+      if (k <= 0 || k >= 1) return;
+      const cols = Math.ceil(W / 16), rows = Math.ceil(H / 16);
+      for (let ty = 0; ty < rows; ty++) for (let tx = 0; tx < cols; tx++) {
+        const dl = ((tx / cols + ty / rows) / 2) * 0.62 + lvRnd(tx * 31 + ty) * 0.1, q = lvClamp((k - dl) / 0.26);
+        if (q <= 0) continue;
+        const s = q >= 1 ? 16 : Math.max(2, Math.round((lvOut3(q) * 16) / 2) * 2), o = (16 - s) / 2, x = tx * 16 + o, y = ty * 16 + o;
+        const w = Math.min(s, W - x), h = Math.min(s, H - y);
+        if (w > 0 && h > 0) c.drawImage(to, x, y, w, h, x, y, w, h);
+        if (q < 1) { c.globalAlpha = 1 - q; c.strokeStyle = LV_AMBER; c.lineWidth = 1; c.strokeRect(x + 0.5, y + 0.5, s - 1, s - 1); c.globalAlpha = 1; }
+      }
+    },
+  },
+  {
+    id: "blinds", name: "Жалюзи", dur: 900, fps: 30,
+    draw(c, from, to, k, W, H) {
+      // 10 ламелей переворачиваются волной сверху вниз; на ребре — тень
+      if (k <= 0 || k >= 1) { c.drawImage(k >= 1 ? to : from, 0, 0); return; }
+      c.fillStyle = "#000000"; c.fillRect(0, 0, W, H);
+      const N = 10, SH = H / N;
+      for (let i = 0; i < N; i++) {
+        const q = lvClamp((k - (i / N) * 0.5) / 0.5), a = lvInOut(q) * Math.PI, cs = Math.cos(a);
+        const src = cs >= 0 ? from : to, hh = Math.max(1, Math.abs(cs) * SH), y = i * SH + (SH - hh) / 2;
+        c.drawImage(src, 0, i * SH, W, SH, 0, y, W, hh);
+        c.globalAlpha = Math.sin(a) * 0.65; c.fillStyle = "#000000"; c.fillRect(0, y, W, hh); c.globalAlpha = 1;
+        if (q > 0 && q < 1) { c.fillStyle = "#5a6270"; c.fillRect(0, Math.round(y), W, 1); }
+      }
+    },
+  },
+  {
+    id: "bayer", name: "Растворение по Байеру", dur: 1000, fps: 30,
+    draw(c, from, to, k, W, H) {
+      // пиксели сменяются по матрице Байера 8×8 (зерно 2 px) — родное для дизера RGB565; только что сменившиеся
+      // вспыхивают янтарём. Без доступа к пикселям — смена на середине
+      if (k <= 0 || k >= 1) { c.drawImage(k >= 1 ? to : from, 0, 0); return; }
+      const A = lvPixels(from, W, H), B = lvPixels(to, W, H), out = A && B && c.createImageData?.(W, H);
+      if (!out) { c.drawImage(k < 0.5 ? from : to, 0, 0); return; }
+      const O = out.data, kk = k * 1.08;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const th = LV_BAYER8[((y >> 1) & 7) * 8 + ((x >> 1) & 7)], i = (y * W + x) * 4;
+        if (th < kk - 0.04) { O[i] = B[i]; O[i + 1] = B[i + 1]; O[i + 2] = B[i + 2]; }
+        else if (th < kk) { O[i] = (B[i] + 255) >> 1; O[i + 1] = (B[i + 1] + 176) >> 1; O[i + 2] = B[i + 2] >> 1; }
+        else { O[i] = A[i]; O[i + 1] = A[i + 1]; O[i + 2] = A[i + 2]; }
+        O[i + 3] = 255;
+      }
+      c.putImageData(out, 0, 0);
+    },
+  },
+  {
+    id: "cube", name: "Куб", dur: 900, fps: 30,
+    draw(c, from, to, k, W, H) {
+      // сцены — грани куба: поворот на 90° с перспективой и затенением дальней грани
+      if (k <= 0 || k >= 1) { c.drawImage(k >= 1 ? to : from, 0, 0); return; }
+      c.fillStyle = "#000000"; c.fillRect(0, 0, W, H);
+      const a = (lvInOut(k) * Math.PI) / 2, s = W / 2, D = W * 1.6, N = 60, cs = Math.cos(a), sn = Math.sin(a);
+      const proj = (x, z) => { const X = x * cs + z * sn, Z = -x * sn + z * cs, sc = D / (Z + s + D); return [W / 2 + X * sc, sc]; };
+      const face = (img, pt, light) => {
+        for (let j = 0; j < N; j++) {
+          const [x0, s0] = pt(j / N), [x1, s1] = pt((j + 1) / N);
+          if (x1 <= x0) continue;
+          const hh = H * (s0 + s1) / 2;
+          c.drawImage(img, (j / N) * W, 0, W / N, H, x0, H / 2 - hh / 2, x1 - x0 + 0.6, hh);
+          if (light < 1) { c.globalAlpha = (1 - light) * 0.75; c.fillStyle = "#000000"; c.fillRect(x0, H / 2 - hh / 2, x1 - x0 + 0.6, hh); c.globalAlpha = 1; }
+        }
+      };
+      face(from, (u) => proj(-s + 2 * s * u, -s), cs);
+      face(to, (u) => proj(s, -s + 2 * s * u), sn);
+    },
+  },
+  {
+    id: "dust", name: "Пиксельная пыль", dur: 1300, fps: 30,
+    draw(c, from, to, k, W, H) {
+      // старая сцена рассыпается на пылинки 4×4, ветер уносит их вправо и вверх, открывая новую
+      if (k <= 0 || k >= 1) { c.drawImage(k >= 1 ? to : from, 0, 0); return; }
+      const BS = 4, NX = Math.ceil(W / BS), NY = Math.ceil(H / BS);
+      let m = lvDust.get(from);
+      if (!m || k < m.k || m.W !== W || m.H !== H) {  // новый переход — снимок цвета старой сцены
+        const d = lvPixels(from, W, H), pp = [];
+        for (let y = 0; y < NY; y++) for (let x = 0; x < NX; x++) {
+          const i = ((Math.min(H - 1, y * BS + 2) * W) + Math.min(W - 1, x * BS + 2)) * 4;
+          pp.push({ x: x * BS, y: y * BS, c: d ? `rgb(${d[i]},${d[i + 1]},${d[i + 2]})` : "#808080", dl: (x / NX) * 0.5 + lvRnd(x * 7 + y * 131) * 0.18, r: lvRnd(x * 3 + y * 17) });
+        }
+        m = { pp, W, H, k };
+        lvDust.set(from, m);
+      }
+      m.k = k;
+      c.drawImage(to, 0, 0);
+      c.save(); c.beginPath();
+      for (const q of m.pp) if (k <= q.dl) c.rect(q.x, q.y, BS, BS);
+      c.clip(); c.drawImage(from, 0, 0); c.restore();
+      for (const q of m.pp) {
+        const f = (k - q.dl) / 0.45;
+        if (f <= 0 || f >= 1) continue;
+        const e = f * f, sz = BS * (1 - f * 0.7);
+        c.globalAlpha = 1 - f; c.fillStyle = q.c;
+        c.fillRect(q.x + e * W * 0.9 + Math.sin(f * 6 + q.r * 9) * 10, q.y - e * (40 + q.r * 80) + Math.cos(f * 5 + q.r * 7) * 6, sz, sz);
+      }
+      c.globalAlpha = 1;
+    },
+  },
+];
+
 const back = (now, ms) => now - ms;
 /** Образцы данных для миниатюр скинов в окне «Сцена» (на живых данных миниатюры были бы одинаковыми заглушками). */
 const SAMPLES = {
@@ -2191,21 +6769,25 @@ const SAMPLES = {
     { app: "Почта", title: "Тема письма", body: "Первые строки письма, которое пришло на компьютер", time: back(now, 600000), recv: 0 },
     { app: "Календарь", title: "Встреча через 15 минут", body: "Переговорная 2", time: back(now, 3600000), recv: 0 },
     { app: "Почта", title: "Счёт за интернет", body: "", time: back(now, 7200000), recv: 0 }] }),
+  sensors: (now) => ({ ...clockPart(now), mode: "ok", age: 0, time: now, cpu: 37, ram: 62, gpu: 58, cpuTemp: 67, gpuTemp: 58, netDown: 4.2, netUp: 0.4,
+    hist: { cpu: Array.from({ length: 240 }, (_, i) => 36 + 20 * Math.sin(i / 17) + 7 * Math.sin(i / 5)),
+      sec: Array.from({ length: 240 }, (_, i) => 55 + 18 * Math.sin(i / 23 + 1)), net: Array.from({ length: 240 }, (_, i) => 3 + 2.5 * Math.sin(i / 9) ** 2) } }),
 };
 
 // ---------- источники ----------
 // later — источник появится позже (карточка во вкладке «Источник» неактивна). state(now, data) — состояние для скинов:
 // data — то, что страница передала в Scene.feed (у часов данных нет). sample(now) — образец для миниатюр скинов.
-// live — данные приходят от start_web.py (/api/events): странице нужен EventSource. overlay — не экран, а вид и правила
+// live — данные приходят от start_web.py (/api/events): странице нужен EventSource; feeds — какие ленты событий просить
+// (по умолчанию [id]). overlay — не экран, а вид и правила
 // уведомлений поверх других источников («Динамические уведомления»): на плату сам не выходит.
 
 export const SOURCES = [
   { id: "clock", name: "Часы", skins: CLOCK_SKINS, state: (now) => clockPart(now) },
   { id: "notify", name: "Уведомления", skins: NOTIFY_SKINS, state: notifyState, sample: SAMPLES.notify, live: true },
   { id: POPUP_ID, name: "Динамические уведомления", skins: POPUP_SKINS, overlay: true },
-  { id: "sensors", name: "Сенсоры ПК", later: true },
+  { id: "sensors", name: "Сенсоры ПК", skins: SENSOR_SKINS, state: sensorsState, sample: SAMPLES.sensors, live: true },
   { id: "media", name: "Сейчас играет", skins: MEDIA_SKINS, state: mediaState, sample: SAMPLES.media, live: true },
-  { id: "weather", name: "Погода", later: true },
+  { id: "ambient", name: "Заставки", skins: AMBIENT_SKINS, state: (now) => clockPart(now) },
 ];
 
 const COLOR_RE = /^#[0-9a-f]{6}$/i;
@@ -2223,9 +6805,12 @@ function validParam(d, v) {
 
 // Уведомления поверх изображения (сцены или трансляции экрана) — источник «Динамические уведомления»: правила
 // POPUP_RULES, скин style, тема theme ("" — как у сцены), фон превью bg. По умолчанию включены, полосой снизу.
-const OVERLAY_DEF = { ...Object.fromEntries(POPUP_RULES.map((d) => [d.key, d.def])), style: "strip", theme: "", bg: "scene", demo: "real" };
+const OVERLAY_DEF = { ...Object.fromEntries(POPUP_RULES.map((d) => [d.key, d.def])), style: "shade", theme: "", bg: "scene", demo: "real" };
 export const OVERLAY_KEY = "espd.scene.overlay";
-const LEGACY_STYLE = { bottom: "strip", top: "strip", full: "full" };  // было до «Динамических уведомлений»
+// было до «Динамических уведомлений» (bottom, top) и до крупных скинов (мелкие полосы и карточки не читались на 1,3"):
+// прежний скин -> ближайший новый
+const LEGACY_STYLE = { bottom: "strip", top: "strip", toast: "strip", pill: "strip", ringtoast: "strip", chat: "pager",
+  frame: "shade", island: "shade", group: "shade" };
 
 /** Настройки показа поверх: допустимые значения из o, остальное — из base. */
 function normOverlay(o, base = OVERLAY_DEF) {
@@ -2240,7 +6825,7 @@ function normOverlay(o, base = OVERLAY_DEF) {
   return out;
 }
 
-/** Старый вид «полоса сверху/снизу» -> скин «Полоса» с параметром pos. force — перезаписать (импорт файла). */
+/** Старый вид «полоса сверху/снизу» -> скин «Половина» (id strip) с параметром pos. force — перезаписать (импорт файла). */
 function migrateStyle(store, style, force) {
   if (style !== "top" && style !== "bottom") return;
   const k = `espd.scene.${POPUP_ID}.strip`;
@@ -2284,8 +6869,16 @@ export class Scene {
     this.bgMem = {};
     this.data = {};  // живые данные источников: scene.feed(id, data)
     this.pops = new Popups();  // уведомления поверх изображения: очередь и что показано сейчас
-    this.anim = false;  // последний draw — кадр движения (следующий нужен раньше ANIM_MS): страница шлёт кадры подряд
+    // Кадр последней отрисовки для Presenter: {next, motion, sharp, key} (normFrame) — скин ∪ уведомление поверх
+    this.frame = null;
+    // Сколько движения позволено: "full" | "reduced" | "off" — скин видит его как p.$motion (деградация Presenter)
+    this.motionLevel = "full";
+    this.share = 1;  // доля пикселей экрана в кадре на плату («Разрешение кадра»): скины выбирают по ней частоту «авто»
+    this._popK = null;  // доля выезда уведомления на прошлом кадре (null — не было): оседание при встал/ушёл
   }
+
+  /** Последний кадр — движение (страница шлёт его тиками fps). */
+  get anim() { return !!this.frame?.motion; }
 
   /** Настройки показа поверх (правила, скин, тема). Читаются из store каждый раз — общие у сцены и трансляции. */
   get overlay() { return readOverlay(this.store); }
@@ -2343,12 +6936,30 @@ export class Scene {
     return this.pops.next(now, o);
   }
 
+  /** Нарисовать уведомление v; вернуть ответ его скина (как у draw скинов сцен: число, объект Frame или ничего). */
   _drawPop(c, W, H, v, o, skin = this.popSkin) {
     c.save();
     c.textBaseline = "alphabetic";
     c.textAlign = "left";
-    skin.draw(c, v, this.params(skin, POPUP_ID), this.popTheme, W, H);
+    const ret = skin.draw(c, v, this.params(skin, POPUP_ID), this.popTheme, W, H);
     c.restore();
+    return ret;
+  }
+
+  /** Кадр уведомления поверх: ответ его скина + выезд (v.k < 1) — движение «transition» до следующего кадра выезда. */
+  _popFrame(ret, v, o, now, W, H) {
+    const f = normFrame(ret, now, this.pops.next(now, o), W, H);
+    if (v.k < 1 && !f.motion) f.motion = { until: now + Math.max(f.next, ANIM_MS) + 1, fps: MOTION_FPS, rect: null, kind: "transition" };
+    return f;
+  }
+
+  /** Края показа уведомления — ключевые кадры: встало на место (или появилось без выезда) и ушло. Тогда его область
+   *  сразу уходит без потерь (оседание), а не ждёт досылки после JPEG. */
+  _popEdge(f, v) {
+    const k = v ? v.k : null, was = this._popK;
+    this._popK = k;
+    if ((k !== null && k >= 1 && !(was !== null && was >= 1)) || (k === null && was !== null)) f.key = true;
+    return f;
   }
 
   get source() { return SOURCES.find((x) => x.id === this.sourceId); }
@@ -2441,20 +7052,18 @@ export class Scene {
   /** Нарисовать сцену W×H на момент now (мс). Возвращает, через сколько мс картинка изменится.
    *  demo — образец данных источника (миниатюры скинов), а не живые данные. Пока есть свежее уведомление (popup),
    *  оно поверх сцены скином «Динамических уведомлений». У самих «Динамических уведомлений» — превью: сцена
-   *  или рабочий стол и уведомления по кругу (demo — неподвижный образец). */
+   *  или рабочий стол и уведомления по кругу (demo — неподвижный образец).
+   *  Для страницы (Presenter) кадр сцены на плате описан подробнее в this.frame: {next, motion, sharp, key} —
+   *  ответ скина (normFrame), слитый с выездом уведомления поверх (mergeFrames). */
   draw(c, W, H, now = Date.now(), skin = this.skin, mem = this.mem, demo = false) {
     if (this.source.overlay) return this._popPreview(c, W, H, now, skin, demo);
-    const o = this.overlay, v = !demo && skin === this.skin ? this.popping(now, o) : null;
-    let next;
-    this._again = 0;
-    if (v && this.popSkin.cover) { this._drawPop(c, W, H, v, o); next = 60000; }  // под карточкой на весь экран сцену не рисуем
-    else {
-      next = this._paint(c, W, H, now, this.source, skin, this.params(skin), mem, demo);
-      if (v) this._drawPop(c, W, H, v, o);
-    }
-    // движение — анимация скина или выезд уведомления; полоска уведомления (шаг ~16 мс, одна плитка) — нет
-    if (!demo && skin === this.skin) this.anim = (this._again > 0 && this._again < ANIM_MS) || (!!v && v.k < 1);
-    return v ? Math.min(next, this.pops.next(now, o)) : next;
+    const o = this.overlay, live = !demo && skin === this.skin, v = live ? this.popping(now, o) : null;
+    let f;
+    if (popCovers(v, this.popSkin)) f = normFrame(undefined, now, 60000, W, H);  // под уведомлением на весь экран сцену не рисуем
+    else f = this._paint(c, W, H, now, this.source, skin, this.params(skin), mem, demo);
+    if (v) f = mergeFrames(f, this._popFrame(this._drawPop(c, W, H, v, o), v, o, now, W, H));
+    if (live) this.frame = this._popEdge(f, v);
+    return f.next;
   }
 
   /** Последние настоящие уведомления для превью (POPUP_DEMOS «real»): самое свежее от каждого приложения, не больше трёх,
@@ -2473,7 +7082,7 @@ export class Scene {
     const o = this.overlay, real = this.popReal(o), tl = still ? null : popTimeline(now, o, real);
     const v = still ? { n: privacyOf(real?.[0] ?? POP_DEMO[0], o.privacy, now), count: 1, more: 0, hot: false, test: false, k: 1, left: 0.65, progress: o.progress, now }
       : tl.pops.view(now, o);
-    if (!(v && skin.cover)) {
+    if (!popCovers(v, skin)) {
       if (o.bg === "screen") { c.save(); drawDesk(c, W, H); c.restore(); }
       else {
         const src = SOURCES.find((x) => x.id === this.sceneSource), sk = src.skins.find((k) => k.id === this.skinIds[src.id]);
@@ -2482,26 +7091,102 @@ export class Scene {
     }
     if (v) this._drawPop(c, W, H, v, o, skin);
     const next = 1000 - (now % 1000) + 15;  // фон — часы: раз в секунду
-    if (still) return next;
-    const ms = Math.max(1, Math.min(next, tl.wake, tl.pops.next(now, o) ?? Infinity));
-    if (skin === this.skin) this.anim = !!v && v.k < 1;
+    const ms = still ? next : Math.max(15, Math.min(next, tl.wake, tl.pops.next(now, o) ?? Infinity));
+    // превью на плату не уходит, но кадр — по тому же контракту: выезд — движение
+    if (!still) this.frame = { next: ms, motion: v && v.k < 1 ? { until: now + ms + 1, fps: MOTION_FPS, rect: null, kind: "transition" } : null, sharp: [], key: false };
     return ms;
   }
 
+  /** Фон темы и скин; вернуть кадр normFrame (срок — из ответа draw и period скина). */
   _paint(c, W, H, now, src, skin, p, mem, demo) {
     const th = this.theme;
     const st = demo && src.sample ? src.sample(now) : src.state(now, this.data[src.id]);
+    p.$motion = demo ? "full" : this.motionLevel;
+    p.$share = demo ? 1 : this.share;
+    if (skin.pull) {  // скин рисует чужие скины (камин — часы): их сохранённые настройки — из своего источника
+      const from = SOURCES.find((x) => x.id === skin.pull.src);
+      p.$pull = Object.fromEntries(skin.pull.skins.map((id) => [id, this.params(from.skins.find((k) => k.id === id), from.id)]));
+    }
     c.save();
     c.fillStyle = th.bg;
     c.fillRect(0, 0, W, H);
     c.textBaseline = "alphabetic";
-    const again = skin.draw(c, st, p, th, W, H, mem);
+    const ret = skin.draw(c, st, p, th, W, H, mem);
     c.restore();
-    if (!demo) this._again = again || 0;  // срок от самого скина (анимация), не от границы секунды
     const per = skin.period?.(p, st) ?? 1000;
-    const next = per - (now % per) + 15;  // чуть позже границы секунды или минуты
-    return again ? Math.min(again, next) : next;
+    return normFrame(ret, now, per - (now % per) + 15, W, H);  // покой: чуть позже границы секунды или минуты
   }
+}
+
+// ---------- контракт кадра скина ----------
+// skin.draw(c, st, p, th, W, H, mem) может вернуть:
+//   undefined (или 0) — покой: перерисовать на границе period(p, st);
+//   число N — перерисовать через N мс (но не позже границы period); N < ANIM_MS — движение «до следующего кадра»
+//     (как Scene.anim в main: кадры подряд, fps ≤ MOTION_FPS);
+//   объект Frame — { next?: мс, motion?: { until: мс эпохи, fps?: 30, rect?: [x, y, w, h] | null,
+//     kind?: "anim" | "transition", steady?: boolean }, sharp?: [[x, y, w, h], …], key?: boolean }:
+//     motion — анимация до until (Infinity — петля); rect — где движется (по возможности рамка за весь переход);
+//     steady — большой неподвижный фон вокруг: под нагрузкой снижать только fps (STEADY_LADDER), иначе фон мигает;
+//     sharp — мелкий текст: при изменении всегда без потерь; key — финальный кадр: оседание сразу.
+// Прямоугольники можно и объектами {x, y, w, h}. normFrame приводит всё к одному виду; Scene.draw сливает его
+// с выездом уведомления (mergeFrames) и кладёт в Scene.frame — его читает Presenter.
+
+/** Срок раньше стольких мс в ответе-числе — движение (Scene.anim): кадры тиками fps, промежуточные — JPEG. */
+export const ANIM_MS = 100;
+/** fps движения, если скин не назвал свой. */
+export const MOTION_FPS = 30;
+
+/** Прямоугольник [x, y, w, h] или {x, y, w, h} -> {x, y, w, h} в целых пикселях (наружу), обрезанный экраном W×H;
+ *  null — пустой или не прямоугольник. */
+export function toRect(r, W = Infinity, H = Infinity) {
+  if (!r || typeof r !== "object") return null;
+  const [x, y, w, h] = Array.isArray(r) ? r : [r.x, r.y, r.w, r.h];
+  if (![x, y, w, h].every(Number.isFinite)) return null;
+  const x0 = Math.max(0, Math.floor(x)), y0 = Math.max(0, Math.floor(y));
+  const x1 = Math.min(W, Math.ceil(x + w)), y1 = Math.min(H, Math.ceil(y + h));
+  return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+}
+
+/** Ответ skin.draw (undefined | число | объект) -> Frame {next, motion, sharp, key}. idle — срок покоя (мс,
+ *  по period скина), now — момент отрисовки (мс эпохи). next — через сколько мс перерисовать (в движении — шаг fps,
+ *  для совместимости со старыми вызывающими), motion — null или {until, fps, rect, kind}. */
+export function normFrame(ret, now, idle, W = Infinity, H = Infinity) {
+  const f = { next: Math.max(1, Math.ceil(idle)), motion: null, sharp: [], key: false };
+  if (typeof ret === "number") {
+    if (!(ret > 0) || !Number.isFinite(ret)) return f;
+    f.next = Math.max(1, Math.ceil(Math.min(ret, idle)));
+    // число < ANIM_MS — «следующий кадр скоро»: движение до следующей отрисовки (она сама скажет, длится ли оно)
+    if (ret < ANIM_MS) f.motion = { until: now + Math.max(ret, ANIM_MS) + 1, fps: Math.min(MOTION_FPS, Math.round(1000 / ret)), rect: null, kind: "anim" };
+    return f;
+  }
+  if (!ret || typeof ret !== "object") return f;
+  if (ret.next > 0 && Number.isFinite(ret.next)) f.next = Math.max(1, Math.ceil(Math.min(ret.next, idle)));
+  const m = ret.motion;
+  if (m && typeof m === "object" && +m.until > now) {
+    const fps = Math.max(1, Math.min(60, Number.isFinite(+m.fps) && +m.fps > 0 ? +m.fps : MOTION_FPS));
+    f.motion = { until: +m.until, fps, rect: toRect(m.rect, W, H), kind: m.kind === "transition" ? "transition" : "anim" };
+    if (m.steady) f.motion.steady = true;
+    f.next = Math.min(f.next, Math.ceil(1000 / fps));
+  }
+  if (Array.isArray(ret.sharp)) f.sharp = ret.sharp.map((r) => toRect(r, W, H)).filter(Boolean);
+  f.key = !!ret.key;
+  return f;
+}
+
+/** Два кадра в один (скин и уведомление поверх): срок — ближний; движение — до позднего until, fps — больший,
+ *  рамка — общая (null у одного — неизвестно где, null и у суммы); sharp — оба; key — у любого. */
+export function mergeFrames(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  let motion = a.motion ?? b.motion;
+  if (a.motion && b.motion) {
+    const ra = a.motion.rect, rb = b.motion.rect;
+    motion = { until: Math.max(a.motion.until, b.motion.until), fps: Math.max(a.motion.fps, b.motion.fps),
+      rect: ra && rb ? unionRect(ra, rb) : null,
+      kind: a.motion.kind === "transition" || b.motion.kind === "transition" ? "transition" : "anim" };
+    if (a.motion.steady || b.motion.steady) motion.steady = true;
+  }
+  return { next: Math.min(a.next, b.next), motion, sharp: [...a.sharp, ...b.sharp], key: a.key || b.key };
 }
 
 // ---------- что слать на плату ----------
@@ -2594,13 +7279,48 @@ export function dirtyRects(cur, prev, W, H, { tile = 16, maxRects = 6, merge = 0
   return rs.map((r) => ({ x: r.x0 * tile, y: r.y0 * tile, w: Math.min(W, r.x1 * tile) - r.x0 * tile, h: Math.min(H, r.y1 * tile) - r.y0 * tile }));
 }
 
-/** Область r кадра RGBA (ширина W) в RGB565 big-endian — ESPD_ENC_RAW565. */
-export function rgb565(px, W, r) {
+// Пороги дизеринга: плитка 32×32 шума с синим спектром (void-and-cluster), значение — порог в долях 1/255 шага уровня RGB565.
+// Байер 4×4 на панели давал полосы и сетку; G и B читают плитку со сдвигом (13, 7) и (23, 19), чтобы каналы не
+// переключались вместе. Та же плитка и сдвиги — в lib/JPEGDEC платы (dither_tables.h), поэтому RAW565 и JPEG сходятся.
+const DITHER_T = new Uint8Array([66,199,125,222,49,142,86,236,204,102,170,124,195,136,154,248,120,198,85,134,65,234,113,47,192,1,180,70,186,56,5,235,41,176,10,80,108,25,183,40,125,4,77,254,63,19,75,211,50,26,241,6,176,33,162,131,229,86,119,38,249,127,207,140,223,104,148,187,229,158,216,68,151,187,215,34,159,203,102,175,130,163,109,219,148,92,211,72,28,156,218,168,19,97,75,164,18,74,242,31,62,123,10,101,244,51,137,89,113,230,45,12,236,63,193,79,47,250,9,181,238,104,50,143,231,196,33,118,203,50,127,205,94,251,167,194,82,17,174,240,7,168,140,217,94,31,145,18,184,126,99,139,60,202,9,78,111,58,179,247,97,172,153,5,182,54,37,131,226,108,206,70,126,52,83,180,119,202,242,111,221,65,205,22,169,120,253,181,212,152,3,138,38,220,81,231,110,147,219,22,161,45,142,29,224,190,248,21,71,160,52,87,163,36,151,244,44,90,136,22,41,88,236,68,191,19,119,33,70,200,90,117,65,235,197,94,155,107,39,137,227,2,128,208,15,230,115,76,185,213,62,156,223,125,175,109,159,252,140,175,240,11,165,247,184,2,77,173,17,59,208,164,99,191,254,44,178,96,194,4,146,30,235,106,193,53,14,218,41,61,92,212,48,132,78,42,148,103,133,251,202,120,240,80,32,62,109,147,73,135,58,239,124,93,173,7,77,245,146,83,130,185,1,155,105,191,227,17,198,223,51,32,73,150,13,183,133,223,167,26,236,204,35,155,216,48,200,123,166,34,103,205,243,114,220,73,29,168,115,95,64,124,161,184,98,226,47,110,200,7,85,186,120,13,171,106,81,22,251,66,138,225,178,18,71,36,143,238,203,56,253,152,212,26,244,6,210,127,171,234,58,154,246,51,98,224,67,243,189,160,101,217,11,89,53,155,188,96,174,14,89,134,20,43,173,83,108,144,65,36,86,20,100,216,30,136,209,151,42,132,0,56,142,38,194,240,109,213,8,226,57,117,158,218,77,228,133,191,52,222,199,159,252,195,147,119,71,170,8,82,179,112,202,233,172,116,79,147,40,124,84,136,197,246,40,172,199,100,10,238,31,121,96,12,131,74,41,179,237,93,195,253,29,227,91,71,27,213,183,20,166,255,49,160,24,75,107,4,61,122,166,74,150,179,243,48,187,226,2,211,53,23,117,139,55,157,14,133,249,100,59,234,72,201,180,98,235,128,190,232,144,248,45,209,90,16,68,167,113,90,152,126,105,162,223,72,215,107,193,166,44,152,5,137,115,28,142,6,207,46,153,28,85,177,25,131,186,224,143,212,21,239,64,194,245,37,185,11,172,35,81,206,118,227,188,209,91,230,215,118,70,169,95,204,57,217,110,231,54,107,33,82,129,44,174,17,85,59,130,92,248,144,230,60,21,88,69,39,164,57,84,182,247,16,228,118,138,12,153,73,0,165,249,190,158,216,101,143,203,229,156,198,49,112,3,132,246,173,149,112,250,20,159,31,104,145,66,37,254,192,96,241,199,121,91,58,8,75,255,34,121,7,104,27,78,205,163,187,102,32,221,9,196,128,237,201,47,221,188,159,79,27,169,43,135,23,208,141,228,114,186,162,67,213,178,239,149,225,42,69,214,141,54,180,97,60,148,115,80,129,3,99,210,123,66,219,183,79,239,35,176,52,24,95,234,40,135,59,99,23,126,93,13,242,82,134,231,25,189,11,214,165,243,54,178,237,146,14,110,55,157,98,129,217,146,196,127,81,170,16,197,244,176,154,192,112,164,39,207,74,101,251,64,35,111,140,19,46,91,163,249,193,4,204,68,15,238,57,3,207,250,114,145,72,49,211,30,63,220,2,122,171,30,141,177,92,206,229,83,195,222,128,38,86,122,225,170,87,116,182,102,151,28,88,219,5,121,87,254,149,184,87,241,53,228,116,196,15,153,61,171,113,6,61,175,232,27,141,45,252,156,34,232,63,177,43,161,192,233,139,12,106,46,135,197,158,8,50,80,242,42,132,26,252,145,214,105,150,62,189,105,18,206,78,138,214,122,237,67,103,39,182,76,201,232,24,67,97,210,169,220,123,181,218,96,188,76,32,201,9,245,76,215,130,55,190,10,94,24,200,137,21,168,222,55,157,116,174,246,129,23,144,60,100,1,69,165,46,224,134,89,181,114,162,36,177,233,108,167,247,51,154,84,250,125,95,29,210,15,84,43,189,88,253,32,161,198,245,117,16,157,56,233,25,48,225,93,1,69,150,37,209,106,185,13,208,64,149,241,103,139,221,160,111]);
+
+// Значения канала, точные в RGB565: (l << 3) | (l >> 2) для R и B, (l << 2) | (l >> 4) для G. Их rgb565 не дизерит:
+// ровная заливка таким цветом уходит без «зерна».
+const EXACT5 = new Int8Array(256).fill(-1), EXACT6 = new Int8Array(256).fill(-1);
+for (let l = 0; l < 32; l++) EXACT5[(l << 3) | (l >> 2)] = l;
+for (let l = 0; l < 64; l++) EXACT6[(l << 2) | (l >> 4)] = l;
+// Ближайший уровень 5 бит для значения 8 бит (как exact565) — RAW565 у платы 555
+const LV5 = Uint8Array.from({ length: 256 }, (_, v) => Math.round((v * 31) / 255));
+
+/** Область r кадра RGBA (ширина W) в RGB565 big-endian — ESPD_ENC_RAW565.
+ *  dither (по умолчанию) — дизеринг шумом с синим спектром по абсолютным x, y кадра (стыки кусков и областей совпадают):
+ *  плавный градиент не рассыпается на полосы RGB565 (R, B — 32 уровня, G — 64), а даёт мелкое зерно. Значения, точные
+ *  в RGB565 (0, 255 и другие уровни сетки, EXACT5/EXACT6), не дизерятся. Уровень = floor(v·n/255 + порог): плата получает
+ *  ровно его, ничего не отбрасывая. Плата 555 (setBoard555) — без дизера, ближайший уровень 5 бит во всех каналах. */
+export function rgb565(px, W, r, dither = true) {
   const out = new Uint8Array(r.w * r.h * 2);
   let o = 0;
+  if (board555) {  // плата 555: ближайший уровень 5 бит у всех каналов, G в 6 бит — повтором старшего, без дизера
+    for (let y = r.y; y < r.y + r.h; y++)
+      for (let i = (y * W + r.x) * 4, e = i + r.w * 4; i < e; i += 4) {
+        const g5 = LV5[px[i + 1]], v = (LV5[px[i]] << 11) | (((g5 << 1) | (g5 >> 4)) << 5) | LV5[px[i + 2]];
+        out[o++] = v >> 8;
+        out[o++] = v & 0xff;
+      }
+    return out;
+  }
   for (let y = r.y; y < r.y + r.h; y++) {
-    for (let i = (y * W + r.x) * 4, e = i + r.w * 4; i < e; i += 4) {
-      const v = ((px[i] & 0xf8) << 8) | ((px[i + 1] & 0xfc) << 3) | (px[i + 2] >> 3);
+    const rr = (y & 31) << 5, rg = ((y + 7) & 31) << 5, rb = ((y + 19) & 31) << 5;
+    for (let i = (y * W + r.x) * 4, e = i + r.w * 4, x = r.x; i < e; i += 4, x++) {
+      let v;
+      if (dither) {
+        const R = px[i], G = px[i + 1], B = px[i + 2], lr = EXACT5[R], lg = EXACT6[G], lb = EXACT5[B];
+        v = ((lr >= 0 ? lr : ((R * 31 + DITHER_T[rr | (x & 31)]) / 255) | 0) << 11) |
+          ((lg >= 0 ? lg : ((G * 63 + DITHER_T[rg | ((x + 13) & 31)]) / 255) | 0) << 5) |
+          (lb >= 0 ? lb : ((B * 31 + DITHER_T[rb | ((x + 23) & 31)]) / 255) | 0);
+      } else {
+        v = ((px[i] & 0xf8) << 8) | ((px[i + 1] & 0xfc) << 3) | (px[i + 2] >> 3);
+      }
       out[o++] = v >> 8;
       out[o++] = v & 0xff;
     }
@@ -2624,4 +7344,467 @@ export function copyRect(dst, src, W, r) {
  *  сравнении область уйдёт снова. */
 export function forgetRect(dst, W, r) {
   for (let y = r.y; y < r.y + r.h; y++) dst.fill(0, (y * W + r.x) * 4, (y * W + r.x + r.w) * 4);
+}
+
+// ---------- прямоугольники и плитки ----------
+
+export const rectArea = (r) => (r ? r.w * r.h : 0);
+export const overlaps = (a, b) => !!a && !!b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/** Общая рамка двух прямоугольников (null — нет ни одного). */
+export function unionRect(a, b) {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+}
+
+/** Рамка r, расширенная наружу до сетки a px и обрезанная экраном W×H. */
+export function alignRect(r, W, H, a = 16) {
+  const x0 = Math.max(0, Math.floor(r.x / a) * a), y0 = Math.max(0, Math.floor(r.y / a) * a);
+  const x1 = Math.min(W, Math.ceil((r.x + r.w) / a) * a), y1 = Math.min(H, Math.ceil((r.y + r.h) / a) * a);
+  return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+}
+
+/** Карта изменившихся плиток tile×tile: cur против prev (RGBA ширины W); prev = null — изменилось всё.
+ *  {map (1 — плитка изменилась), cols, rows, count, tile, W, H}. */
+export function dirtyTiles(cur, prev, W, H, tile = 16) {
+  const cols = Math.ceil(W / tile), rows = Math.ceil(H / tile), map = new Uint8Array(cols * rows);
+  let count = 0;
+  if (!prev) { map.fill(1); count = map.length; }
+  else {
+    const a = new Uint32Array(cur.buffer, cur.byteOffset, W * H), b = new Uint32Array(prev.buffer, prev.byteOffset, W * H);
+    for (let ty = 0; ty < rows; ty++) for (let tx = 0; tx < cols; tx++) {
+      const x0 = tx * tile, x1 = Math.min(W, x0 + tile), y1 = Math.min(H, (ty + 1) * tile);
+      scan: for (let y = ty * tile; y < y1; y++) for (let i = y * W + x0, e = y * W + x1; i < e; i++) {
+        if (a[i] !== b[i]) { map[ty * cols + tx] = 1; count++; break scan; }
+      }
+    }
+  }
+  return { map, cols, rows, count, tile, W, H };
+}
+
+/** Рамка изменившихся плиток (по сетке плиток) без тех, что целиком внутри skip (прямоугольники sharp); null — нет. */
+export function tilesBox(d, skip = []) {
+  const t = d.tile;
+  let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+  for (let ty = 0; ty < d.rows; ty++) for (let tx = 0; tx < d.cols; tx++) {
+    if (!d.map[ty * d.cols + tx]) continue;
+    const px = tx * t, py = ty * t, ex = Math.min(d.W, px + t), ey = Math.min(d.H, py + t);
+    if (skip.some((r) => px >= r.x && py >= r.y && ex <= r.x + r.w && ey <= r.y + r.h)) continue;
+    x0 = Math.min(x0, tx); y0 = Math.min(y0, ty); x1 = Math.max(x1, tx); y1 = Math.max(y1, ty);
+  }
+  return x1 < 0 ? null : { x: x0 * t, y: y0 * t, w: Math.min(d.W, (x1 + 1) * t) - x0 * t, h: Math.min(d.H, (y1 + 1) * t) - y0 * t };
+}
+
+/** Есть ли среди плиток, которых касается r, изменившиеся. */
+export function tilesTouch(d, r) {
+  const t = d.tile, tx1 = Math.min(d.cols, Math.ceil((r.x + r.w) / t)), ty1 = Math.min(d.rows, Math.ceil((r.y + r.h) / t));
+  for (let ty = Math.max(0, Math.floor(r.y / t)); ty < ty1; ty++) for (let tx = Math.max(0, Math.floor(r.x / t)); tx < tx1; tx++) {
+    if (d.map[ty * d.cols + tx]) return true;
+  }
+  return false;
+}
+
+/** RGBA w×h -> вдвое меньше (среднее 2×2): кадр с FRAME.flags = 1, плата растянет обратно. */
+export function halfRgba(rgba, w, h) {
+  const hw = w >> 1, hh = h >> 1, out = new Uint8ClampedArray(hw * hh * 4);
+  for (let y = 0; y < hh; y++) for (let x = 0; x < hw; x++) {
+    const i = (2 * y * w + 2 * x) * 4, j = i + w * 4, o = (y * hw + x) * 4;
+    for (let c = 0; c < 4; c++) out[o + c] = (rgba[i + c] + rgba[i + 4 + c] + rgba[j + c] + rgba[j + 4 + c] + 2) >> 2;
+  }
+  return { rgba: out, w: hw, h: hh };
+}
+
+/** Сторона кадра n при растяжении платой s (FRAME.flags): 1, 2 — в 2^s раз, 3 — в 1.5 — как espd.scaledSrc. */
+const srcSide = (n, s) => (s === 3 ? Math.floor((n * 2) / 3) : n >> s);
+
+/** RGBA w×h в кадр для растяжения s. При s = 3 — выборка: кадр уже на сетке (scaleGrid), пары пикселей плата делает тройками. */
+export function downRgba(rgba, w, h, s) {
+  if (!s) return { rgba, w, h };
+  if (s !== 3) { const a = halfRgba(rgba, w, h); return s === 2 ? halfRgba(a.rgba, a.w, a.h) : a; }
+  const sw = srcSide(w, 3), sh = srcSide(h, 3), src = new Uint32Array(rgba.buffer, rgba.byteOffset, w * h), out = new Uint32Array(sw * sh);
+  for (let y = 0; y < sh; y++) for (let x = 0, o = y * sw, i = Math.ceil(y * 1.5) * w; x < sw; x++) out[o + x] = src[i + Math.ceil(x * 1.5)];
+  return { rgba: new Uint8ClampedArray(out.buffer), w: sw, h: sh };
+}
+
+/** Привести кадр px (RGBA W×H, на месте) к разрешению s: средний цвет — повтором пикселей, как растянет плата. После
+ *  этого любая область выглядит одинаково, ушла она уменьшенной или в полном размере (RAW565, рамка при ×1.5). */
+export function scaleGrid(px, W, H, s) {
+  if (!s) return px;
+  const a = new Uint32Array(px.buffer, px.byteOffset, W * H);
+  if (s !== 3) {
+    const n = 1 << s, d = downRgba(px, W, H, s), b = new Uint32Array(d.rgba.buffer);
+    for (let y = 0; y < d.h * n; y++) for (let x = 0; x < d.w * n; x++) a[y * W + x] = b[(y >> s) * d.w + (x >> s)];
+    return px;
+  }
+  // тройка пикселей — пара: первый = 2/3 первого + 1/3 среднего, второй — зеркально; на экране первый занимает два места
+  const line = (o, step, n) => {
+    for (let k = 0; k < n; k += 3, o += 3 * step) {
+      const p1 = k + 1 < n ? o + step : o, p2 = k + 2 < n ? o + 2 * step : p1;
+      for (let c = 0; c < 3; c++) {
+        const m = px[p1 + c], u = (2 * px[o + c] + m) / 3, v = (m + 2 * px[p2 + c]) / 3;
+        if (p2 !== p1) px[p2 + c] = v;
+        px[o + c] = px[p1 + c] = u;
+      }
+    }
+  };
+  for (let y = 0; y < H; y++) line(y * W * 4, 4, W);
+  for (let x = 0; x < W; x++) line(x * 4, W * 4, H);
+  return px;
+}
+
+// ---------- Presenter: как кадры сцены уходят на плату ----------
+// Режим выбирается на каждый кадр по Scene.frame ({next, motion, sharp, key}):
+//   покой     — motion нет: изменившиеся области (dirtyRects ≤ 6): до RAW_SPLIT — без потерь, крупнее — JPEG
+//               качества пользователя; ушедшее JPEG через JPEG_QUIET мс досылается без потерь (до FIX_BYTES за виток);
+//   движение  — motion есть: ОДНА рамка (изменившиеся плитки ∪ motion.rect, по сетке 16) — JPEG q движения или без
+//               потерь, если по модели стоимости это не дороже; изменившиеся sharp — всегда без потерь; досылка —
+//               только вне рамки и не больше RAW_ANIM за тик. Темп — тик fps (страница); окно занято — тик пропущен;
+//   видео     — изменилось больше VIDEO_SHARE плиток или рамка больше VIDEO_BOX экрана: весь кадр одной частью
+//               (на нижних ступенях деградации JPEG вполовину, FRAME.flags = 1);
+//   оседание  — key или движение кончилось: изменившееся и всё, что на плате JPEG, сразу без потерь (до RAW_SETTLE),
+//               чтобы картинка стала точной за ~0,1 с, а не после досылки через 0,5–1,5 с.
+// «Без потерь» — RAW565.
+// Конвейер: части идут в окне min(2, rx_buffers) (io.send ждёт место), ACK разбирается потом. expected — что будет на
+// экране платы, когда дойдёт отправленное (с ним сравнивается следующий кадр), confirmed — что точно на экране (ACK OK),
+// lossy — время отправки JPEG по плиткам (0 — точные пиксели). DROPPED, потеря, ошибка приёма — откат
+// expected ← confirmed: следующий кадр сам отправит область снова, со свежим содержимым; DECODE_ERROR — то же через REDO_SLOW.
+
+export const ENC_RAW565 = 0, ENC_JPEG = 1;  // как в espd.js (ESPD_ENC_*)
+const ACK_OK = 0, ACK_DECODE_ERROR = 1;                     // как в espd.js (ESPD_ACK_*)
+
+export const RAW_MAX = 12 * 1024;     // один FRAME RAW565 — до стольких байт (и не больше max_payload)
+export const RAW_SPLIT = 32 * 1024;   // покой: область до стольких байт уходит без потерь, крупнее — JPEG + досылка
+export const RAW_SETTLE = 48 * 1024;  // оседание: без потерь до стольких байт (USB ~0,6 МБ/с — ≈ 80 мс, оценка)
+export const RAW_ANIM = 4 * 1024;     // движение: досылка вне рамки — не больше стольких байт за тик
+export const FIX_BYTES = 48 * 1024;   // покой: досылка за один виток
+export const JPEG_QUIET = 500;        // ушедшее JPEG досылается после стольких мс без изменений
+export const REDO_SLOW = 300;         // DECODE_ERROR (кадр плате не по силам) — повтор не раньше
+export const VIDEO_SHARE = 0.5, VIDEO_BOX = 0.7;
+
+/** Классы fps движения: скин просит fps, страница округляет вниз до класса. */
+export const FPS_CLASSES = [60, 30, 20, 15, 10];
+export const fpsClass = (f) => (f >= FPS_CLASSES.at(-1) ? FPS_CLASSES.find((c) => c <= f) : Math.max(1, f));
+
+/** Ступени деградации движения: сначала fps, потом q, потом полуразрешение (видео), в конце — урезать само движение
+ *  (скин видит p.$motion = "reduced"). Задержка не растёт: лишние тики пропускаются, а не копятся. */
+export const LADDER = [
+  { fps: 60, q: 80, half: false, level: "full" },
+  { fps: 30, q: 80, half: false, level: "full" },
+  { fps: 20, q: 80, half: false, level: "full" },
+  { fps: 15, q: 80, half: false, level: "full" },
+  { fps: 15, q: 70, half: false, level: "full" },
+  { fps: 15, q: 70, half: true, level: "full" },
+  { fps: 15, q: 70, half: true, level: "reduced" },
+];
+/** То же для motion.steady: только fps. Смена качества, разрешения или состава сцены видна на неподвижном фоне как
+ *  мигание, поэтому их не трогаем. */
+export const STEADY_LADDER = [60, 30, 20, 15, 10].map((fps) => ({ fps, q: 80, half: false, level: "full" }));
+export const UP_WAIT = 3, UP_WAIT_MAX = 120;  // с: запас перед ступенью вверх; после каждой неудачной пробы — втрое дольше
+
+/** Модель стоимости части кадра — оценка до замера на плате (research/redesign-240, отчёт 02, §2.5): плата —
+ *  fixedMs + px · usPx[enc] мкс (декод + SPI), канал — байты / bytesPerMs. План из частей в окне 2 стоит
+ *  max(Σ плата, Σ канал). usPx уточняется по ACK.decode_us, байт на пиксель JPEG — по закодированным кадрам. */
+export class CostModel {
+  constructor(o = {}) {
+    this.fixedMs = 1.5;
+    this.usPx = { [ENC_RAW565]: 0.4, [ENC_JPEG]: 0.85 };
+    this.bytesPerMs = o.bytesPerMs ?? 600;  // USB ~0,6 МБ/с (оценка)
+    this.jpegBpp = 0.2;                     // UI-сцена при q80 — 0,1–0,25 Б/px (бенчмарк)
+  }
+  devMs(enc, px) { return this.fixedMs + px * (this.usPx[enc] ?? 0.85) / 1000; }
+  linkMs(bytes) { return (bytes + 32) / this.bytesPerMs; }
+  /** parts: [{enc, px, bytes}] */
+  cost(parts) {
+    let d = 0, l = 0;
+    for (const p of parts) { d += this.devMs(p.enc, p.px); l += this.linkMs(p.bytes); }
+    return Math.max(d, l);
+  }
+  observeJpeg(bytes, px) { if (px >= 1024) this.jpegBpp = 0.8 * this.jpegBpp + 0.2 * (bytes / px); }
+  observeDecode(enc, px, us) {
+    if (!(px >= 4096 && us > 0) || !(enc in this.usPx)) return;
+    const v = Math.max(0.05, ((us / 1000 - this.fixedMs) * 1000) / px);
+    this.usPx[enc] = 0.9 * this.usPx[enc] + 0.1 * v;
+  }
+}
+
+const mkPart = (r, enc, payload, scale = 0, w = r.w, h = r.h) => ({ r, enc, payload, w, h, scale, bytes: payload.length });
+const bytesOf = (parts) => parts.reduce((s, p) => s + p.bytes, 0);
+const newPresStats = () => ({ modes: { idle: 0, motion: 0, video: 0, settle: 0 }, parts: { [ENC_RAW565]: 0, [ENC_JPEG]: 0 },
+  bytes: 0, motionBytes: 0, motionFrames: 0, fix: 0, ok: 0, lost: 0, settleMs: [] });
+
+export class Presenter {
+  /** io — связь со страницей:
+   *   send(part) → Promise<{fid, ack: Promise<статус ACK | null>} | null> — дождаться места в окне и отправить FRAME;
+   *     part = {r: {x, y, w, h} на экране, enc, payload, w, h (размер payload), scale (FRAME.flags)};
+   *     null — слать нельзя (стоп, нет связи, поворот): кадр прерывается;
+   *   jpeg(rgba, w, h, q, scale) → Promise<Uint8Array>; scale — кадр уменьшен (FRAME.flags);
+   *   maxPayload?() — max_payload платы; wake?() — разбудить цикл (откат: отправить снова). */
+  constructor(W, H, io, cost = new CostModel()) {
+    this.io = io;
+    this.cost = cost;
+    this.gen = 0;
+    this.step = 0;  // ступень LADDER
+    this._scale = 0;      // «Разрешение кадра» прошлого кадра
+    this.steady = false;  // ступени — STEADY_LADDER (motion.steady последнего кадра движения)
+    this._want = 0;
+    this._fresh();
+    this._meta = new Map();  // fid -> {enc, n}: модель платы по ACK.decode_us
+    this.stats = newPresStats();
+    this.resize(W, H);
+  }
+
+  resize(W, H) { this.W = W; this.H = H; this.reset(); }
+
+  /** Что на экране платы — неизвестно (переподключение, поворот, был захват): следующий кадр уйдёт целиком. */
+  reset() {
+    this.gen++;
+    this.expected = this.confirmed = this.lossy = null;
+    this.redo = [];
+    this.wasMotion = false;
+    this._settle = null;
+  }
+
+  get rungs() { return this.steady ? STEADY_LADDER : LADDER; }
+  get ladder() { return this.rungs[this.step]; }
+
+  /** Забыть историю деградации: счётчики и отсрочку пробы вверх. */
+  _fresh() { this._bad = this._good = 0; this._upWait = UP_WAIT; this._sinceUp = Infinity; }
+
+  /** Сцена сменила вид движения — другая лестница: та же частота, история — с нуля. */
+  _setSteady(on) {
+    if (on === this.steady) return;
+    const { fps } = this.ladder;
+    this.steady = on;
+    const i = this.rungs.findIndex((s) => s.fps <= fps);
+    this.step = i >= 0 ? i : this.rungs.findLastIndex((s) => !s.half);
+    this._want = 0;
+    this._fresh();
+  }
+
+  /** fps тика для движения m: класс того, что просит скин, но не выше ступени деградации. */
+  fpsFor(m) { return Math.min(fpsClass(m?.fps ?? MOTION_FPS), this.ladder.fps); }
+
+  takeStats() { const s = this.stats; this.stats = newPresStats(); return s; }
+
+  /** ACK части fid пришёл со временем декода (link.takeAcks) — уточнить модель платы. */
+  observeAck(fid, decodeUs, status = ACK_OK) {
+    const m = this._meta.get(fid);
+    if (m && status === ACK_OK) this.cost.observeDecode(m.enc, m.n, decodeUs);
+  }
+
+  /** Раз в секунду: тиков движения ticks за motionMs мс при желаемых want fps, загрузка (0..1, плата или окно) load.
+   *  Не успеваем 2 с подряд — ступень вниз; UP_WAIT с с запасом — вверх. Проба вверх сорвалась сразу — следующая втрое
+   *  позже, иначе на границе возможностей платы картинка менялась бы каждые несколько секунд. Возвращает ступень.
+   *  steady: судим только по fps (частоту выбрал человек — занятость платы сама по себе не повод её снижать),
+   *  а сменили fps — начинаем сверху. */
+  adapt({ motionMs = 0, ticks = 0, want = MOTION_FPS, load = 0 } = {}) {
+    if (motionMs < 700) return this.step;
+    if (this.steady && want !== this._want) {
+      const first = !this._want;
+      this._want = want;
+      if (!first) { this.step = 0; this._fresh(); return this.step; }  // эта секунда — ещё со старой частотой
+    }
+    this._sinceUp++;
+    if (Number.isFinite(this._sinceUp) && this._sinceUp > UP_WAIT_MAX) this._upWait = UP_WAIT;  // на новой ступени держимся давно
+    const target = this.fpsFor({ fps: want }), fps = (ticks * 1000) / motionMs;
+    if (this.steady ? fps < 0.93 * target : fps < 0.9 * target || load > 0.9) {
+      this._good = 0;
+      if (++this._bad >= 2) {
+        this._bad = 0;
+        if (this._sinceUp <= 8) this._upWait = Math.min(UP_WAIT_MAX, this._upWait * 3);
+        this._sinceUp = Infinity;
+        this._move(1, fpsClass(want));
+      }
+    } else if (this.step > 0 && load < this._room(fpsClass(want))) {
+      this._bad = 0;
+      if (++this._good >= this._upWait) { this._good = 0; this._sinceUp = 0; this._move(-1, fpsClass(want)); }
+    } else this._bad = this._good = 0;
+    return this.step;
+  }
+
+  /** Загрузка, ниже которой есть смысл пробовать ступень вверх. Меняется только fps — нагрузка растёт во столько же раз:
+   *  после шага должно остаться не больше 0,85. Остальное заранее не посчитать — половина. */
+  _room(want) {
+    const a = this.ladder, b = this.rungs[this._next(-1, want)];
+    if (a.q !== b.q || a.half !== b.half || a.level !== b.level) return 0.5;
+    return 0.85 * Math.min(a.fps, want) / Math.min(b.fps, want);
+  }
+
+  /** На ступень вверх или вниз, пропуская ступени, которые для fps want ничего не меняют. */
+  _move(dir, want) { this.step = this._next(dir, want); }
+  _next(dir, want) {
+    const eff = (s) => `${Math.min(s.fps, want)}/${s.q}/${s.half}/${s.level}`, L = this.rungs, cur = eff(L[this.step]);
+    let i = this.step;
+    while (i + dir >= 0 && i + dir < L.length) { i += dir; if (eff(L[i]) !== cur) break; }
+    return i;
+  }
+
+  _maxPayload() { return Math.max(1024, this.io.maxPayload?.() ?? 24 * 1024); }
+  _rawPx() { return Math.floor(Math.min(RAW_MAX, this._maxPayload()) / 2); }
+
+  /** Область r без потерь: RAW565 кусками до RAW_MAX. */
+  _lossless(px, r) {
+    return rawParts(r, this._rawPx()).map((p) => mkPart(p, ENC_RAW565, rgb565(px, this.W, p)));
+  }
+
+  /** Область r в JPEG качества q (scale — растяжение платой, FRAME.flags); не влез в max_payload — пополам по высоте.
+   *  ×1.5 плата растягивает только целым кадром: не влез — ниже качество, в крайнем случае — частями в полном размере. */
+  async _jpeg(px, r, q, scale = 0) {
+    const { rgba, w, h } = downRgba(cropRgba(px, this.W, r), r.w, r.h, scale);
+    const data = await this.io.jpeg(rgba, w, h, q, scale);
+    this.cost.observeJpeg(data.length, w * h);
+    if (scale === 3 && data.length > this._maxPayload()) return q > 40 ? this._jpeg(px, r, Math.max(40, q - 12), 3) : this._jpeg(px, r, q, 0);
+    const a = 16 << scale;
+    if (data.length <= this._maxPayload() || r.h <= a) return [mkPart(r, ENC_JPEG, data, scale, w, h)];
+    const h1 = Math.max(a, Math.round(r.h / (2 * a)) * a);
+    return [...await this._jpeg(px, { ...r, h: h1 }, q, scale), ...await this._jpeg(px, { x: r.x, y: r.y + h1, w: r.w, h: r.h - h1 }, q, scale)];
+  }
+
+  /** Движущаяся область r: без потерь, если по модели это дороже JPEG не больше чем на четверть (или укладывается
+   *  в четверть тика), иначе JPEG q (scale — растяжение платой). */
+  async _moving(px, r, q, scale, jpegOnly, periodMs) {
+    if (!jpegOnly) {
+      const n = r.w * r.h, c = this.cost;
+      const llCost = c.cost([{ enc: ENC_RAW565, px: n, bytes: n * 2 }]);
+      const jCost = c.cost([{ enc: ENC_JPEG, px: scale ? n / 2 : n, bytes: srcSide(r.w, scale) * srcSide(r.h, scale) * c.jpegBpp }]);
+      if (llCost <= Math.max(1.25 * jCost, 0.25 * periodMs)) return this._lossless(px, r);
+    }
+    return this._jpeg(px, r, q, scale);
+  }
+
+  async _out(parts, px, ctx) {
+    for (const p of parts) if (!(await this._send(p, px, ctx))) return false;
+    return true;
+  }
+
+  async _send(p, px, ctx) {
+    const gen = this.gen, res = await this.io.send(p);
+    if (!res || gen !== this.gen) return false;
+    copyRect(this.expected, px, this.W, p.r);
+    markTiles(this.lossy, this.W, p.r, p.enc === ENC_JPEG ? Date.now() : 0);
+    const st = this.stats, info = { r: p.r, px, gen, settle: ctx.settle ? this._settle : null };
+    st.parts[p.enc] = (st.parts[p.enc] ?? 0) + 1;
+    st.bytes += p.bytes;
+    ctx.bytes += p.bytes; ctx.parts++;
+    this._meta.set(res.fid, { enc: p.enc, n: p.w * p.h });
+    if (this._meta.size > 64) this._meta.delete(this._meta.keys().next().value);
+    info.settle?.wait.add(res.fid);
+    res.ack.then((s) => this._ack(res.fid, info, s));
+    return true;
+  }
+
+  _ack(fid, info, s) {
+    if (info.gen !== this.gen) return;  // экран с тех пор сброшен
+    const st = this.stats;
+    if (s === ACK_OK) {
+      st.ok++;
+      copyRect(this.confirmed, info.px, this.W, info.r);
+      const se = info.settle;
+      if (se && se.wait.delete(fid) && !se.wait.size && se.sent) this._settled(se);
+      return;
+    }
+    st.lost++;
+    if (info.settle && info.settle === this._settle) this._settle = null;  // оседание не удалось: время не считаем
+    if (s === ACK_DECODE_ERROR) this.redo.push({ r: info.r, at: Date.now() + REDO_SLOW });
+    else copyRect(this.expected, this.confirmed, this.W, info.r);
+    this.io.wake?.();
+  }
+
+  _settled(se) {
+    if (se !== this._settle) return;
+    this.stats.settleMs.push(Date.now() - se.t0);
+    this._settle = null;
+  }
+
+  /** Досылка без потерь плиток, ушедших JPEG не позже until, кроме касающихся avoid; не больше budget байт. */
+  async _fix(px, until, budget, avoid, ctx) {
+    for (const r of lossyRects(this.lossy, this.W, this.H, until, this._rawPx())) {
+      if (avoid && overlaps(r, avoid)) continue;
+      const parts = this._lossless(px, r), b = bytesOf(parts);
+      if (b > budget) break;
+      if (!(await this._out(parts, px, ctx))) return false;
+      budget -= b;
+      this.stats.fix++;
+    }
+    return true;
+  }
+
+  /** Отправить кадр px (RGBA W×H) с описанием fr (Scene.frame). o: {jpegOnly — всё JPEG, без досылки и оседания
+   *  («Сцены как видео»), q — качество JPEG покоя (пользователя), periodMs — шаг тика движения, scale — «Разрешение
+   *  кадра» (FRAME.flags 0–3): движение идёт уменьшенным; px уже приведён к этой сетке (scaleGrid)}.
+   *  Возвращает {ok, mode, bytes, parts, box, wake}: wake — через сколько мс снова (досылка, повтор; Infinity — незачем). */
+  async push(px, fr, o = {}) {
+    const { W, H } = this, now = Date.now();
+    if (!this.expected) {
+      this.expected = new Uint8ClampedArray(W * H * 4);  // нули с альфой 0: не совпадут ни с чем — уйдёт весь экран
+      this.confirmed = new Uint8ClampedArray(W * H * 4);
+      this.lossy = new Float64Array(Math.ceil(W / 16) * Math.ceil(H / 16));
+    }
+    this.redo = this.redo.filter((x) => { if (x.at > now) return true; copyRect(this.expected, this.confirmed, W, x.r); return false; });
+    const m = fr?.motion ?? null;
+    if (m) this._setSteady(!!m.steady);
+    const sc = o.scale ?? 0;
+    if (sc !== this._scale) { this._scale = sc; this.step = 0; this._fresh(); }  // другой вес кадра — частоту подбираем заново
+    const jpegOnly = !!o.jpegOnly, q = o.q ?? 92, lad = this.ladder;
+    const settle = !jpegOnly && (!!fr?.key || (this.wasMotion && !m));
+    this.wasMotion = !!m;
+    const d = dirtyTiles(px, this.expected, W, H);
+    const ctx = { bytes: 0, parts: 0, settle: false };
+    let mode = m ? "motion" : "idle", box = null, ok = true;
+
+    if (settle) {
+      mode = "settle";
+      ctx.settle = true;
+      const se = (this._settle = { t0: now, wait: new Set(), sent: false });
+      let budget = RAW_SETTLE;
+      if (d.count) for (const r of dirtyRects(px, this.expected, W, H)) {
+        const ll = this._lossless(px, r), b = bytesOf(ll);
+        const parts = b <= budget ? ll : await this._jpeg(px, r, q);
+        if (b <= budget) budget -= b;
+        if (!(ok = await this._out(parts, px, ctx))) break;
+      }
+      if (ok) ok = await this._fix(px, Infinity, budget, null, ctx);
+      se.sent = true;
+      if (!ok || !ctx.parts) { if (this._settle === se) this._settle = null; }
+      else if (!se.wait.size) this._settled(se);
+    } else if (m && d.count) {
+      const sharp = jpegOnly ? [] : (fr.sharp ?? []).map((r) => alignRect(r, W, H)).filter((r) => r.w && r.h && tilesTouch(d, r));
+      const moved = tilesBox(d, sharp);
+      box = moved && alignRect(unionRect(moved, m.rect), W, H);
+      const periodMs = o.periodMs ?? 1000 / this.fpsFor(m), qm = Math.min(lad.q, q);
+      // steady: рамка меньше экрана — только она, сколько бы плиток в ней ни менялось: фон вокруг остаётся точным
+      if ((!m.steady && d.count > VIDEO_SHARE * d.cols * d.rows) || rectArea(box) > VIDEO_BOX * W * H) {
+        mode = "video";
+        box = { x: 0, y: 0, w: W, h: H };
+        ok = await this._out(await this._moving(px, box, qm, sc || (lad.half ? 1 : 0), jpegOnly, periodMs), px, ctx);
+      } else if (box) {
+        let s = sc;
+        if (s === 3) {  // ×1.5 — только целый кадр: выгоден, если рамка больше него в пикселях, иначе рамка в полном размере
+          if (rectArea(box) > srcSide(W, 3) * srcSide(H, 3)) box = { x: 0, y: 0, w: W, h: H }; else s = 0;
+        } else if (s) box = alignRect(box, W, H, 16 << s);  // целые блоки JPEG в уменьшенном кадре
+        ok = await this._out(await this._moving(px, box, qm, s, jpegOnly, periodMs), px, ctx);
+      }
+      // мелкий текст — без потерь, после рамки: если они пересеклись, на экране останется чёткий
+      for (const r of sharp) if (ok) ok = await this._out(this._lossless(px, r), px, ctx);
+      if (ok && !jpegOnly && mode !== "video") ok = await this._fix(px, now - JPEG_QUIET, RAW_ANIM, box, ctx);
+      if (ctx.parts) { this.stats.motionBytes += ctx.bytes; this.stats.motionFrames++; }
+    } else {
+      if (d.count) for (const r of dirtyRects(px, this.expected, W, H)) {
+        let parts = null;
+        if (!jpegOnly && r.w * r.h * 2 <= RAW_SPLIT) parts = this._lossless(px, r);
+        parts ??= await this._jpeg(px, r, q);
+        if (!(ok = await this._out(parts, px, ctx))) break;
+      }
+      if (ok && !jpegOnly) ok = await this._fix(px, now - JPEG_QUIET, m ? RAW_ANIM : FIX_BYTES, m?.rect ?? null, ctx);
+    }
+    if (ctx.parts || mode === "motion") this.stats.modes[mode]++;
+
+    let fixAt = Infinity, redoAt = Infinity;
+    if (!jpegOnly) for (const t of this.lossy) if (t && t < fixAt) fixAt = t;
+    for (const x of this.redo) redoAt = Math.min(redoAt, x.at);
+    const wake = Math.min(fixAt + JPEG_QUIET, redoAt) - Date.now();
+    return { ok, mode, bytes: ctx.bytes, parts: ctx.parts, box, wake: Math.max(0, wake) };
+  }
 }

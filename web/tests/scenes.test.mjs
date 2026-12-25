@@ -33,6 +33,22 @@ assert.equal(sc.dirtyRects(a, b, W, H).length, 1);
 // RGB565 big-endian, как ESPD_ENC_RAW565
 const px = new Uint8ClampedArray([255, 255, 255, 255, 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]);
 assert.deepEqual([...sc.rgb565(px, 4, { x: 0, y: 0, w: 4, h: 1 })], [0xff, 0xff, 0xf8, 0x00, 0x07, 0xe0, 0x00, 0x1f]);
+// дизеринг: градиент 8 бит -> уровни RGB565 в среднем точны (обрезка давала систематический недолёт), узор привязан к x, y кадра
+{
+  const GW = 64, GH = 8, g = new Uint8ClampedArray(GW * GH * 4);
+  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) g.set([100, 100, 100, 255], (y * GW + x) * 4);
+  const lv = (o) => { const out = []; for (let i = 0; i < o.length; i += 2) { const v = (o[i] << 8) | o[i + 1]; out.push([v >> 11, (v >> 5) & 63, v & 31]); } return out; };
+  const whole = sc.rgb565(g, GW, { x: 0, y: 0, w: GW, h: GH });
+  const mean = (c) => lv(whole).reduce((s, p) => s + p[c], 0) / (GW * GH);
+  assert.ok(Math.abs(mean(0) - 100 * 31 / 255) < 0.1 && Math.abs(mean(1) - 100 * 63 / 255) < 0.1 && Math.abs(mean(2) - 100 * 31 / 255) < 0.1);
+  // кусок из середины — те же байты, что в полном проходе (одинаковый узор на стыках)
+  const part = sc.rgb565(g, GW, { x: 5, y: 3, w: 9, h: 4 });
+  for (let y = 0; y < 4; y++) assert.deepEqual([...part.subarray(y * 18, (y + 1) * 18)], [...whole.subarray(((3 + y) * GW + 5) * 2, ((3 + y) * GW + 14) * 2)]);
+  // без дизеринга — прежняя обрезка
+  assert.deepEqual([...sc.rgb565(g, GW, { x: 0, y: 0, w: 2, h: 1 }, false)], [0x63, 0x2c, 0x63, 0x2c]);
+  // чистые цвета и чёрный остаются точными в любой фазе узора
+  for (const v of [0, 255]) { const f = new Uint8ClampedArray(16 * 4).fill(v); const o = sc.rgb565(f, 4, { x: 0, y: 0, w: 4, h: 4 }); assert.ok([...o].every((b) => b === (v ? 0xff : 0))); }
+}
 // вырезка и копирование области
 const big = frame();
 poke(big, 10, 20, 77);
@@ -113,7 +129,6 @@ for (const src of sc.SOURCES.filter((x) => !x.later)) for (const k of src.skins)
   a.setSource("media");
   assert.deepEqual([a.sourceId, a.skinId], ["media", "cover"]);
   a.setSkin("full");
-  a.setSource("sensors");  // later — не переключает
   a.setSource("nope");
   assert.equal(a.sourceId, "media");
   a.setParam("progress", false);
@@ -149,7 +164,7 @@ for (const src of sc.SOURCES.filter((x) => !x.later)) for (const k of src.skins)
   assert.throws(() => c.importObj({ espdisp: "scene", source: "media", skin: "card" }));
   const ex = JSON.parse(JSON.stringify(c.exportObj()));
   assert.deepEqual({ ...ex, overlay: undefined }, { espdisp: "scene", version: 1, source: "notify", skin: "feed", theme: "amber", params: {}, overlay: undefined });
-  assert.deepEqual([ex.overlay.on, ex.overlay.secs, ex.overlay.style], [true, 8, "strip"]);
+  assert.deepEqual([ex.overlay.on, ex.overlay.secs, ex.overlay.style], [true, 8, "shade"]);
 }
 
 // ---------- «Сейчас играет»: позиция досчитывается ----------
@@ -185,13 +200,9 @@ assert.equal(sc.agoRu(-1), "только что");
   assert.deepEqual(seen.map((x) => x.mode), ["wait", "play", "off", "idle"]);
   assert.equal(seen[1].pos, 30);
   assert.equal(seen[2].reason, "нет пакета PyWinRT");
-  // период: играет — когда полоса прогресса (480 px) подрастает на пиксель, но не реже раза в секунду и не чаще 100 мс;
-  // пауза и пусто — раз в минуту
+  // период: играет — раз в секунду, пауза и пусто — раз в минуту
   const sk = s3.skin;
-  assert.equal(sk.period(s3.params(), seen[1]), Math.ceil(seen[1].dur * 1000 / 480));
-  assert.equal(sk.period(s3.params(), { ...seen[1], dur: 3600 }), 1000);
-  assert.equal(sk.period(s3.params(), { ...seen[1], dur: 10 }), 100);
-  assert.equal(sk.period(s3.params(), { ...seen[1], dur: 0 }), 1000);
+  assert.equal(sk.period(s3.params(), seen[1]), 1000);
   assert.equal(sk.period(s3.params(), { ...seen[1], playing: false }), 60000);
   assert.equal(sk.period(s3.params(), seen[3]), 60000);
 }
@@ -273,12 +284,16 @@ function ctx() {
       return { width: [...String(t)].length * px * 0.55, actualBoundingBoxAscent: px * 0.7, actualBoundingBoxDescent: 0 };
     },
     fillText(t, x, y) {
-      const w = this.measureText(t).width, a = this.textAlign;
-      calls.text.push({ t, x0: a === "center" ? x - w / 2 : a === "right" ? x - w : x, x1: a === "center" ? x + w / 2 : a === "right" ? x : x + w, y });
+      const w = this.measureText(t).width, a = this.textAlign, m = this._m;
+      const x0 = a === "center" ? x - w / 2 : a === "right" ? x - w : x, x1 = x0 + w;
+      calls.text.push({ t, x0: m.e + m.a * x0, x1: m.e + m.a * x1, y: m.f + m.d * y });
     },
+    _m: { a: 1, d: 1, e: 0, f: 0 }, _st: [],
+    save() { this._st.push({ ...this._m }); }, restore() { this._m = this._st.pop() ?? { a: 1, d: 1, e: 0, f: 0 }; },
+    translate(x, y) { this._m.e += this._m.a * x; this._m.f += this._m.d * y; }, scale(x, y) { this._m.a *= x; this._m.d *= y; },
     drawImage() { calls.images = (calls.images || 0) + 1; },
   };
-  for (const m of ["fillRect", "beginPath", "arc", "roundRect", "rect", "clip", "save", "restore", "translate", "scale", "transform", "moveTo",
+  for (const m of ["fillRect", "beginPath", "arc", "roundRect", "rect", "clip", "transform", "moveTo",
     "lineTo", "closePath", "fill", "stroke", "strokeText", "strokeRect", "putImageData", "ellipse"]) c[m] = () => {};
   return c;
 }
@@ -380,8 +395,8 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   const mm = new Map(), st = { get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) };
   const s6 = new sc.Scene(st);
   const DEF = { on: true, scenes: true, stream: true, secs: 8, order: "replace", group: true, imp: "boost",
-    words: "срочно, важно, позвони, звонок, urgent", quiet: "", privacy: "all", anim: true, progress: true, style: "strip", theme: "", bg: "scene", demo: "real" };
-  assert.deepEqual(s6.overlay, DEF);  // по умолчанию включено, полосой снизу
+    words: "срочно, важно, позвони, звонок, urgent", quiet: "", privacy: "all", anim: true, progress: true, style: "shade", theme: "", bg: "scene", demo: "real" };
+  assert.deepEqual(s6.overlay, DEF);  // по умолчанию включено, шторкой сверху
   s6.setOverlay({ secs: 1000 }); assert.equal(s6.overlay.secs, 60);
   s6.setOverlay({ secs: 0 }); assert.equal(s6.overlay.secs, 3);
   s6.setOverlay({ secs: 10, on: "да", style: "сбоку", order: "x", theme: "nope", bg: 5 });
@@ -390,12 +405,15 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.deepEqual(new sc.Scene(st).overlay, { ...DEF, secs: 10, style: "full", theme: "amber" });  // общее для всех экземпляров
   assert.deepEqual(sc.readOverlay(st), s6.overlay);
   s6.setOverlay({ style: "strip", theme: "" });
-  // старый вид {style: "top"} -> «Полоса» сверху
+  // старый вид {style: "top"} -> «Половина» сверху
   const om = new Map([[sc.OVERLAY_KEY, JSON.stringify({ on: true, secs: 20, style: "top" })]]), os = { get: (k) => om.get(k) || "", set: (k, v) => om.set(k, v) };
-  assert.deepEqual(sc.readOverlay(os), { ...DEF, secs: 20 });
+  assert.deepEqual(sc.readOverlay(os), { ...DEF, secs: 20, style: "strip" });
   assert.equal(JSON.parse(om.get("espd.scene.popup.strip")).pos, "top");
   assert.equal(JSON.parse(om.get(sc.OVERLAY_KEY)).style, "strip");
-  assert.equal(sc.readOverlay({ get: () => "{" , set() {} }).style, "strip");
+  assert.equal(sc.readOverlay({ get: () => "{" , set() {} }).style, "shade");
+  // прежние мелкие скины -> ближайшие крупные
+  for (const [old, now] of [["toast", "strip"], ["pill", "strip"], ["ringtoast", "strip"], ["chat", "pager"], ["frame", "shade"], ["island", "shade"], ["group", "shade"], ["alert", "alert"]])
+    assert.equal(sc.readOverlay({ get: () => JSON.stringify({ style: old }), set() {} }).style, now, old);
 
   // часы; приходит уведомление — 10 с поверх него полоса, потом снова часы
   const n1 = mkNote(1, "Новое сообщение", "Привет", "Telegram", { recv: nowT });
@@ -405,15 +423,11 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.ok(s6.popup(n1, nowT));  // время в очереди идёт только вперёд: проверки — по возрастанию
   c = ctx(); next = s6.draw(c, 480, 320, nowT + 50);
   assert.ok(texts(c).includes("Новое сообщение"), `поверх сцены — уведомление: ${texts(c)}`);
-  assert.equal(next, 1, "выезд — следующий кадр как можно скорее");
-  assert.ok(s6.anim, "выезд — движение: кадры подряд");
+  assert.ok(next <= 110, `кадр выезда скоро: ${next}`);
   // на плату без JPEG — когда выезд закончился (кадры выезда — движение, им можно)
-  assert.ok(!s6.popSettled(nowT + 50) && !s6.popSettled(nowT + 250) && s6.popSettled(nowT + sc.POP_SLIDE));
-  next = s6.draw(ctx(), 480, 320, nowT + 400);
-  assert.ok(!s6.anim && next >= 16 && next <= 21, `встало — только полоска времени, шаг на пиксель: ${next}`);
   next = s6.draw(ctx(), 480, 320, nowT + 9500);
   assert.ok(next <= 515, `вернуться к часам вовремя: ${next}`);
-  assert.ok(s6.popping(nowT + 9999) && s6.popSettled(nowT + 9999) && !s6.popping(nowT + 10000));
+  assert.ok(s6.popping(nowT + 9999) && !s6.popping(nowT + 10000));
   assert.ok(!s6.popSettled(nowT + 10000), "показ кончился");
   c = ctx(); s6.draw(c, 480, 320, nowT + 10001);
   assert.ok(!texts(c).includes("Новое сообщение"), "показ кончился — снова часы");
@@ -429,28 +443,31 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.ok(s6.popup(n1, nowT, true) && s6.popping(nowT + 1), "пример с кнопки — при любых «где»");
   s6.pops.clear(); s6.setOverlay({ scenes: true });
 
-  // полоса: часы остаются, уведомление внизу или вверху, текст внутри полосы
+  // «Половина»: часы остаются, уведомление внизу или вверху, текст внутри своей половины
   for (const top of [false, true]) {
     s6.sourceId = sc.POPUP_ID; s6.setSkin("strip"); s6.setParam("pos", top ? "top" : "bottom"); s6.sourceId = "clock";
     s6.popup(n1, nowT);
     for (const [W, H] of [[480, 320], [320, 480]]) {
       c = ctx(); s6.draw(c, W, H, nowT + 500);
       const t = c.calls.text, mine = t.filter((x) => x.t.includes("Новое сообщение"));
-      assert.equal(mine.length, 1, `${top}: заголовок в полосе`);
+      assert.equal(mine.length, 1, `${top}: заголовок на своей половине`);
       assert.ok(t.some((x) => /^\d$/.test(x.t)), `${top}: часы под полосой остались`);  // цифры часов — по одной
-      const h = Math.max(36, Math.min(W, H) * 0.32);
+      const h = Math.min(W, H) * 128 / 240;
       assert.ok(top ? mine[0].y <= h : mine[0].y >= H - h, `${top} ${W}x${H}: заголовок в своей полосе (y ${mine[0].y})`);
       for (const x of t) assert.ok(x.x0 >= -1 && x.x1 <= W + 1, `${top}: за краем «${x.t}»`);
     }
   }
-  // карточка на весь экран: часы под ней не рисуются
+  // «Крупный текст» на весь экран: пока стоит на месте, часы под ним не рисуются; пока выезжает — видны
   s6.setOverlay({ style: "full" }); s6.popup(n1, nowT);
   c = ctx(); s6.draw(c, 480, 320, nowT + 500);
-  assert.ok(texts(c).includes("Новое сообщение") && !c.calls.text.some((x) => /^\d$/.test(x.t)), `на весь экран: ${texts(c)}`);
-  assert.ok(!s6.popSettled(nowT + 500), "на весь экран — RAW565 был бы ~2 с по UART: JPEG и досылка");
+  assert.ok(texts(c).includes("Привет") && !c.calls.text.some((x) => /^\d$/.test(x.t)), `на весь экран: ${texts(c)}`);
+  s6.pops.clear(); s6.popup(n1, nowT + 600);
+  c = ctx(); s6.draw(c, 480, 320, nowT + 700);
+  assert.ok(c.calls.text.some((x) => /^\d$/.test(x.t)), `выезжает — из-под него видны часы: ${texts(c)}`);
+  assert.ok(!s6.popSettled(nowT + 500), "на весь экран — RAW565 был бы слишком долгим: JPEG и досылка");
   // трансляция экрана: отдельный экземпляр показывает поверх при любом выбранном источнике, рисует поверх кадра
   const s8 = new sc.Scene(st, { stream: true });
-  s8.setSource("notify"); s8.setOverlay({ style: "toast" });
+  s8.setSource("notify"); s8.setOverlay({ style: "shade" });
   assert.ok(s8.popup(n1, nowT)); assert.ok(s8.popping(nowT + 1));
   c = ctx(); assert.ok(s8.drawPopup(c, 320, 213, nowT + 100) > 0);
   assert.ok(c.calls.text.some((x) => x.t.includes("Новое сообщение")), "поверх кадра трансляции");
@@ -460,10 +477,10 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   s8.setOverlay({ stream: false }); assert.ok(!s8.popup(n1, nowT), "поверх трансляции выключено");
   s8.setOverlay({ stream: true });
   // экспорт и импорт переносят настройку; старый файл с style "top" — полоса сверху
-  s6.setOverlay({ on: false, secs: 20, style: "pill", order: "queue" });
+  s6.setOverlay({ on: false, secs: 20, style: "pager", order: "queue" });
   const e = s6.exportObj(), mm2 = new Map(), s7 = new sc.Scene({ get: (k) => mm2.get(k) || "", set: (k, v) => mm2.set(k, v) });
   s7.importObj(JSON.parse(JSON.stringify(e)));
-  assert.deepEqual(s7.overlay, { ...DEF, on: false, secs: 20, style: "pill", order: "queue" });
+  assert.deepEqual(s7.overlay, { ...DEF, on: false, secs: 20, style: "pager", order: "queue" });
   s7.importObj({ espdisp: "scene", version: 1, source: "clock", skin: "big", theme: "night", params: {}, overlay: { on: true, secs: 9, style: "top" } });
   assert.deepEqual([s7.overlay.style, s7.overlay.secs, JSON.parse(mm2.get("espd.scene.popup.strip")).pos], ["strip", 9, "top"]);
   s6.setOverlay({ on: true, secs: 10, style: "strip", order: "replace" });
@@ -475,22 +492,22 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   const a = new sc.Scene(st);
   a.setSource("media");
   a.setSource(sc.POPUP_ID);
-  assert.deepEqual([a.sourceId, a.sceneSource, a.skinId], [sc.POPUP_ID, "media", "strip"]);
-  a.setSkin("chat");
-  a.setParam("lines", 3);
+  assert.deepEqual([a.sourceId, a.sceneSource, a.skinId], [sc.POPUP_ID, "media", "shade"]);
+  a.setSkin("pager");
+  a.setParam("page", 5);
   a.setTheme("term");
   a.setTheme("");  // как у сцены
   a.setTheme("term");
-  assert.deepEqual([a.overlay.style, a.overlay.theme, a.params().lines, a.params().color], ["chat", "term", 3, sc.THEMES.term.fg]);
-  assert.ok(m.has("espd.scene.popup.chat"));
+  assert.deepEqual([a.overlay.style, a.overlay.theme, a.params().page, a.params().color], ["pager", "term", 5, sc.THEMES.term.fg]);
+  assert.ok(m.has("espd.scene.popup.pager"));
   const b = new sc.Scene(st);
-  assert.deepEqual([b.sourceId, b.themeId, b.popSkin.id, b.popTheme.name], ["media", "night", "chat", "Терминал"]);
+  assert.deepEqual([b.sourceId, b.themeId, b.popSkin.id, b.popTheme.name], ["media", "night", "pager", "Терминал"]);
   // экспорт и импорт источника
   const e = JSON.parse(JSON.stringify(a.exportObj()));
-  assert.deepEqual([e.source, e.skin, e.theme, e.params], [sc.POPUP_ID, "chat", "term", { lines: 3 }]);
+  assert.deepEqual([e.source, e.skin, e.theme, e.params], [sc.POPUP_ID, "pager", "term", { page: 5 }]);
   const m2 = new Map(), c2 = new sc.Scene({ get: (k) => m2.get(k) || "", set: (k, v) => m2.set(k, v) });
   c2.importObj(e);
-  assert.deepEqual([c2.sourceId, c2.sceneSource, c2.skinId, c2.overlay.theme, c2.params().lines], [sc.POPUP_ID, "clock", "chat", "term", 3]);
+  assert.deepEqual([c2.sourceId, c2.sceneSource, c2.skinId, c2.overlay.theme, c2.params().page], [sc.POPUP_ID, "clock", "pager", "term", 5]);
   assert.equal(new sc.Scene({ get: (k) => m2.get(k) || "", set() {} }).sourceId, "clock");
   assert.throws(() => c2.importObj({ espdisp: "scene", source: sc.POPUP_ID, skin: "nope" }));
   // превью: фон (сцена или рабочий стол) и уведомления по кругу; срок перерисовки разумный
@@ -498,7 +515,7 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
     a.setOverlay({ bg });
     for (let t = 0; t < 40000; t += 700) {
       const cc = ctx(), next = a.draw(cc, 480, 320, nowT + t, skin);
-      assert.ok(next >= 1 && next <= 1015, `превью ${skin.id}: ${next}`);
+      assert.ok(next >= 15 && next <= 1015, `превью ${skin.id}: ${next}`);
     }
     const cc = ctx();
     a.draw(cc, 480, 320, nowT, skin, {}, true);
@@ -513,20 +530,10 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
     words: "срочно", quiet: "", privacy: "all", anim: true, progress: true, ...o });
   const N = (app, title, body = "") => ({ appId: app, app, title, body, time: nowT });
   let p = new sc.Popups();
-  // обычное: 8 с; выезд — непрерывный, POP_SLIDE мс с торможением; доля оставшегося убывает
+  // обычное: 8 с; выезд — 3 кадра; доля оставшегося убывает
   assert.ok(p.push(N("a", "раз"), R(), nowT));
-  assert.deepEqual([0, sc.POP_SLIDE / 2, sc.POP_SLIDE, 5000].map((t) => p.view(nowT + t, R()).k), [0, 0.875, 1, 1]);
-  const ks = Array.from({ length: 33 }, (_, i) => p.view(nowT + i * 10, R()).k);
-  assert.ok(ks.every((k, i) => !i || k >= ks[i - 1]), "выезд не идёт назад");
   assert.equal(p.view(nowT, R({ anim: false })).k, 1);
   assert.equal(p.view(nowT + 4000, R()).left, 0.5);
-  assert.equal(p.next(nowT + 5, R()), 1, "выезд — кадр как можно скорее");
-  assert.equal(p.next(nowT + 5, R({ anim: false })), 17 - 5, "без выезда — шаг полоски");
-  assert.equal(p.next(nowT + 400, R()), 17 - (400 % 17));  // полоска — когда укоротится на пиксель: 8000 / 480 ≈ 17 мс
-  assert.equal(p.next(nowT + 400, R({ progress: false })), 7600);
-  const p3 = new sc.Popups();
-  p3.push(N("a", "раз"), R({ secs: 3 }), nowT);
-  assert.equal(p3.next(nowT + 400, R({ secs: 3 })), 16 - (400 % 16), "шаг не короче 16 мс");
   assert.equal(p.view(nowT + 8000, R()), null);
   // группировка: то же приложение — «×2», новый текст, время заново; без группировки — замена
   p = new sc.Popups();
@@ -536,7 +543,6 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.equal(p.view(nowT + 13000, R()), null);
   p = new sc.Popups();
   p.push(N("a", "раз"), R({ group: false }), nowT); p.push(N("a", "два"), R({ group: false }), nowT + 1000);
-  assert.deepEqual([p.view(nowT + 1000, R()).count, p.view(nowT + 1000, R()).k], [1, 0], "заменило и выезжает заново");
   // важное: вдвое дольше и hot; обычное его не вытесняет, а ждёт; «как обычные» — не hot
   p = new sc.Popups();
   p.push(N("cal", "Срочно: созвон"), R(), nowT);
@@ -655,26 +661,27 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.deepEqual(sc.popLines(viewOf(tgN, { privacy: "app" }), "who", "text"), ["Telegram", "Новое уведомление"]);
   assert.deepEqual(sc.popLines(viewOf(tgN), "app", "app"), ["Telegram", "Йота"], "повтор не дублируется");
   assert.deepEqual(sc.popLines(viewOf(tgN), "none", "none"), ["Telegram", "Йота"]);
-  // капсула рисует выбранные строки; значок есть — drawImage, нет — инициалы
+  // шторка: значок есть — drawImage, нет — инициалы; приложение, отправитель и текст; «×N» — в шапке
   const mm = new Map(), s = new sc.Scene({ get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) });
-  s.setSource(sc.POPUP_ID); s.setSkin("pill");
-  const pill = sc.POPUP_SKINS.find((k) => k.id === "pill"), v = { n: viewOf(tgN), count: 1, more: 0, hot: false, k: 1, left: 1, progress: false, now: nowT };
+  s.setSource(sc.POPUP_ID); s.setSkin("shade");
+  const shade = sc.POPUP_SKINS.find((k) => k.id === "shade"), v = { n: viewOf(tgN), count: 1, more: 0, hot: false, k: 1, left: 1, progress: false, now: nowT };
   let c = ctx();
-  pill.draw(c, v, s.params(), s.popTheme, 480, 320);
-  assert.deepEqual(c.calls.text.map((x) => x.t), ["Й", "Йота", "Пп"], "без значка — инициалы; времени и ×N по умолчанию нет");
+  shade.draw(c, v, s.params(), s.popTheme, 480, 320);
+  let tx = c.calls.text.map((x) => x.t);
+  assert.ok(["Й", "Telegram", "Йота", "Пп"].every((x) => tx.includes(x)), `без значка — инициалы: ${tx}`);
   c = ctx();
-  pill.draw(c, { ...v, count: 3 }, { ...s.params(), meta: true }, s.popTheme, 480, 320);
-  assert.deepEqual(c.calls.text.map((x) => x.t), ["Й", "Йота", " · ×3", "Пп"], "включено — после верхней строки");
+  shade.draw(c, { ...v, count: 3, more: 1 }, s.params(), s.popTheme, 480, 320);
+  assert.ok(c.calls.text.some((x) => /^×3( · ещё 1)?$/.test(x.t)), "×N (и очередь, если влезает) — в шапке");
   sc.appIcons.set("com.tdesktop.telegram", { width: 128, height: 128 });
   c = ctx();
-  pill.draw(c, v, s.params(), s.popTheme, 480, 320);
+  shade.draw(c, v, s.params(), s.popTheme, 480, 320);
   assert.equal(c.calls.images, 1);
   assert.ok(!c.calls.text.some((x) => x.t === "Й"), "со значком инициалов нет");
   sc.appIcons.clear();
   // прежний флажок «Аватар с инициалами»: true — значок, false — без аватара
-  mm.set("espd.scene.popup.pill", JSON.stringify({ avatar: false }));
+  mm.set("espd.scene.popup.shade", JSON.stringify({ avatar: false }));
   assert.equal(s.params().avatar, "none");
-  mm.set("espd.scene.popup.pill", JSON.stringify({ avatar: true }));
+  mm.set("espd.scene.popup.shade", JSON.stringify({ avatar: true }));
   assert.equal(s.params().avatar, "icon");
   // превью на настоящих уведомлениях: свежее от каждого приложения, не больше трёх; образцы — по выбору или когда их нет
   assert.equal(s.popReal(), null);
@@ -695,7 +702,7 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   assert.ok(lut.every((v, i) => !i || v >= lut[i - 1]), "монотонна");
   assert.ok(sc.toneLut(0, 50)[64] > 64 && sc.toneLut(0, 150)[64] < 64, "кривая: меньше 100 — светлее");
   const tm = new Map(), ts = { get: (k) => tm.get(k) || "", set: (k, v) => tm.set(k, v) };
-  const def = { on: true, lift: 0, curve: 100, contrast: 100, sat: 100, r: 100, g: 100, b: 100 };
+  const def = { on: false, lift: 0, curve: 100, contrast: 100, sat: 100, r: 100, g: 100, b: 100 };
   assert.deepEqual(sc.readTone(ts, "clock"), def);
   assert.equal(sc.toneOf(def), null);
   sc.writeTone(ts, "screen", { ...def, lift: 999, sat: -5, curve: "x", bogus: 1 });
@@ -725,17 +732,19 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
     assert.equal(z.sceneToneId, "media.cover");
   }
   assert.equal(sc.toneOf({ ...def, on: false, lift: 50 }), null);
+  assert.equal(sc.toneOf({ ...def, lift: 50 }), null, "по умолчанию выключено — даже со своими значениями");
+  const on = { ...def, on: true };
   // обработка кадра: альфа не меняется; кривая без контраста и баланса оставляет 0 и 255; насыщенность 0 — серое
-  const f = sc.toneOf({ ...def, lift: 64, curve: 80 });
+  const f = sc.toneOf({ ...on, lift: 64, curve: 80 });
   const fr = new Uint8ClampedArray([0, 128, 255, 77, 255, 255, 0, 255]);
   sc.applyTone(fr, f);
   assert.deepEqual([fr[0], fr[2], fr[3], fr[4], fr[5], fr[6], fr[7]], [0, 255, 77, 255, 255, 0, 255]);
   assert.equal(fr[1], lut[128]);
-  const gray = sc.applyTone(new Uint8ClampedArray([255, 0, 0, 255]), sc.toneOf({ ...def, sat: 0 }));
+  const gray = sc.applyTone(new Uint8ClampedArray([255, 0, 0, 255]), sc.toneOf({ ...on, sat: 0 }));
   assert.ok(gray[0] === gray[1] && gray[1] === gray[2] && gray[0] > 0, "насыщенность 0 — серый");
-  const warm = sc.applyTone(new Uint8ClampedArray([255, 255, 255, 255]), sc.toneOf({ ...def, b: 80 }));
+  const warm = sc.applyTone(new Uint8ClampedArray([255, 255, 255, 255]), sc.toneOf({ ...on, b: 80 }));
   assert.deepEqual([...warm], [255, 255, 204, 255]);
-  const hi = sc.applyTone(new Uint8ClampedArray([64, 128, 192, 255]), sc.toneOf({ ...def, contrast: 150 }));
+  const hi = sc.applyTone(new Uint8ClampedArray([64, 128, 192, 255]), sc.toneOf({ ...on, contrast: 150 }));
   assert.ok(hi[0] < 64 && hi[1] === 128 && hi[2] > 192, "контраст вокруг середины");
 }
 
@@ -791,54 +800,314 @@ for (const [id, datas] of [["clock", [undefined]], ["media", mediaData], ["notif
   }
 }
 
-// ---------- движение: Scene.anim и сроки перерисовки ----------
+// ---------- контракт кадра скина: normFrame, mergeFrames, Scene.frame ----------
 {
-  const m = new Map(), st = { get: (k) => m.get(k) || "", set: (k, v) => m.set(k, v) };
+  const t0 = 1_000_000;
+  // undefined и 0 — покой по period; число ≥ ANIM_MS — срок, не движение; число < ANIM_MS — движение до следующего кадра
+  assert.deepEqual(sc.normFrame(undefined, t0, 985), { next: 985, motion: null, sharp: [], key: false });
+  assert.deepEqual(sc.normFrame(0, t0, 985), { next: 985, motion: null, sharp: [], key: false });
+  assert.deepEqual(sc.normFrame(120, t0, 985), { next: 120, motion: null, sharp: [], key: false }, "flip: 120 мс — покой");
+  assert.equal(sc.normFrame(5000, t0, 985).next, 985, "не позже границы period");
+  const n1 = sc.normFrame(1, t0, 985);
+  assert.equal(n1.next, 1);
+  assert.deepEqual(n1.motion, { until: t0 + sc.ANIM_MS + 1, fps: 30, rect: null, kind: "anim" }, "1 — кадры как можно чаще, 30 fps");
+  assert.equal(sc.normFrame(50, t0, 985).motion.fps, 20);
+  // объект: движение до until, рамка и sharp массивами или объектами — к {x, y, w, h}, обрезка экраном
+  const f = sc.normFrame({ next: 60000, motion: { until: t0 + 400, fps: 60, rect: [-8, 10.5, 100, 300], kind: "transition" },
+    sharp: [[0, 200, 120, 30], { x: 230, y: 0, w: 40, h: 20 }, [0, 0, 0, 10], "x"], key: true }, t0, 985, 240, 240);
+  assert.deepEqual(f.motion, { until: t0 + 400, fps: 60, rect: { x: 0, y: 10, w: 92, h: 230 }, kind: "transition" });
+  assert.deepEqual(f.sharp, [{ x: 0, y: 200, w: 120, h: 30 }, { x: 230, y: 0, w: 10, h: 20 }]);
+  assert.equal(f.next, 17, "в движении срок — шаг fps (для старых вызывающих)");
+  assert.ok(f.key);
+  // until в прошлом — покой; fps по умолчанию 30, вне 1..60 — в пределах; next объекта — не позже period
+  assert.equal(sc.normFrame({ motion: { until: t0 } }, t0, 985).motion, null);
+  assert.equal(sc.normFrame({ motion: { until: Infinity } }, t0, 985).motion.fps, 30, "петля");
+  assert.equal(sc.normFrame({ motion: { until: t0 + 1, fps: 500 } }, t0, 985).motion.fps, 60);
+  assert.equal(sc.normFrame({ next: 5000 }, t0, 985).next, 985);
+  assert.equal(sc.normFrame({ next: 200 }, t0, 985).next, 200);
+  // слияние: срок — ближний, движение — дальний until, рамка — общая (null у одного — null), sharp — оба
+  const a = { next: 500, motion: { until: t0 + 100, fps: 30, rect: { x: 0, y: 0, w: 16, h: 16 }, kind: "anim" }, sharp: [{ x: 0, y: 0, w: 1, h: 1 }], key: false };
+  const b = { next: 40, motion: { until: t0 + 300, fps: 20, rect: { x: 32, y: 32, w: 16, h: 16 }, kind: "transition" }, sharp: [], key: true };
+  assert.deepEqual(sc.mergeFrames(a, b), { next: 40, motion: { until: t0 + 300, fps: 30, rect: { x: 0, y: 0, w: 48, h: 48 }, kind: "transition" },
+    sharp: [{ x: 0, y: 0, w: 1, h: 1 }], key: true });
+  assert.equal(sc.mergeFrames(a, { ...b, motion: { ...b.motion, rect: null } }).motion.rect, null);
+  assert.deepEqual(sc.mergeFrames({ ...a, motion: null }, { ...b, motion: null }).motion, null);
+
+  // Scene.frame: обычные скины — покой, совместимо; p.$motion доходит до скина
+  const mm = new Map(), st = { get: (k) => mm.get(k) || "", set: (k, v) => mm.set(k, v) };
+  mm.set("espd.scene", JSON.stringify({ source: "clock", skins: { clock: "words" } }));  // «Словами» — без движения
   const s = new sc.Scene(st);
-  const t0 = new Date(2026, 10, 1, 12, 34, 59, 990).getTime();  // за 10 мс до смены минуты
-  // секундный скин у границы секунды: срок короткий, но это не движение
-  s.setSkin("big"); s.setParam("seconds", "digits");
-  assert.ok(s.draw(ctx(), 480, 320, t0) < sc.ANIM_MS && !s.anim, "граница секунды — не анимация");
-  // полоса секунд растёт непрерывно: перерисовка, когда подросла на пиксель
-  s.setParam("seconds", "bar");
-  const bars = (t) => { const c = ctx(), r = []; c.fillRect = (x, y, w, h) => r.push(w); s.draw(c, 480, 320, t); return r.at(-1); };
-  assert.ok(bars(t0 - 59990 + 1500) > bars(t0 - 59990 + 1000) && bars(t0 - 59990 + 1000) > 0, "полоса растёт и внутри секунды");
-  assert.ok(s.draw(ctx(), 480, 320, t0 - 500) > sc.ANIM_MS && !s.anim, "полоса — не движение: одна плитка раз в ~150 мс");
-  // flip: смена минуты — кадры переворота подряд, потом минута тишины
-  s.setSkin("flip");
-  s.draw(ctx(), 480, 320, t0);
-  assert.equal(s.draw(ctx(), 480, 320, t0 + 20), 1, "переворот — кадр как можно скорее");
-  assert.ok(s.anim);
-  assert.ok(s.draw(ctx(), 480, 320, t0 + 600) > 1000 && !s.anim, "переворот кончился");
-  s.setParam("anim", false);
-  s.draw(ctx(), 480, 320, t0 + 60000);
-  assert.ok(!s.anim, "без переворота — без движения");
-  // аналог: плавная секундная — движение, обычная — раз в секунду
-  s.setSkin("analog");
-  s.draw(ctx(), 480, 320, t0 + 300);
-  assert.ok(!s.anim);
-  s.setParam("sweep", true);
-  assert.equal(s.draw(ctx(), 480, 320, t0 + 300), 1);
-  assert.ok(s.anim);
-  s.setParam("seconds", false);
-  s.draw(ctx(), 480, 320, t0 + 300);
-  assert.ok(!s.anim, "без секундной плавности нет");
-  // «Кассета»: спицы крутятся, пока играет; пауза — тишина
-  s.setSource("media"); s.setSkin("tape");
-  s.feed("media", { status: { available: true }, media: mkTrack("T", "A", "B", { at: t0 }), cover: null, coverId: null });
-  assert.equal(s.draw(ctx(), 480, 320, t0 + 100), 1);
-  assert.ok(s.anim);
-  s.feed("media", { status: { available: true }, media: mkTrack("T", "A", "B", { at: t0, playing: false }), cover: null, coverId: null });
-  s.draw(ctx(), 480, 320, t0 + 100);
-  assert.ok(!s.anim);
-}
-// forgetRect: забытая область не совпадёт со сценой — уйдёт снова
-{
-  const a = frame(), b = frame();
-  for (let i = 3; i < a.length; i += 4) a[i] = b[i] = 255;
-  assert.deepEqual(sc.dirtyRects(a, b, W, H), []);
-  sc.forgetRect(b, W, { x: 16, y: 0, w: 16, h: 16 });
-  assert.deepEqual(sc.dirtyRects(a, b, W, H), [{ x: 16, y: 0, w: 16, h: 16 }]);
+  const tn = new Date(2026, 10, 1, 12, 34, 50).getTime();
+  const next = s.draw(ctx(), 240, 240, tn);
+  assert.equal(next, s.frame.next);
+  assert.ok(!s.frame.motion && !s.frame.key && !s.anim);
+  s.draw(ctx(), 240, 240, tn, s.skin, {}, true);
+  assert.equal(s.frame.next, next, "миниатюра не трогает кадр сцены на плате");
+  const skin = s.skin, orig = skin.draw;
+  let seen;
+  try {
+    skin.draw = function (c, stt, p) { seen = p.$motion; return { motion: { until: tn + 300, rect: [0, 0, 64, 64] }, sharp: [[0, 200, 100, 20]] }; };
+    s.motionLevel = "reduced";
+    assert.equal(s.draw(ctx(), 240, 240, tn), 34);
+    assert.equal(seen, "reduced");
+    assert.deepEqual(s.frame.motion, { until: tn + 300, fps: 30, rect: { x: 0, y: 0, w: 64, h: 64 }, kind: "anim" });
+    assert.ok(s.anim);
+    skin.draw = () => 1;  // старый ответ «следующий кадр как можно скорее»
+    assert.equal(s.draw(ctx(), 240, 240, tn), 1);
+    assert.ok(s.anim);
+  } finally { skin.draw = orig; s.motionLevel = "full"; }
+
+  // уведомление поверх: выезд — движение «transition», встало — key, ушло — key
+  s.setOverlay({ on: true, scenes: true, anim: true });
+  assert.ok(s.popup(mkNote(1, "Привет", "текст", "Telegram", { recv: tn }), tn));
+  s.draw(ctx(), 240, 240, tn + 10);
+  assert.equal(s.frame.motion?.kind, "transition", "выезд — переход");
+  assert.ok(!s.frame.key);
+  let t = tn + 10;
+  while (s.frame.motion && t < tn + 2000) { t += 33; s.draw(ctx(), 240, 240, t); }
+  assert.ok(!s.frame.motion && s.frame.key, "встало на место — ключевой кадр");
+  s.draw(ctx(), 240, 240, t + 500);
+  assert.ok(!s.frame.key, "стоит — уже не ключевой");
+  let u = t + 500;
+  while (s.popping(u)) u += 500;
+  s.draw(ctx(), 240, 240, u);
+  assert.ok(s.frame.key && !s.frame.motion, "ушло — ключевой: место под ним сразу без потерь");
+  s.draw(ctx(), 240, 240, u + 1000);
+  assert.ok(!s.frame.key);
+  // без анимации выезда — сразу key, движения нет
+  s.setOverlay({ anim: false });
+  s.popup(mkNote(2, "Ещё", "", "Mail", { recv: u + 1000 }), u + 1000);
+  s.draw(ctx(), 240, 240, u + 1100);
+  assert.ok(s.frame.key && !s.frame.motion);
 }
 
-console.log(`OK: dirtyRects, RGB565, настройки сцены, источники и скины (${drawn} отрисовок), обложка, белый список, динамические уведомления (очередь, правила, скины), цвет и тон`);
+// ---------- rgb565: точные в RGB565 уровни не дизерятся ----------
+{
+  const one = (r, g = r, b = r) => { const f = new Uint8ClampedArray(32 * 32 * 4); for (let i = 0; i < f.length; i += 4) f.set([r, g, b, 255], i); return sc.rgb565(f, 32, { x: 0, y: 0, w: 32, h: 32 }); };
+  const uniq = (o) => new Set(Array.from({ length: o.length / 2 }, (_, i) => (o[2 * i] << 8) | o[2 * i + 1])).size;
+  // 0x52 — уровень 10 у R и B, 0x51 — уровень 20 у G: заливка ровно в один цвет RGB565
+  assert.equal(uniq(one(0x52, 0x51, 0x52)), 1, "точный цвет — без зерна");
+  assert.deepEqual([...one(0x52, 0x51, 0x52).subarray(0, 2)], [(10 << 3) | (20 >> 3), ((20 & 7) << 5) | 10]);
+  assert.ok(uniq(one(0x1c)) > 1, "#1c1c1c не точен — дизер");
+  const w = one(255);
+  assert.ok([...w].every((b) => b === 0xff), "белый — без переполнения в соседний канал");
+}
+
+// ---------- Presenter: режимы, конвейер, откат ----------
+{
+  const PW = 240, PH = 240;
+  const img = (fill = 20) => { const a = new Uint8ClampedArray(PW * PH * 4); for (let i = 0; i < a.length; i += 4) a.set([fill, fill, fill, 255], i); return a; };
+  const box = (a, r, v) => { for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) a.set([v, 255 - v, v, 255], (y * PW + x) * 4); return a; };
+  /** Поддельная связь: окно не ждём, ACK — вручную (acks[fid](статус)). */
+  const fake = (o = {}) => {
+    const io = { sent: [], acks: new Map(), woke: 0, fid: 0,
+      jpeg: async (rgba, w, h) => new Uint8Array(Math.max(200, Math.round(w * h * 0.2))),
+      maxPayload: () => 24 * 1024, wake: () => io.woke++,
+      async send(part) {
+        if (io.off) return null;
+        const fid = io.fid++;
+        io.sent.push({ ...part, fid });
+        return { fid, ack: new Promise((res) => io.acks.set(fid, res)) };
+      } };
+    return io;
+  };
+  const tick = () => new Promise((r) => setImmediate(r));
+  const okAll = async (io) => { for (const [, res] of io.acks) res(0); io.acks.clear(); await tick(); };
+
+  // покой: первый кадр — весь экран (115 КБ RAW > RAW_SPLIT — JPEG), не ждёт ACK; потом без изменений — ничего
+  let io = fake(), p = new sc.Presenter(PW, PH, io);
+  let fr = sc.normFrame(undefined, Date.now(), 1000);
+  let px = img();
+  let r = await p.push(px, fr);
+  assert.equal(r.mode, "idle");
+  assert.ok(io.sent.length >= 1 && io.sent.every((q) => q.enc === sc.ENC_JPEG), "весь экран — JPEG");
+  assert.equal(io.acks.size, io.sent.length, "ACK не ждали — части в полёте");
+  assert.ok(r.wake > 0 && r.wake <= sc.JPEG_QUIET, "досылка после затишья");
+  await okAll(io);
+  io.sent.length = 0;
+  r = await p.push(img(), fr);
+  assert.equal(io.sent.length, 0, "ничего не изменилось");
+  // мелкое изменение — без потерь
+  px = box(img(), { x: 100, y: 100, w: 10, h: 10 }, 200);
+  await p.push(px, fr);
+  assert.deepEqual(io.sent.map((q) => [q.enc, q.r]), [[sc.ENC_RAW565, { x: 96, y: 96, w: 16, h: 16 }]]);
+  // DROPPED — откат: следующий кадр с тем же содержимым отправит область снова
+  io.acks.get(io.sent[0].fid)(2); io.acks.clear();
+  await tick();
+  assert.equal(io.woke, 1, "откат будит цикл");
+  io.sent.length = 0;
+  await p.push(px, fr);
+  assert.deepEqual(io.sent.map((q) => q.r), [{ x: 96, y: 96, w: 16, h: 16 }], "ушло снова");
+  await okAll(io);
+  io.sent.length = 0;
+  await p.push(px, fr);
+  assert.equal(io.sent.length, 0, "подтверждено — больше не шлём");
+  // DECODE_ERROR — откат не сразу, а через REDO_SLOW
+  const px2 = box(img(), { x: 0, y: 0, w: 10, h: 10 }, 90);
+  box(px2, { x: 100, y: 100, w: 10, h: 10 }, 200);
+  await p.push(px2, fr);
+  const lastFid = io.sent.at(-1).fid;
+  io.acks.get(lastFid)(1); io.acks.clear(); await tick();
+  io.sent.length = 0;
+  r = await p.push(px2, fr);
+  assert.equal(io.sent.length, 0, "сразу не повторяем");
+  assert.ok(r.wake > 0 && r.wake <= sc.REDO_SLOW);
+
+  // движение: одна рамка JPEG на кадр + sharp без потерь; рамка — изменившееся ∪ motion.rect, по сетке 16
+  io = fake(); p = new sc.Presenter(PW, PH, io);
+  await p.push(img(), fr); await okAll(io);
+  io.sent.length = 0;
+  const now = Date.now();
+  fr = sc.normFrame({ motion: { until: now + 400, rect: [40, 40, 100, 60] }, sharp: [[0, 208, 120, 24]] }, now, 1000, PW, PH);
+  px = box(img(), { x: 50, y: 50, w: 30, h: 30 }, 150);
+  box(px, { x: 120, y: 60, w: 20, h: 20 }, 150);
+  box(px, { x: 4, y: 212, w: 50, h: 10 }, 250);  // текст в sharp
+  r = await p.push(px, fr);
+  assert.equal(r.mode, "motion");
+  assert.deepEqual(r.box, { x: 32, y: 32, w: 112, h: 80 });
+  assert.deepEqual(io.sent.map((q) => [q.enc, q.r]), [[sc.ENC_JPEG, { x: 32, y: 32, w: 112, h: 80 }], [sc.ENC_RAW565, { x: 0, y: 208, w: 128, h: 32 }]]);
+  // мелкая рамка движения дешевле без потерь (RAW565, ≤ четверти тика)
+  io.sent.length = 0;
+  const pxs = box(px.slice(), { x: 200, y: 8, w: 8, h: 8 }, 60);
+  fr = sc.normFrame(1, Date.now(), 1000);
+  await p.push(pxs, fr);
+  assert.ok(io.sent.some((q) => q.enc === sc.ENC_RAW565 && q.r.x === 192 && q.r.w === 16), "плитка движения — RAW565");
+  await okAll(io);
+  // видео: изменилось больше половины — весь кадр одной частью
+  io.sent.length = 0;
+  r = await p.push(box(img(), { x: 0, y: 0, w: 240, h: 160 }, 77), fr);
+  assert.equal(r.mode, "video");
+  assert.deepEqual(io.sent.map((q) => [q.enc, q.r, q.scale]), [[sc.ENC_JPEG, { x: 0, y: 0, w: 240, h: 240 }, 0]]);
+  // полуразрешение на нижней ступени деградации
+  p.step = sc.LADDER.findIndex((s) => s.half);
+  io.sent.length = 0;
+  await p.push(box(img(), { x: 0, y: 0, w: 240, h: 200 }, 99), fr);
+  assert.deepEqual(io.sent.map((q) => [q.w, q.h, q.scale]), [[120, 120, 1]]);
+  p.step = 0;
+  await okAll(io);
+  // оседание: движение кончилось — всё, что на плате JPEG, сразу без потерь (не ждём JPEG_QUIET)
+  io.sent.length = 0;
+  const fin = box(img(), { x: 0, y: 0, w: 240, h: 200 }, 99);
+  r = await p.push(fin, sc.normFrame(undefined, Date.now(), 1000));
+  assert.equal(r.mode, "settle");
+  assert.ok(io.sent.length && io.sent.every((q) => q.enc === sc.ENC_RAW565), "оседание — без потерь");
+  assert.ok(io.sent.reduce((s, q) => s + q.bytes, 0) <= sc.RAW_SETTLE, "в бюджете оседания");
+  await okAll(io);
+  assert.equal(p.takeStats().settleMs.length, 1, "время оседания измерено по ACK");
+
+  // key — оседание сразу, даже без прошлого движения
+  io.sent.length = 0;
+  r = await p.push(box(img(), { x: 0, y: 0, w: 32, h: 32 }, 30), { ...sc.normFrame(undefined, Date.now(), 1000), key: true });
+  assert.equal(r.mode, "settle");
+
+  // «Сцены как видео»: только JPEG, без оседания и досылки
+  io = fake(); p = new sc.Presenter(PW, PH, io);
+  await p.push(img(), sc.normFrame(1, Date.now(), 1000), { jpegOnly: true }); await okAll(io);
+  io.sent.length = 0;
+  r = await p.push(box(img(), { x: 0, y: 0, w: 16, h: 16 }, 9), sc.normFrame(undefined, Date.now(), 1000), { jpegOnly: true });
+  assert.equal(r.mode, "idle");
+  assert.ok(io.sent.every((q) => q.enc === sc.ENC_JPEG) && r.wake === Infinity);
+
+  // связь пропала посреди кадра — кадр прерван, неотправленное уйдёт потом
+  io = fake(); p = new sc.Presenter(PW, PH, io); io.off = true;
+  r = await p.push(img(), sc.normFrame(undefined, Date.now(), 1000));
+  assert.ok(!r.ok && !io.sent.length);
+  io.off = false;
+  await p.push(img(), sc.normFrame(undefined, Date.now(), 1000));
+  assert.ok(io.sent.length);
+  // reset (поворот, переподключение): ACK старых частей не трогают новый экран
+  const oldAck = io.acks.get(io.sent[0].fid);
+  p.reset();
+  oldAck(2); await tick();
+  assert.equal(io.woke, 0);
+
+  // деградация: fps → q → полуразрешение → урезать движение; вверх — после 3 с с запасом
+  p = new sc.Presenter(PW, PH, fake());
+  assert.equal(p.fpsFor({ fps: 30 }), 30);
+  assert.equal(p.fpsFor({ fps: 45 }), 30, "класс fps — вниз");
+  assert.equal(p.adapt({ motionMs: 1000, ticks: 20, want: 30 }), 0, "одна плохая секунда — не повод");
+  assert.equal(p.adapt({ motionMs: 1000, ticks: 20, want: 30 }), 2, "две подряд — ступень вниз (60 и 30 для скина в 30 fps одно и то же)");
+  assert.equal(p.fpsFor({ fps: 30 }), 20);
+  for (let i = 0; i < 20; i++) p.adapt({ motionMs: 1000, ticks: 1, want: 30 });
+  assert.equal(p.ladder.level, "reduced");
+  assert.ok(p.ladder.half && p.ladder.q < 80);
+  const st0 = p.step;
+  p.adapt({ motionMs: 1000, ticks: 15, want: 30, load: 0.2 }); p.adapt({ motionMs: 1000, ticks: 15, want: 30, load: 0.2 });
+  assert.equal(p.step, st0);
+  p.adapt({ motionMs: 1000, ticks: 15, want: 30, load: 0.2 });
+  assert.equal(p.step, st0 - 1, "запас 3 с — ступень вверх");
+  assert.equal(p.adapt({ motionMs: 100, ticks: 0, want: 30 }), st0 - 1, "почти без движения — не судим");
+
+  // проба вверх сорвалась — следующая втрое позже: на границе возможностей платы картинка не меняется каждые 5 с
+  p = new sc.Presenter(PW, PH, fake());
+  p.step = 5;
+  let flips = 0;
+  for (let i = 0, was = 5; i < 120; i++) {  // полный кадр плате не по силам, вполовину — с запасом
+    p.adapt({ motionMs: 1000, ticks: 15, want: 15, load: p.ladder.half ? 0.27 : 1.02 });
+    if (p.step !== was) { flips++; was = p.step; }
+  }
+  assert.ok(flips <= 8, `переключений за 2 минуты: ${flips}`);
+
+  // steady (большой неподвижный фон): под нагрузкой — только fps; качество, разрешение и состав сцены прежние
+  const still = sc.normFrame({ motion: { until: Infinity, fps: 20, rect: [32, 16, 176, 192], steady: true } }, Date.now(), 1000, PW, PH);
+  assert.equal(still.motion.steady, true);
+  assert.equal(sc.mergeFrames(still, sc.normFrame(1, Date.now(), 1000)).motion.steady, true, "уведомление поверх — фон всё равно неподвижен");
+  io = fake(); p = new sc.Presenter(PW, PH, io);
+  await p.push(img(), still); await okAll(io);
+  io.sent.length = 0;
+  r = await p.push(box(img(), { x: 32, y: 16, w: 176, h: 192 }, 99), still);
+  assert.equal(r.mode, "motion", "в рамке сменилось больше половины плиток экрана — всё равно только рамка");
+  assert.deepEqual(r.box, { x: 32, y: 16, w: 176, h: 192 });
+  await okAll(io);
+  p.adapt({ motionMs: 1000, ticks: 20, want: 20, load: 0.95 }); p.adapt({ motionMs: 1000, ticks: 20, want: 20, load: 0.95 });
+  assert.equal(p.fpsFor({ fps: 20 }), 20, "плата занята, но успевает — выбранная частота держится");
+  p.adapt({ motionMs: 1000, ticks: 17, want: 20, load: 1 }); p.adapt({ motionMs: 1000, ticks: 17, want: 20, load: 1 });
+  assert.equal(p.fpsFor({ fps: 20 }), 15);
+  for (let i = 0; i < 60; i++) p.adapt({ motionMs: 1000, ticks: 15, want: 20, load: 0.88 });
+  assert.equal(p.fpsFor({ fps: 20 }), 15, "запаса на 20 нет — не пробуем");
+  for (let i = 0; i < 60; i++) p.adapt({ motionMs: 1000, ticks: 1, want: 20, load: 1 });
+  assert.deepEqual(p.ladder, { fps: 10, q: 80, half: false, level: "full" });
+  p.adapt({ motionMs: 1000, ticks: 10, want: 30, load: 1 });
+  assert.equal(p.fpsFor({ fps: 30 }), 30, "сменили fps в настройках — начинаем сверху");
+  await p.push(img(), sc.normFrame(1, Date.now(), 1000));
+  assert.equal(p.ladder, sc.LADDER[p.step], "обычная сцена — обычная лестница");
+
+  // «Разрешение кадра»: картинка на сетке растяжения, уменьшенный кадр восстанавливает её точно
+  for (const [w, h, s] of [[240, 240, 1], [240, 240, 2], [480, 320, 3], [320, 480, 3], [480, 320, 2]]) {
+    const g = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < g.length; i++) g[i] = i % 4 === 3 ? 255 : (i * 7919 + (i >> 9) * 31) & 255;
+    sc.scaleGrid(g, w, h, s);
+    const d = sc.downRgba(g, w, h, s), src = (n) => (s === 3 ? Math.floor((n * 2) / 3) : n >> s);
+    assert.deepEqual([d.w, d.h], [src(w), src(h)]);
+    let bad = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 4; c++) if (g[(y * w + x) * 4 + c] !== d.rgba[(src(y) * d.w + src(x)) * 4 + c]) bad++;
+    assert.equal(bad, 0, `растяжение ${w}×${h}, s = ${s}`);
+  }
+  const still2 = (rect) => sc.normFrame({ motion: { until: Infinity, fps: 30, rect, steady: true } }, Date.now(), 1000, PW, PH);
+  for (const [s, want] of [[1, [32, 0, 192, 224, 96, 112, 1]], [2, [0, 0, 240, 240, 60, 60, 2]], [3, [0, 0, 240, 240, 160, 160, 3]]]) {
+    io = fake(); p = new sc.Presenter(PW, PH, io);
+    const o = { jpegOnly: true, scale: s }, f = still2([32, 16, 176, 192]);
+    await p.push(sc.scaleGrid(img(), PW, PH, s), f, o); await okAll(io);
+    io.sent.length = 0;
+    await p.push(sc.scaleGrid(box(img(), { x: 40, y: 24, w: 160, h: 176 }, 99), PW, PH, s), f, o);
+    assert.deepEqual(io.sent.map((q) => [q.r.x, q.r.y, q.r.w, q.r.h, q.w, q.h, q.scale]), [want], `рамка при s = ${s}`);
+    await okAll(io);
+  }
+  io = fake(); p = new sc.Presenter(PW, PH, io);  // мелкая рамка при ×1.5 — в полном размере: частями плата его не растягивает
+  await p.push(img(), still2([32, 32, 64, 64]), { jpegOnly: true, scale: 3 }); await okAll(io);
+  io.sent.length = 0;
+  await p.push(box(img(), { x: 40, y: 40, w: 30, h: 30 }, 99), still2([32, 32, 64, 64]), { jpegOnly: true, scale: 3 });
+  assert.deepEqual(io.sent.map((q) => [q.r, q.scale]), [[{ x: 32, y: 32, w: 64, h: 64 }, 0]]);
+  await okAll(io);
+  p.step = 3;
+  await p.push(img(), still2([32, 32, 64, 64]), { jpegOnly: true, scale: 1 });
+  assert.equal(p.step, 0, "сменили разрешение — частоту подбираем заново");
+
+  // замер: байты на кадр движения (RAW565 и прикидка JPEG ~0,2 Б/px) — для сводки
+  const cm = new sc.CostModel();
+  assert.ok(cm.cost([{ enc: sc.ENC_JPEG, px: 240 * 240, bytes: 8000 }]) > cm.cost([{ enc: sc.ENC_JPEG, px: 64 * 64, bytes: 800 }]));
+  cm.observeDecode(sc.ENC_JPEG, 57600, 30000);
+  assert.ok(cm.usPx[sc.ENC_JPEG] < 0.85, "модель платы учится по ACK.decode_us");
+}
+
+console.log(`OK: dirtyRects, RGB565, настройки сцены, источники и скины (${drawn} отрисовок), обложка, белый список, динамические уведомления (очередь, правила, скины), цвет и тон, контракт кадра, Presenter`);
