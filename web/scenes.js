@@ -5008,1104 +5008,6 @@ function suFall(c, L, m, p, tn) {
   c.restore();
 }
 
-// ---------- заставка «Фонарь: снегопад» ----------
-// Чёрная ночь, один фонарь и очень густой снег: свет виден только тем, что он освещает снежинки.
-// Заставка «Фонарь: снегопад». Герой — сам снегопад: чёрное небо, один фонарь, свет виден только тем, что освещает снежинки.
-// Предмет: снег; самое светлое — плафон. Свет: из плафона вниз и в стороны, колпак затеняет верх. Поверхность: сугроб у нижнего
-// края. Состояния: спокойный снегопад, порыв, белая мгла, затишье с крупными хлопьями, моргание, снег падает с колпака.
-// Всё — функция st.now: в mem лежат только холсты статики и постоянные снежинок.
-const LA_T0 = 1.75e12;                                                    // вычитается первым: дальше числа малы и точны
-const LA_DAY = 86400000;
-const LA_HUES = { warm: "#ffb252", sodium: "#ff8416", white: "#fff0d6", mercury: "#9fe6ff" };
-const LA_COLD = { blue: "#86a9e8", white: "#c3cbd8", violet: "#a391ee" };
-const LA_FPS = [[39400, 20], [53100, 15], [Infinity, 10]];
-const LA_LV = 9;                                                          // ступеней яркости снежинок
-// слои снега: густота на 240×240, толщина, px; падение, px/с; удаление от фонаря по глубине; ветер и порыв слоя; доля перед фонарём
-const LA_SNOW = [
-  { id: "far",  n: 2800, w: 0.95, v: 32,  dz: 46, wind: 0.75, m: 1, front: 0,    ease: 0.9 },
-  { id: "mid",  n: 480,  w: 1.5,  v: 50,  dz: 6,  wind: 1,    m: 1, front: 0.45, ease: 0.8 },
-  { id: "near", n: 58,   w: 2.7,  v: 78,  dz: 64, wind: 1.35, m: 2, front: 1,    ease: 0.8 },
-  { id: "big",  n: 74,   w: 4.2,  v: 22,  dz: 14, wind: 0.5,  m: 1, front: 0.6,  ease: 0.9 },   // крупные хлопья затишья
-];
-const laNum = (v, d) => (v === null || v === undefined || v === "" || !Number.isFinite(+v) ? d : +v);
-const laSm = (u) => { u = clamp(u); return u * u * (3 - 2 * u); };
-const laMod = (a, b) => ((a % b) + b) % b;
-/** Путь порыва 0…1 и его скорость: разгон и спад плавные, пик раньше середины. Скорость — производная пути. */
-const laS = (u) => { u = clamp(u); return u * u * u * (20 + u * (-45 + u * (36 - 10 * u))); };
-const laV = (u) => (u <= 0 || u >= 1 ? 0 : (60 * u * u * (1 - u) ** 3) / 2.0736);   // наибольшая — 1
-
-// ---------- события ----------
-/** Слот дорожки: номер, начало, вид. Виды идут перетасованными группами, поэтому ни один не пропадает надолго.
- *  Случай берётся от времени суток: одна и та же секунда дня всегда одинакова. */
-function laSlot(now, every, kinds, seed, back = 0) {
-  if (!kinds.length || !(every > 0)) return null;
-  const n = Math.floor((now % LA_DAY) / every) - back, m = kinds.length, g = Math.floor(n / m), h = (i) => hash01((seed + n * 13 + i) | 0);
-  const step = m > 2 ? 1 + Math.floor(hash01(seed + g * 7 + 1) * (m - 1)) : 1, kind = kinds[laMod(Math.floor(hash01(seed + g * 7) * m) + laMod(n, m) * (m === 4 && step === 2 ? 1 : step), m)];
-  return { n, kind, h, t: (now % LA_DAY) - n * every, every };
-}
-/** Моргание: [длительность мс, свет 0…1]. Каждая ступень не короче 230 мс — не чаще двух вспышек в секунду. */
-const LA_BLINKS = [
-  [[260, 0.3], [420, 1], [240, 0.12], [300, 0.85], [260, 0.35]],                                       // плохой контакт
-  [[240, 0.45], [700, 1], [260, 0.1], [520, 0.7], [240, 0.2], [330, 1], [240, 0.5]],                    // долго дрожит
-  [[260, 0.35], [380, 0.95], [280, 0.1], [300, 0.6], [2300, 0], [260, 0.4], [420, 0.06], [300, 0.5], [500, 0.22], [1700, -1]],   // погас и разгорелся
-];
-function laBlink(ms, list) {
-  let was = 1;
-  for (const [d, v] of list) {
-    if (ms < d) { const to = v < 0 ? 0.22 + 0.78 * laSm(ms / d) : v; return was + (to - was) * clamp(ms / 70); }
-    ms -= d; was = v < 0 ? 1 : v;
-  }
-  return was + (1 - was) * clamp(ms / 90);
-}
-/** Что происходит сейчас: погода (порыв, мгла, затишье) и лампа (моргание, снег с колпака) — две независимые дорожки. */
-function laEvents(now, p) {
-  const ev = clamp(laNum(p.events, 100) / 100, 0, 4), sp = clamp(laNum(p.speed, 100) / 100, 0.05, 3);
-  const o = { gust: null, gv: 0, squall: 0, lull: 0, lamp: 1, drop: -1, cap: 1, dseed: 0 };
-  if (!ev) return o;
-  const sky = [p.eGust !== false && "gust", p.eSquall !== false && "squall", p.eLull !== false && "lull"].filter(Boolean);
-  const w = laSlot(now, 24000 / ev, sky, 7262);
-  if (w) {
-    const force = clamp(laNum(p.gust, 100) / 100, 0, 3), full = w.every * 0.92, slow = sp < 1 ? Math.sqrt(sp) : 1;
-    const at = (d) => (w.every * 0.97 - d) * w.h(2) * 0.6 + w.every * 0.02;
-    if (w.kind === "lull") {
-      const d = Math.min(full, 17000), u = (w.t - at(d)) / d;
-      o.lull = laSm(u / 0.22) * laSm((1 - u) / 0.22); o.slow = { u: (ms) => (w.t - ms - at(d)) / d, dur: d };
-    } else {
-      const sq = w.kind === "squall", d = Math.min(full, (sq ? 13000 : 7200) / slow), u = (w.t - at(d)) / d;
-      if (sq) o.squall = laSm(u / 0.3) * laSm((1 - u) / 0.35);
-      // порыв чаще идёт по ветру, но бывает и встречным; почти остановленный снег (скорость меньше 35 %) он не сносит
-      const base = laNum(p.wind, -35) < 0 ? -1 : 1, sgn = w.h(3) < (sq ? 0.9 : 0.72) ? base : -base;
-      if ((force > 0 || sq) && sp >= 0.35) { o.gust = { u: (ms) => (w.t - ms - at(d)) / d, sgn, force: sq ? 0.4 : force * (0.85 + 0.3 * w.h(4)), dur: d, sq }; o.gv = laV(u) * (sq ? 0.15 : Math.min(1.5, force)); }
-    }
-  }
-  const kinds = [p.eBlink !== false && "blink", p.eDrop !== false && "drop"].filter(Boolean), l = laSlot(now, 32000 / ev, kinds, 9912);
-  if (l) {
-    const at = l.every * (0.05 + 0.3 * l.h(2));
-    if (l.kind === "blink") {
-      const r = l.h(5), list = LA_BLINKS[r < 0.36 ? 0 : r < 0.6 ? 1 : 2], long = list.reduce((s, v) => s + v[0], 0);
-      const t0 = Math.min(at, Math.max(0, l.every - long - 400));
-      if (l.t >= t0) o.lamp = laBlink(l.t - t0, list);
-    }
-    if (p.eDrop !== false) {                                              // шапка растёт от прошлого падения до следующего
-      for (let b = 0; b < 4; b++) {
-        const s = b ? laSlot(now, l.every, kinds, 9912, b) : l, d = s.t - l.every * (0.05 + 0.3 * s.h(2));
-        if (s.kind !== "drop" || d < 0) continue;
-        if (d < 3400) { o.drop = d; o.dseed = s.n; }
-        o.cap = d < 350 ? 1 - 0.72 * laSm(d / 350) : 0.28 + 0.72 * clamp((d - 350) / (l.every * 1.45));
-        break;
-      }
-    }
-  }
-  return o;
-}
-
-// ---------- раскладка и свет ----------
-function laLayout(W, H, p) {
-  const wide = W > H * 1.2, k = Math.min(W, H) / 240, z = clamp(laNum(p.size, 100) / 100, 0.5, 2.5), tall = H > W * 1.2;
-  const place = wide ? p.place : "sq";
-  const cx0 = place === "left" ? 0.3 : place === "center" ? 0.5 : wide ? 0.69 : 0.585, s = k * z;
-  const hill = clamp(laNum(p.bank, 100) / 100, 0.3, 2), ly1 = (tall ? 0.36 : wide ? 0.315 : 0.335) * H, y1 = H - 33 * k * hill;   // как задумано при 100 %
-  const pole = (y1 - ly1) * z, cx = Math.round(W * (cx0 + (z > 1 ? (0.5 - cx0) * Math.min(1, (z - 1) / 1.5) * 0.6 : 0)));
-  // мельче — горизонт остаётся внизу, фонарь опускается; крупнее — фонарь у своего места, земля уходит за край
-  const base = z <= 1 ? y1 - 10 * k * (1 - z) * 2 : ly1 + (H * 0.06) * (z - 1) + pole, ly = Math.round(base - pole);
-  return { wide, k, z, s, cx, ly, base, pole, tn: Math.min(W, H) >= 320, ds: 0.5 + 0.5 * z, W, H };
-}
-/** Гребень сугроба: высота снега в точке x для планов 0 (дальний) … 2 (ближний). */
-function laCrest(L, x, j = 0) {
-  const u = (x - L.cx) / (L.k * (0.55 + 0.45 * L.z)), k = L.k;
-  if (j === 0) return L.base - k * (3.2 * Math.exp(-((u / 26) ** 2)) + 3.4 * Math.sin(u * 0.021 + 0.5) + 1.5 * Math.sin(u * 0.055 + 2)) + k * 1.2;
-  if (j === 1) return L.base + k * (12.5 - 5 * Math.sin(u * 0.0165 + 2.5) - 1.8 * Math.sin(u * 0.043));
-  return L.base + k * (24 - 6.5 * Math.sin(u * 0.0135 - 1.4) - 1.6 * Math.sin(u * 0.037 + 1));
-}
-/** Освещённость точки снежинкой 0…1: спад с расстоянием, тень колпака сверху, у «дуги» — раструб вниз. */
-function laLight(g, x, y, dz) {
-  const { L } = g, dx = x - L.cx, dy = y - L.ly, z = dz * L.k, d2 = dx * dx + dy * dy + z * z, d = Math.sqrt(d2) + 0.01;
-  const a = 1 / (1 + d2 / g.R2), up = -dy / d;
-  const cap = g.kind === "arc" ? 1 - 0.8 * laSm((up + 0.28) / 0.5) : 1 - 0.55 * laSm((up - 0.3) / 0.55);
-  return 1.65 * a * cap * g.pow;
-}
-/** Плавный шум 0…1 (решётка hash01) — клочковатость снежного воздуха и наст. */
-function laNoise(x, y, seed) {
-  const ix = Math.floor(x), iy = Math.floor(y), fx = laSm(x - ix), fy = laSm(y - iy), h = (a, b) => hash01((seed + a * 157 + b * 7919) | 0);
-  return (h(ix, iy) * (1 - fx) + h(ix + 1, iy) * fx) * (1 - fy) + (h(ix, iy + 1) * (1 - fx) + h(ix + 1, iy + 1) * fx) * fy;
-}
-
-const LA_BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 2);   // 0…8 — один уровень RGB555
-/** Статика по пикселям: небо с дымкой и сугробы. lit = false — только ночь, true — с лампой. Кадр — смесь этих двух. */
-function laBack(cv, g, p, lit) {
-  const { L, tn } = g, { W, H, k } = L, x2 = cv.getContext("2d"), im = x2.createImageData(W, H), D = im.data;
-  const f0 = clamp(laNum(p.fpower, 100) / 100, 0, 2), fp = f0 > 1 ? 1 + (f0 - 1) * 0.5 : f0, fit = (v) => { const m = Math.max(...v, 1); return m > 255 ? v.map((x) => (x * 255) / m) : v; }, haze = tn ? 0 : clamp(laNum(p.haze, 100) / 100, 0, 3), no = p.floor === "no", flat = p.floor === "flat", bands = tn && p.tone === "flat";
-  const N = rgb(mix(g.cold, "#8fa6cc", 0.35)), B = rgb(mix("#000000", mix(vivid(g.cold), g.cold, 0.75), 0.45)).map((v, c) => v * (c === 2 || p.cold === "lamp" || p.cold === "white" ? 1 : c ? 0.92 : 0.74)), A = rgb(g.lamp), hot = rgb(mix(g.lamp, "#ffffff", 0.45));
-  // снег — плавно, на TN мелким узором 4×4; по настройке на TN — плоские ступени точных цветов в форме самого света
-  const opp = clamp((A[0] - A[2]) / 200) / Math.max(1, fp) ** 2, tint = (t) => 1 - 0.2 * opp * Math.sin(Math.PI * Math.min(1, t)) ** 2;   // синее с рыжим даёт серую грязь: переход ведём через сиреневое
-  const steps = 6, pal = tn ? [0, 0.2, 0.42, 0.66, 0.86, 1].map((t) => rgb(exact565(hex(fit([0, 1, 2].map((c) => (B[c] * (1 - t) + (A[c] * (1 - t) + hot[c] * t) * t) * (c === 1 ? tint(t) : 1) * fp)))))) : null;
-  const dark = tn ? [0.72, 1, 1.3].map((v) => rgb(exact565(hex(B.map((b) => b * v * fp))))) : null;
-  const c0 = [], c1 = [], c2 = [];
-  for (let x = 0; x < W; x++) { c0[x] = flat ? L.base : laCrest(L, x, 0); c1[x] = flat ? 1e9 : laCrest(L, x, 1); c2[x] = flat ? 1e9 : laCrest(L, x, 2); }
-  for (let y = 0, i = 0; y < H; y++) {
-    for (let x = 0; x < W; x++, i += 4) {
-      let r = 0, G = 0, b = 0;
-      const j = no || y < c0[x] ? -1 : y >= c2[x] ? 2 : y >= c1[x] ? 1 : 0;
-      if (j < 0) {
-        if (!tn) {                                                        // небо: у земли чуть светлее; вокруг лампы — клочковатый снежный воздух
-          const low = clamp((y - H * 0.35) / (H * 0.65)) ** 2 * 0.085; r = N[0] * low; G = N[1] * low; b = N[2] * low;
-          if (lit && haze) {
-            const n = 0.62 * laNoise(x / (30 * k) + y / (60 * k), y / (24 * k), 71) + 0.38 * laNoise(x / (12 * k) + y / (20 * k), y / (9 * k), 72);
-            const a = laLight(g, x, y, 34), v = 0.46 * (1 - Math.exp(-(Math.min(1.4, a) ** 1.6 * 0.3 * haze * (0.3 + 1.3 * n)) / 0.46));
-            r += A[0] * v; G += A[1] * v; b += A[2] * v;
-          }
-        }
-      } else {
-        const top = [c0, c1, c2][j][x], dy = y - top, gx = (x - L.cx) / k, gz = (y - L.base - 3 * k) / k * 3.1;
-        const wob = laNoise(x / (22 * k), y / (5 * k), 80 + j) - 0.5;
-        let v = 0;
-        if (lit) {
-          const R = (tn ? 62 : 54) * (0.4 + 0.6 * L.z) * Math.sqrt(Math.max(0.2, g.pow));
-          v = 1 / (1 + (gx * gx + gz * gz * 0.8) / (R * R)) ** 0.9 * [1, 0.86, 0.66][j] * Math.min(1.25, g.pow);
-        }
-        const rim = Math.exp(-dy / (5 * k)), shade = flat ? 1 : 0.74 + (bands ? 0.26 : 0.4) * rim + (bands ? 0.07 : 0.22) * wob;   // гребень ловит свет, под гребнем — тень
-        v = clamp(v * shade);
-        if (bands) { const s = Math.min(steps - 1, Math.round(clamp(v * 1.12) * (steps - 1))), q = s ? pal[s] : dark[flat ? 1 : rim > 0.42 ? 2 : j === 2 || rim > 0.12 ? 1 : 0]; r = q[0]; G = q[1]; b = q[2]; }
-        else {
-          const n = 0.5 * (0.72 + 0.42 * rim + 0.2 * wob) * fp, u = v * v, w = v * 0.98 * fp, f = n * (1 - v) ** 1.5;
-          r = N[0] * f + (A[0] * (1 - u) + hot[0] * u) * w; G = (N[1] * f + (A[1] * (1 - u) + hot[1] * u) * w) * (lit ? 0.5 + 0.5 * tint(v * 1.2) : 1); b = N[2] * f + (A[2] * (1 - u) + hot[2] * u) * w; const m = Math.max(r, G, b); if (m > 250) { r *= 250 / m; G *= 250 / m; b *= 250 / m; }
-          if (tn) { const t = LA_BAYER[(y & 3) * 4 + (x & 3)]; r = Math.min(255, r + t) & 0xf8; G = Math.min(255, G + t) & 0xf8; b = Math.min(255, b + t) & 0xf8; }
-        }
-      }
-      D[i] = r; D[i + 1] = G; D[i + 2] = b; D[i + 3] = 255;
-    }
-  }
-  if (no || L.base > H - 4 * k) {                                         // земли в кадре нет: снизу — отсвет снега под фонарём
-    for (let y = Math.round(H - 26 * k); y < H; y++) for (let x = 0; x < W; x++) {
-      const i = (y * W + x) * 4, e = clamp((y - H + 26 * k) / (26 * k)) ** 2 * (lit ? 0.3 * Math.min(1.3, g.pow) : 0.1) * fp / (1 + ((x - L.cx) / (120 * k)) ** 2), C = lit ? A : N;
-      if (tn || D[i] + D[i + 1] + D[i + 2] > 300) continue;
-      D[i] += C[0] * e; D[i + 1] += C[1] * e; D[i + 2] += C[2] * e;
-    }
-  }
-  x2.putImageData(im, 0, 0);
-}
-
-/** Мгла (только IPS): снежный воздух сам светится, столб и земля в нём бледнеют. Клочками, без круга. */
-function laVeil(cv, g) {
-  if (g.tn) return;
-  const { L } = g, { W, H, k } = L, x2 = cv.getContext("2d"), im = x2.createImageData(W, H), D = im.data, A = rgb(mix(g.lamp, "#ffffff", 0.3)), N = rgb(mix(g.cold, "#ffffff", 0.2)), pw = Math.min(1, g.pow);
-  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i += 4) {
-    const n = 0.6 * laNoise(x / (44 * k) + y / (70 * k), y / (30 * k), 91) + 0.4 * laNoise(x / (17 * k) + y / (24 * k), y / (12 * k), 92), a = Math.min(0.46, laLight(g, x, y, 40) ** 0.9 * 0.44) * (0.5 + 0.8 * n) * pw, e = 0.1 + 0.1 * n;
-    for (let c = 0; c < 3; c++) D[i + c] = A[c] * a + N[c] * e; D[i + 3] = 255;
-  }
-  x2.putImageData(im, 0, 0);
-}
-
-// ---------- фонарь ----------
-/** Фонарь в прозрачный холст (или прямо на экран). lit — горит; снеговая шапка рисуется отдельно, она растёт. */
-function laPost(c, g, lit) {
-  let mute = lit === "dim";                                               // «вполнакала» — накладка: только стекло и то, что перед ним
-  const { L, tn, kind } = g, { cx, ly, s, base } = L, lv = mute ? 0.4 : lit ? 1 - (1 - Math.min(1, g.pow)) ** 2 : 0, q = (v) => (tn ? exact565(v) : v);
-  const metal = (u) => q(mix(mix("#05070c", g.cold, tn ? 0.3 : 0.2), g.lamp, lv * u));      // металл: холодный отсвет неба + лампа
-  const X = (v) => cx + v * s, Y = (v) => ly + v * s, off = kind === "arc" ? 37 : 0;
-  const poly = (pts, col) => { if (mute) return; c.fillStyle = col; c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y)))); c.closePath(); c.fill(); };
-  const bot = ((g.ground ? Math.min(L.H + 4, base + 1.5 * L.k) : L.H + 4) - ly) / s, y0 = kind === "arc" ? -26 : 17;
-  // столб: взгляд снизу — к земле он толще; свет скользит сверху вниз
-  const wT = 2.3, wB = 3.7, fade = (y) => 0.16 + 0.72 / (1 + ((y - y0) / 62) ** 2), half = (y) => wT + ((wB - wT) * (y - y0)) / Math.max(1, L.pole / s - y0);
-  const n = tn ? 5 : Math.max(8, Math.ceil((bot - y0) * s / 3));
-  for (let i = 0; i < n; i++) {
-    const a = y0 + ((bot - y0) * i) / n, b = y0 + ((bot - y0) * (i + 1)) / n + 0.6 / s, u = kind === "arc" ? 0.12 + 0.5 * fade(a) : fade((a + b) / 2);
-    poly([[off - half(a), a], [off + half(a), a], [off + half(b), b], [off - half(b), b]], metal(u * 0.42));
-    poly([[off - half(a) * 0.62, a], [off + half(a) * 0.28, a], [off + half(b) * 0.28, b], [off - half(b) * 0.62, b]], metal(u));
-  }
-  // наросший снег у подножия закрывает стык со снегом — это делает гребень сугроба; муфта на столбе
-  const ring = (y, h, w, u) => { poly([[off - w, y], [off + w, y], [off + w, y + h], [off - w, y + h]], metal(u * 0.5)); poly([[off - w, y], [off + w, y], [off + w, y + h * 0.45], [off - w, y + h * 0.45]], metal(u)); };
-  if (bot > 78) ring(70, 4, half(70) + 1.6, 0.55);
-  if (kind === "arc") {
-    c.lineCap = "round";
-    for (const [w, u, d] of mute ? [] : [[4.6, 0.12, 0], [2, 0.4, 0.7]]) {
-      c.strokeStyle = metal(u); c.lineWidth = w * s; c.beginPath(); c.moveTo(X(off), Y(-24));
-      for (let i = 1; i <= 16; i++) { const a = (i / 16) * Math.PI; c.lineTo(X(off / 2 + (off / 2) * Math.cos(a)), Y(-24 - 20 * Math.sin(a) + d)); }
-      c.stroke();
-    }
-    poly([[-4, -27], [4, -27], [5.6, -17], [-5.6, -17]], metal(0.3));
-    poly([[-5.6, -18], [5.6, -18], [8, -14], [15, -9], [24, 1], [-24, 1], [-15, -9], [-8, -14]], metal(0.07));   // раструб снаружи — тёмный
-    poly([[-24, -1], [24, -1], [24, 1.6], [-24, 1.6]], metal(0.55));
-    laGlass(c, g, lit, () => { c.beginPath(); c.save(); c.translate(X(0), Y(1.8)); c.scale(1, 0.3); c.arc(0, 0, 22.4 * s, 0, LV_TAU); c.restore(); }, 22, 0, 4);
-    laGlass(c, g, lit, () => lvCircle(c, X(0), Y(5), 7.6 * s), 7, 5, 6, true);
-    return;
-  }
-  const old = kind === "old";
-  if (old) {                                                              // перекладина для лестницы фонарщика
-    poly([[-15, 31], [15, 31], [15, 33.6], [-15, 33.6]], metal(0.6)); for (const e of mute ? [] : [-15, 15]) { c.fillStyle = metal(0.7); lvCircle(c, X(e), Y(32.3), 2.3 * s); c.fill(); }
-  }
-  poly([[-9.5, 14.5], [9.5, 14.5], [5.5, 19], [3.6, 25], [-3.6, 25], [-5.5, 19]], metal(0.34));
-  poly([[-9.5, 14.5], [9.5, 14.5], [8.6, 16.8], [-8.6, 16.8]], metal(0.95));
-  mute = false;
-  const tw = old ? 17.5 : 16, bw = old ? 10 : 10.5, r = old ? 0.6 : 5;
-  laGlass(c, g, lit, () => {                                              // плафон: кверху шире, углы мягкие
-    const P = [[-tw, -14], [tw, -14], [bw, 14.5], [-bw, 14.5]]; c.beginPath();
-    for (let i = 0; i < 4; i++) {
-      const [ax, ay] = P[i], [bx, by] = P[(i + 1) % 4], [nx, ny] = P[(i + 2) % 4], d1 = Math.hypot(bx - ax, by - ay), d2 = Math.hypot(nx - bx, ny - by), ux = bx - ((bx - ax) * r) / d1, uy = by - ((by - ay) * r) / d1, vx = bx + ((nx - bx) * r) / d2, vy = by + ((ny - by) * r) / d2;
-      if (!i) c.moveTo(X(ax + ((bx - ax) * r) / d1), Y(ay)); c.lineTo(X(ux), Y(uy));
-      for (let e = 1; e <= 4; e++) { const t = e / 4; c.lineTo(X((1 - t) ** 2 * ux + 2 * t * (1 - t) * bx + t * t * vx), Y((1 - t) ** 2 * uy + 2 * t * (1 - t) * by + t * t * vy)); }
-    }
-    c.closePath();
-  }, 16, 1, 0);
-  if (old) {                                                              // переплёт стекла
-    for (const [a, b, w] of [[-17.5, -10, 1.3], [17.5, 10, 1.3], [-5.6, -3.4, 0.85], [5.6, 3.4, 0.85]]) poly([[a - w, -14], [a + w, -14], [b + w, 14.5], [b - w, 14.5]], metal(0.12));
-    poly([[-21, -17], [21, -17], [19, -13], [-19, -13]], metal(0.3)); poly([[-20, -17], [20, -17], [9, -27], [5, -32], [-5, -32], [-9, -27]], metal(0.1));
-    poly([[-5.5, -32], [5.5, -32], [4, -36], [-4, -36]], metal(0.14)); c.fillStyle = metal(0.2); lvCircle(c, X(0), Y(-39), 2.6 * s); c.fill();
-  } else {                                                                // колпак тарелкой: край снизу подсвечен
-    poly([[-22, -17.2], [22, -17.2], [20.5, -13.6], [-20.5, -13.6]], metal(0.75));
-    poly([[-22.5, -18.4], [22.5, -18.4], [22, -16.4], [-22, -16.4]], metal(0.16)); poly([[-21, -18], [21, -18], [15, -23.5], [6, -26.5], [-6, -26.5], [-15, -23.5]], metal(0.08));
-  }
-}
-/** Светящееся стекло: белое ядро, цвет лампы к краям; погашено — тёмное с тлеющей нитью. */
-function laGlass(c, g, lit, path, r, oy, dy, bulb) {
-  const { L, tn } = g, { cx, ly, s } = L, hot = mix(g.lamp, "#ffffff", 0.86), x = cx, y = ly + (oy + dy * 0.4) * s, pw = Math.min(1, 0.25 + g.pow);
-  path();
-  if (lit && g.pow > 0) {
-    if (lit === "dim") { c.fillStyle = tn ? exact565(g.lamp) : lvRadial(c, x, y, (r + 3) * s, [[0, mix(g.lamp, "#ffffff", 0.35)], [0.4, g.lamp], [1, mix(g.lamp, "#602000", 0.45)]], g.lamp); c.fill(); return; }   // вполнакала — густой цвет лампы, а не серое стекло
-    const edge = mix(g.lamp, "#ffffff", tn ? 0.12 : 0.3), dim = (h) => (g.pow < 1 ? mix(mix("#0c0e14", g.lamp, Math.min(1, pw * 1.25)), h, g.pow ** 1.3) : h);   // слабая лампа — рыжее, а не серая
-    if (tn) { c.fillStyle = exact565(dim(bulb ? "#ffffff" : edge)); c.fill(); if (!bulb) { c.fillStyle = exact565(dim("#ffffff")); c.save(); c.translate(x, y); c.scale(0.8, 0.84); c.translate(-x, -y); path(); c.fill(); c.restore(); } }
-    else { c.fillStyle = lvRadial(c, x, y, (r + 3) * s, [[0, dim("#ffffff")], [0.5, dim(hot)], [1, dim(edge)]], hot); c.fill(); }
-  } else {
-    c.fillStyle = tn ? exact565(mix("#000000", g.cold, 0.22)) : mix("#000000", g.cold, 0.2); c.fill();
-    c.fillStyle = tn ? exact565(mix(g.lamp, "#ff3000", 0.45)) : mix(g.lamp, "#ff3000", 0.5); lvCircle(c, x, y, (tn ? 2 : 1.8) * s); c.fill();   // нить ещё тлеет
-  }
-}
-/** Снеговая шапка: h 0…1 — сколько намело. Сверху холодная, по нижнему краю её подсвечивает лампа. */
-function laCap(c, g, h, q) {
-  const size = clamp(laNum(g.p.cap, 100) / 100, 0, 2); if (!size || h <= 0) return;
-  const { L, tn, kind } = g, { cx, ly, s } = L, t = h * size, [w, y0, dome] = kind === "arc" ? [15, -14, 4] : kind === "old" ? [19.5, -17.5, 11] : [21.5, -18.5, 6.5];
-  const e = tn ? exact565 : (v) => v, X = (v) => cx + v * s, Y = (v) => ly + v * s, cold = tn ? mix(vivid(g.cold), "#ffffff", 0.6) : mix(g.cold, "#ffffff", 0.25), top = tn ? cold : mix("#000000", mix(cold, g.lamp, 0.12 * q), 0.66 + 0.2 * q), low = mix(tn ? mix("#000000", vivid(g.cold), 0.7) : mix("#000000", cold, 0.5), mix(g.lamp, "#ffffff", 0.15), 0.8 * q);
-  const body = (a, b) => {                                                // a — насколько свисает край, b — толщина
-    c.beginPath(); c.moveTo(X(-w - 0.6), Y(y0 + a * 0.4));
-    for (let i = 0; i <= 22; i++) { const u = -1 + i / 11, r = Math.sqrt(Math.max(0, 1 - u ** 4)); c.lineTo(X(u * (w + 1)), Y(y0 - (dome * (1 - u * u) * 0.8 + b * r * (0.82 + 0.2 * Math.sin(u * 2.3 + 2.2)) + b * 0.1 * Math.sin(u * 7 + 1)))); }
-    for (let i = 0; i <= 16; i++) { const u = 1 - i / 8; c.lineTo(X(u * (w + 0.6)), Y(y0 + a * (0.72 + 0.28 * Math.sin(u * 8.3 + 0.7)))); }
-    c.closePath(); c.fill();
-  };
-  c.fillStyle = e(low); body(1.6 * Math.min(1, t) + 0.6, 8 * t + 1); c.fillRect(X(-w + 1), Y(y0 - dome * 0.3), (2 * w - 2) * s, dome * 0.3 * s);
-  c.fillStyle = e(top); c.save(); c.translate(0, -1.7 * s * Math.min(1, t)); body(0.2, 7.2 * t + 0.6); c.restore();
-  if (!tn) { c.fillStyle = rgba(mix(cold, "#ffffff", 0.5), 0.4); c.save(); c.translate(-3 * s, -3.6 * s * Math.min(1, t)); c.translate(X(0), 0); c.scale(0.72, 1); c.translate(-X(0), 0); body(-3.5 * t, 5.2 * t); c.restore(); }
-  if (kind === "old") { c.fillStyle = e(top); lvCircle(c, X(0), Y(-41 - 1.5 * t), (1.6 + 1.6 * Math.min(1, t)) * s); c.fill(); for (const d of [-9.5, 9.5]) { c.beginPath(); c.moveTo(X(d - 4.6), Y(31.2)); c.lineTo(X(d - 3), Y(31.2 - 1.2 - 2 * t)); c.lineTo(X(d + 3), Y(31.2 - 1.4 - 2 * t)); c.lineTo(X(d + 4.6), Y(31.2)); c.fill(); } }
-}
-
-// ---------- снег ----------
-/** Постоянные снежинок слоя: место, скорость, ширина заворота, очередь появления, размер. */
-function laFlakes(mem, l, i, n) {
-  const key = `la${i}`;
-  if (mem[key]?.length === n * 8) return mem[key];
-  const f = new Float64Array(n * 8);
-  for (let a = 0; a < n; a++) for (let b = 0; b < 8; b++) f[a * 8 + b] = hash01(((i + 1) * 1000003 + a * 8 + b) | 0);
-  return (mem[key] = f);
-}
-/** Весь снег этого кадра, разложенный по [перед или за фонарём][толщина][яркость]: рисуется десятками path, а не тысячами. */
-function laSnow(g, mem, now, ev, fps) {
-  const { L, p, tn } = g, { W, H, k, ds } = L, sp = clamp(laNum(p.speed, 100) / 100, 0.05, 3), amount = clamp(laNum(p.amount, 100) / 100, 0, 3), fs = clamp(laNum(p.flake, 100) / 100, 0.4, 3);
-  const tau = (now - LA_T0) / 1000, dt = (clamp(laNum(p.streak, 100) / 100, 0, 3) * (tn ? 0.5 : 0.72)) / Math.max(5, Math.min(fps, 20)), wind = clamp(laNum(p.wind, -35), -150, 150) / 100;
-  const sw = clamp(laNum(p.swirl, 100) / 100, 0, 3) * 6.5 * k, out = new Map(), [fx, fy, fw, fh] = g.rect, part = g.part;
-  const put = (front, w, b, x0, y0, x1, y1) => { const id = front * 10000 + Math.round(w * 2) * 20 + b; let a = out.get(id); if (!a) out.set(id, (a = [])); a.push(x0, y0, x1, y1); };
-  const eddy = (x, y, t, o) => {                                          // завихрения воздуха: сдвиг, общий для соседних снежинок
-    const X = x / k, Y = y / k;
-    o[0] = sw * (Math.sin(Y * 0.021 + t * 0.55) + 0.6 * Math.sin(Y * 0.047 - t * 0.83 + X * 0.018)); o[1] = sw * 0.45 * Math.sin(X * 0.026 + t * 0.7 + Y * 0.012);
-    return o;
-  };
-  const ts = Math.min(1.6, sp), te = tau * ts;                             // медленный снег — и воздух спокойнее
-  const A = [0, 0], B = [0, 0], gu = ev.gust, u0 = gu ? gu.u(0) : 0, u1 = gu ? gu.u(dt * 1000) : 0, s0 = laS(u0), dS = s0 - laS(u1);
-  const l0 = ev.slow ? laS(ev.slow.u(0)) : 0, dL = ev.slow ? l0 - laS(ev.slow.u(dt * 1000)) : 0;
-  for (let i = 0; i < LA_SNOW.length; i++) {
-    const l = LA_SNOW[i], big = l.id === "big"; if (big && ev.lull < 0.02) continue;
-    const rw = Math.min(W * 1.12, 290 * k) + 24 * k, rh = Math.min(H * 1.1, 190 * k);             // область заворота меньше экрана: копии одной снежинки далеко друг от друга
-    const n = Math.round(Math.min(3, Math.max(big ? 0.5 : 0, amount)) * l.n * ((rw * 1.1 * rh * 1.1) / (k * k * 57600)) * 1.45), F = laFlakes(mem, l, i, n), V = l.v * k * sp * (0.6 + 0.4 * ds);
-    // порыв: целое число ширин заворота, поэтому после него картина продолжается без стыка и без памяти
-    const pull = gu ? l.m * gu.force : 0, mx = gu ? Math.max(1, Math.round(pull)) * gu.sgn : 0, my = gu && !big && !gu.sq ? Math.max(1, Math.round(0.8 * Math.min(1.6, gu.force))) : 0;
-    const brake = ev.slow && !big && (2.08 * rh * 1.1) / (ev.slow.dur / 1000) < V * 0.75 ? 1 : 0;    // затишье тормозит снег, но не поднимает его
-    const part0 = (ev.lull * l.ease), thick = l.w * k * fs * (0.45 + 0.55 * ds);
-    for (let a = 0; a < n; a++) {
-      const o = a * 8, r = F[o + 3], RW = rw * (0.92 + 0.36 * F[o + 4]), RH = rh * (0.92 + 0.36 * F[o + 5]), vy = V * (0.78 + 0.44 * F[o + 2]), vx = V * l.wind * wind * (0.75 + 0.5 * F[o + 6]);
-      if (r > 0.995) continue;
-      let x = laMod(F[o] * RW + vx * tau + mx * RW * s0, RW) - 12 * k;
-      const y = laMod(F[o + 1] * RH + vy * tau + my * RH * s0 - brake * RH * l0, RH) - 12 * k;
-      const mx0 = vx * dt + mx * RW * dS, my0 = vy * dt + my * RH * dS - brake * RH * dL, front = F[o + 7] < l.front ? 1 : 0, wi = thick * (0.68 + 0.72 * F[o + 6] ** 2);
-      for (; x < W + 12 * k; x += RW) for (let yy = y; yy < H + 16 * k; yy += RH) {
-        eddy(x, yy, te, A); const px = x + A[0], py = yy + A[1];
-        if (px < fx - 24 * k || px > fx + fw + 24 * k || py < fy - 8 || py > fy + fh + 24 * k) continue;
-        const lit = Math.min(1, laLight(g, px, py, l.dz)) * ev.lamp;
-        // густота: полосы снега плывут по небу; мгла — больше, затишье — меньше; вдали от лампы пыль гуще не видна
-        const band = 0.13 * Math.sin((px * 0.017 + py * 0.011) / k - tau * 0.9 * sp + i) * (1 + ev.squall);
-        let D = big ? ev.lull * 0.8 : (0.66 + band + (tn ? 0.3 : 0.5) * ev.squall) * (1 - part0) * (1 - (tn ? 0.4 : 0.12) * Math.min(1, ev.gv));   // в порыв штрихи длиннее: их меньше, чтобы не слились
-        if (i === 0) { const lo = tn ? 0.1 + 0.5 * ev.squall : 0.42 + 0.5 * ev.squall; D *= lo + (1 - lo) * Math.min(1, lit * 2.5); } else if (i === 1 && tn) D *= 0.5 + 0.5 * Math.min(1, lit * 2);
-        if (ev.squall && !big) D *= i === 2 ? 1 - 0.75 * ev.squall : i === 1 ? 1 - 0.3 * ev.squall : 1;      // мгла — это мелкий частый снег, крупного в ней нет
-        if (part) D *= clamp((1 - ((px - fx - fw / 2) / (fw / 2)) ** 2 - Math.abs((py - L.ly - fh * 0.12) / (fh * 0.62)) ** 3) * 1.7);   // край облака — мягкий овал, а не рамка
-        let vis = clamp((D - r) * 7); if (vis < 0.08) continue;
-        if (!front && g.ground) { const c = laCrest(L, px, 0) + F[o + 7] * 10 * k; if (py > c) continue; }
-        if (front) { const hx = (px - L.cx) / (25 * L.s), hy = (py - L.ly + 4 * L.s) / (27 * L.s), q = hx * hx + hy * hy; if (q < 1) vis *= i > 1 ? 0.25 + 0.75 * q * q : 0.6 + 0.4 * q; }   // перед плафоном снег мельче: лампа не тонет
-        eddy(x - mx0, yy - my0, te - dt * ts, B);
-        let sx = mx0 + A[0] - B[0], sy = my0 + A[1] - B[1]; const len = Math.hypot(sx, sy) || 1, max = (i > 1 ? 24 : tn ? 15 : 18) * (1 - 0.55 * ev.squall) * k * (0.6 + 0.4 * ds), w = Math.max(tn ? 1.6 * Math.min(1, vis * 2) + 0.4 : 0.7, wi * (0.5 + 0.5 * vis) * (tn && i ? 0.66 + 0.46 * Math.min(1, lit * 1.6) : 1)), want = Math.max(big ? 0.6 : w * 0.5, Math.min(max, len * (big ? 0.7 : 1)) * (0.4 + 0.6 * vis));
-        sx *= want / len; sy *= want / len;
-        // яркость: у лампы — её цвет, вдали — холодный; у каждой снежинки свой блеск
-        const b = clamp((Math.pow(lit, tn ? 0.72 : 0.95) * (tn ? 0.84 + 0.36 * F[o + 5] : [0.5, 0.7, 0.75, 0.9][i] + 0.75 * F[o + 5] ** 2) + (i === 0 ? -0.02 : 0.03)) * (LA_LV - 1), 0, LA_LV - 1);
-        put(front, w, Math.round(b), px - sx, py - sy, px, py);
-      }
-    }
-  }
-  return out;
-}
-function laStroke(c, g, snow, front) {
-  for (const [id, a] of snow) {
-    if ((id >= 10000 ? 1 : 0) !== front) continue;
-    const r = id % 10000, w = Math.floor(r / 20) / 2, b = r % 20;
-    c.strokeStyle = g.pal[b]; c.lineWidth = w; c.lineCap = w >= 2.4 ? "round" : "butt"; c.beginPath();
-    for (let i = 0; i < a.length; i += 4) { c.moveTo(a[i], a[i + 1]); c.lineTo(a[i + 2], a[i + 3]); }
-    c.stroke();
-  }
-}
-/** Цвет снежинки по освещённости: холод ночи → цвет лампы → почти белый. На TN каждый цвет — с полным каналом. */
-function laPal(g, p) {
-  const far = clamp(laNum(p.far, 100) / 100, 0, 2), lo = g.tn ? vivid(g.cold) : g.cold, e = g.tn ? exact565 : (v) => v;
-  const night = g.tn ? mix("#000000", lo, Math.min(1, 0.35 + 0.65 * far)) : mix("#000000", mix(lo, "#ffffff", Math.max(0, far - 1) * 0.5), Math.min(1, 0.6 * far + 0.04)), lamp = g.lamp, hot = mix(lamp, "#ffffff", 0.72);
-  return Array.from({ length: LA_LV }, (_, i) => {
-    const a = i / (LA_LV - 1);
-    if (g.tn) return e(a < 0.2 ? night : a < 0.32 ? mix(mix(lo, "#ffffff", 0.6), night, 0.35) : a < 0.45 ? mix(lamp, "#ffffff", 0.7) : a < 0.7 ? mix(lamp, "#ffffff", 0.22) : hot);
-    const warm = mix(lamp, "#ffffff", 0.26);
-    return a < 0.5 ? mix(night, warm, laSm(a / 0.5) * 0.94 + 0.03) : mix(warm, hot, (a - 0.5) / 0.5);
-  });
-}
-
-/** Размытые ближние хлопья: большие мягкие пятна у самых глаз, медленно проплывают. */
-function laBokeh(c, g, now, ev, p) {
-  const n = Math.round(clamp(laNum(p.bokeh, 100) / 100, 0, 3) * (g.L.wide ? 8 : 7)), { L, tn } = g, { W, H, k } = L, tau = (now - LA_T0) / 1000, sp = clamp(laNum(p.speed, 100) / 100, 0.05, 3), wind = clamp(laNum(p.wind, -35), -150, 150) / 100;
-  const s = ev.gust ? laS(ev.gust.u(0)) * ev.gust.sgn : 0;
-  for (let i = 0; i < n; i++) {
-    const h = (j) => hash01(77000 + i * 11 + j), RW = (W + 80 * k) * (1 + 0.5 * h(0)), RH = (H + 80 * k) * (1 + 0.6 * h(1)), v = (38 + 34 * h(2)) * k * sp;
-    const x = laMod(h(3) * RW + v * wind * 1.1 * tau + RW * s, RW) - 40 * k + 8 * k * Math.sin(tau * 0.5 + i), y = laMod(h(4) * RH + v * tau, RH) - 40 * k, r = (7 + 11 * h(5) ** 2) * k * Math.sqrt(clamp(laNum(p.flake, 100) / 100, 0.4, 3));
-    if (x < -r || x > W + r || y > H + r || y < -r) continue;
-    const a = Math.min(1, laLight(g, x, y, 60) * 1.5) * ev.lamp, near = laSm((Math.hypot(x - L.cx, y - L.ly) / k - 34 * L.z) / 34), col = mix(g.cold, g.lamp, Math.min(1, a * 1.7)), al = (0.05 + 0.5 * a) * near;
-    if (al < 0.02) continue;
-    if (tn) { c.fillStyle = g.pal[Math.round(Math.min(1, a) ** 0.72 * (LA_LV - 1))]; c.strokeStyle = c.fillStyle; c.lineCap = "round"; c.lineWidth = Math.max(2, r * 0.46 * Math.min(1, near)); c.beginPath(); const gx = ev.gust ? Math.min(13 * k, RW * (laS(ev.gust.u(0)) - laS(ev.gust.u(60)))) * ev.gust.sgn : 0; c.moveTo(x - v * wind * 0.1 - gx, y - v * 0.1); c.lineTo(x, y); c.stroke(); continue; }   // мягкого пятна на TN нет: ближний хлопок — просто крупный штрих
-    c.save(); c.translate(x, y); c.fillStyle = lvRadial(c, 0, 0, r, [[0, rgba(col, al)], [0.5, rgba(col, al * 0.9)], [0.78, rgba(col, al * 0.55)], [1, rgba(col, 0)]], rgba(col, al)); c.fillRect(-r, -r, r * 2, r * 2); c.restore();
-  }
-}
-/** Позёмка: в порыв по гребню сугроба бежит снежная пыль. */
-function laSpin(c, g, now, ev, fps) {
-  const gu = ev.gust; if (!gu || ev.gv < 0.05 || !g.ground) return;
-  const { L, tn } = g, { W, k } = L, s = laS(gu.u(0)), v = s - laS(gu.u(650 / fps)), n = L.wide ? 90 : 60;
-  for (let b = 0; b < 3; b++) {
-    c.beginPath(); c.lineWidth = tn ? 2 : 1.3 * k;
-    for (let i = b; i < n; i += 3) {
-      const h = (j) => hash01(88000 + i * 5 + j), RW = W * (1.05 + 0.4 * h(0)), x = laMod(h(1) * RW + 2 * RW * s * gu.sgn, RW) - 10 * k, up = h(2) ** 2 * 15 * k * ev.gv, y = laCrest(L, x, h(3) < 0.5 ? 0 : 1) - up + k;
-      const a = Math.abs(x - L.cx) / k, z = a < 46 ? 2 : a < 100 ? 1 : 0, len = Math.min(22 * k, 2 * RW * v) * clamp(ev.gv * 2 - h(4));
-      if (z !== b || len < 2) continue;
-      c.moveTo(x - len * gu.sgn, laCrest(L, x - len * gu.sgn, h(3) < 0.5 ? 0 : 1) - up + k); c.lineTo(x, y);
-    }
-    c.strokeStyle = g.pal[Math.round([0.1, 0.4, 0.7][b] * ev.lamp * Math.min(1, g.pow) * (LA_LV - 1))]; c.stroke();
-  }
-}
-/** Снег сошёл с колпака: комья падают, пыль отстаёт и светится; внизу — облачко. */
-function laDrop(c, g, ev, p) {
-  if (ev.drop < 0 || !laNum(p.cap, 100)) return;
-  const { L, tn } = g, { s, k, cx, ly, base } = L, t = ev.drop / 1000, sd = ev.dseed, side = hash01(sd * 3 + 5) < 0.5 ? -1 : 1, fall = Math.min(base - ly, L.H - ly + 30), G = (2 * (base - ly + 18 * s)) / 1.25 ** 2, bl = (x, y, e = 0) => g.pal[Math.round(clamp(laLight(g, x, y, 4) ** 0.7 * ev.lamp + e, 0, 1) * (LA_LV - 1))];
-  c.lineCap = "round";
-  for (let i = 0; i < 22; i++) {
-    const h = (j) => hash01(sd * 97 + i * 7 + j), td = t - 0.42 * h(0) ** 1.5 - 0.1; if (td < 0) continue;
-    const x = cx + side * (12 + 11 * h(1) + 10 * h(2) * td) * s, y = ly + (-16 - 3 * h(3)) * s + 0.5 * G * td * td, r = (0.9 + 1.5 * h(5) ** 2) * s; if (y > base + 8 * k * h(4)) continue;
-    c.strokeStyle = bl(x, y, 0.12); c.lineWidth = Math.max(tn ? 2 : 1.4, r * 2); c.beginPath(); c.moveTo(x - side * 0.6 * s, y - Math.min(9 * s, G * td * 0.035)); c.lineTo(x, y); c.stroke();
-  }
-  for (let i = 0; i < 46; i++) {                                          // пыль: падает медленнее, её относит ветром
-    const h = (j) => hash01(sd * 131 + i * 9 + j), td = t - 0.1 - 0.5 * h(0); if (td < 0) continue;
-    const life = 1 - td / (1.5 + 1.2 * h(1)), y = ly + (-14 - 4 * h(2)) * s + (34 + 74 * h(3)) * s * (td - 0.35 * (1 - Math.exp(-td / 0.35))), x = cx + side * (9 + 15 * h(4)) * s + (side * 7 * h(5) + laNum(p.wind, -35) * 0.16) * td * s;
-    const w = Math.max(0, (tn ? 2.4 : 1.7) * s * (0.6 + 0.6 * h(6)) * Math.min(1, life * 2)); if (life <= 0 || w < 0.5 || y > base + 4 * k) continue;
-    c.fillStyle = bl(x, y, 0.08); c.fillRect(x - w / 2, y - w / 2, w, w * 1.5);
-  }
-  const q = (t - 1.2) / 1.5; if (q > 0 && q < 1 && fall > 0 && base < L.H) for (let i = 0; i < 26; i++) {
-    const h = (j) => hash01(sd * 151 + i * 5 + j), e = 1 - (1 - q) ** 2, x = cx + side * 19 * s + (h(0) - 0.5) * 46 * k * e, y = base - (2 + 15 * h(1) * Math.sin(Math.PI * Math.min(1, q * 1.1))) * k + 5 * k * q, w = (tn ? 2.6 : 2) * k * (1 - q) * (0.6 + 0.7 * h(2));
-    if (w > 0.5) { c.fillStyle = bl(x, y, 0.2); c.fillRect(x - w / 2, y - w / 2, w, w); }
-  }
-}
-
-function laDraw(c, st, p, th, W, H, mem) {
-  const now = st.now, L = laLayout(W, H, p), { tn, k } = L, red = reduced(p), part = p.area === "lamp", kind = p.kind === "old" || p.kind === "arc" ? p.kind : "cap";
-  const pow = clamp(laNum(p.bright, 100) / 100, 0, 2), own = p.hue === "own" ? (/^#[0-9a-f]{6}$/i.test(p.color ?? "") ? p.color : th.accent) : null, vv = own ? vivid(own) : null;
-  const lum = vv ? (rgb(vv)[0] * 0.3 + rgb(vv)[1] * 0.59 + rgb(vv)[2] * 0.11) / 255 : 1;                 // тёмный свой цвет осветляется: иначе свет не виден
-  const lamp = vv ? mix(vv, "#ffffff", Math.max(0, 0.42 - lum) * 0.9) : LA_HUES[p.hue] ?? LA_HUES.warm, cold = p.cold === "lamp" ? mix(lamp, "#8a94a8", 0.45) : LA_COLD[p.cold] ?? LA_COLD.blue;
-  const g = { L, p, tn, lamp, cold, pow, kind, R2: (54 * k * (0.45 + 0.55 * L.z) * Math.sqrt(0.3 + 0.7 * pow)) ** 2, part, ground: p.floor !== "no" };
-  g.pal = laPal(g, p);
-  const ev = laEvents(now, p); ev.lamp = red ? (ev.lamp > 0.5 ? 1 : 0.4) : ev.lamp;
-
-  // рамка и частота: весь экран — по просьбе пользователя; «только у фонаря» — неподвижное небо вокруг рамки
-  let rect = [0, 0, W, H], fps = p.$share < 1 ? LA_FPS.find(([px]) => W * H * p.$share <= px)[1] : W * H > 80000 ? 5 : 10;
-  if (part) {
-    const w = Math.min(W, tn ? 256 : 176), x0 = clamp(Math.round((L.cx + (kind === "arc" ? 8 * k : 0) - w / 2) / 16) * 16, 0, W - w), h = Math.min(H, tn ? 288 : 208);
-    g.rect = [x0, 0, w, h]; const blink = ev.lamp !== mem.laLamp && mem.laLamp !== undefined || ev.lamp < 1;
-    if (!blink) { rect = g.rect; fps = Math.min(15, LA_FPS.find(([px]) => w * h <= px)[1]); }                          // моргает — уходит весь экран: меняется и свет на снегу; 15, а не 20 — чтобы переход к 10 не был заметен
-  } else g.rect = rect;
-  mem.laLamp = ev.lamp;
-  const want = laNum(p.fps, 0) || fps, rate = lvFpsOf(p, want);
-
-  // статика: два состояния — «ночь» и «горит»; кадр — их смесь
-  const lv = Math.round(ev.lamp * (tn ? 5 : 8)) / (tn ? 5 : 8), can = typeof OffscreenCanvas !== "undefined";
-  if (can) {
-    const key = [W, H, tn, lamp, cold, pow, kind, p.size, p.place, p.floor, p.tone, p.fpower, p.haze, p.bank].join();
-    if (mem.laKey !== key) {
-      mem.laKey = key; mem.laCv = [0, 1, 2, 3, 4, 5].map(() => new OffscreenCanvas(W, H));
-      laBack(mem.laCv[0], g, p, false); laBack(mem.laCv[1], g, p, true);
-            laPost(mem.laCv[4].getContext("2d"), g, "dim"); laVeil(mem.laCv[5], g);
-      for (const i of [2, 3]) {
-        const o = mem.laCv[i].getContext("2d"); laPost(o, g, i === 3);
-        if (g.ground) {                                                    // у подножия намело: снег закрывает низ столба горкой, а не по линейке
-          const x0 = L.cx + (kind === "arc" ? 37 * L.s : 0), y0 = laCrest(L, x0) - 1.2 * k; o.globalCompositeOperation = "destination-out"; o.beginPath(); o.moveTo(x0 - 30 * k, H + 9); for (let u = -30; u <= 30; u++) o.lineTo(x0 + u * k, y0 + u * u * 0.16 * k + (u > 0 ? 0.8 * k : 0)); o.lineTo(x0 + 30 * k, H + 9); o.closePath(); o.fill(); o.globalCompositeOperation = "source-over";
-        }
-      }
-    }
-  }
-  const two = (i) => { c.drawImage(mem.laCv[i], 0, 0); if (lv > 0) { c.save(); c.globalAlpha = lv; c.drawImage(mem.laCv[i + 1], 0, 0); c.restore(); } };
-  c.save();
-  if (can) two(0);
-  else {                                                                  // без холстов (тесты): ровная заливка тех же форм
-    c.fillStyle = "#000000"; c.fillRect(0, 0, W, H);
-    if (g.ground) { c.fillStyle = exact565(mix(mix("#000000", cold, 0.4), lamp, 0.3 * lv)); c.beginPath(); c.moveTo(0, H); for (let x = 0; x <= W; x += 8) c.lineTo(x, laCrest(L, x, 0)); c.lineTo(W, H); c.closePath(); c.fill(); }
-  }
-  c.beginPath(); c.rect(...g.rect); c.clip();
-  const snow = laSnow(g, mem, now, ev, rate);
-  laStroke(c, g, snow, 0);
-  c.restore(); c.save();
-  if (can) { two(2); if (lv > 0 && lv < 1) { c.save(); c.globalAlpha = Math.min(1, 3.6 * lv * (1 - lv)); c.drawImage(mem.laCv[4], 0, 0); c.restore(); } } else laPost(c, g, lv > 0.5);
-  laCap(c, g, ev.cap, lv * Math.min(1, pow));
-  c.beginPath(); c.rect(...g.rect); c.clip();
-  if (!part) laSpin(c, g, now, ev, rate);
-  laDrop(c, g, ev, p);
-  if (can && !tn && !part && ev.squall > 0) { c.save(); c.globalCompositeOperation = "screen"; c.globalAlpha = ev.squall * (0.25 + 0.75 * lv); c.drawImage(mem.laCv[5], 0, 0); c.restore(); }
-  laStroke(c, g, snow, 1);
-  if (!part) laBokeh(c, g, now, ev, p);
-  c.restore();
-  return lvRet(1000 / rate, { until: Infinity, fps: rate, rect, steady: true });
-}
-
-// ---------- заставка «Фонарь: окраина» ----------
-// Чёрная ночь на краю посёлка: одна лампа на старом столбе вырывает из темноты снег, ель и забор, а снег идёт везде.
-// «Окраина»: одинокий фонарь на деревянном столбе. Мир — настоящий, в метрах: X вправо, Y вверх, Z от зрителя. Камера — высота hc, горизонт hy,
-// фокус f. Поэтому свет, тени, снег и параллакс согласованы сами, а приближение — это просто фокус.
-//  предмет     — лампа под колпаком: самое светлое в кадре; второе — снег, который она вырывает из темноты
-//  свет        — одна точка L; по ней считаются снег на земле, тени, ель, забор, дом и каждая снежинка
-//  поверхность — сугробы с тропинкой; в темноте видны холодным ночным светом
-//  состояния   — горит, моргает, просела, погасла и разгорается (натриевая: из тёмно-оранжевого); штиль и порыв
-// Статика — холсты в mem: ночь (мир без лампы), земля в свете лампы для пяти положений лампы, предметы в свете лампы.
-// Кадр = ночь + (земля + предметы) × цвет лампы сейчас. Сила и цвет света поэтому непрерывны и ничего не стоят.
-const LB_HUES = { warm: "#ffc87e", sodium: "#ff9a34", white: "#fff0da", cold: "#bfe6f5" };
-const LB_EMBER = "#ff4a08", LB_COLD = "#8fb2f0", LB_SWAY = 5, LB_NB = 6;
-const LB_FPS = [[39400, 20], [53100, 15], [80500, 10], [Infinity, 5]];
-const lbPct = (v, d = 100) => (Number.isFinite(+v) ? +v : d) / 100;
-const lbSm = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
-const lbH = (a, b) => hash01(Math.imul(a | 0, 7919) + Math.imul(b | 0, 104729));
-
-/** Камера и предметы: у квадрата и у широкого экрана — свои. */
-function lbLayout(W, H, p) {
-  const wide = W > H * 1.2, tall = H > W * 1.2, k = Math.min(W, H) / 240, tn = Math.min(W, H) >= 320, close = wide && p.place === "close";
-  const z = Math.max(0.5, Math.min(2.5, lbPct(p.size)));
-  let cx, hy, f;                                                       // где на экране X = 0 (лампа), горизонт, фокус
-  if (close) [cx, hy, f] = [W * 0.5, H * 0.46, H * 1.5];
-  else if (wide) [cx, hy, f] = [W * 0.54, H * 0.47, H * 1.22];
-  else if (tall) [cx, hy, f] = [W * 0.56, H * 0.5, W * 1.22];
-  else [cx, hy, f] = [W * 0.575, H * 0.47, H * 1.21];
-  const hc = 2.6, lamp = [0, 5.02, 12];                                // лампа, как она нарисована
-  const ly = hy - ((lamp[1] - hc) * f) / lamp[2], ay = ly + (hy - ly) * 0.14;
-  const L = { W, H, k, tn, wide, tall, z, hc, f: f * z, cx, hy: ay + (hy - ay) * z, lamp };
-  L.light = [0.7, 4.75, 13];                                           // откуда считаются тени: чуть за столбом — тени ложатся к зрителю
-  L.pole = { x: 0.98, z: 12, h: 6.1, r: 0.125 };
-  L.fence = { a: [1.75, 11], b: [8.2, 6.3], h: 1.35, pitch: 0.31, w: 0.19 };
-  L.house = { x: wide ? 4.3 : 3.35, z: 17, w: 5.4, wall: 2.5, peak: 4.35 };
-  L.trees = [];
-  if (p.spruce !== "no") {
-    const main = wide ? { x: -4.15, z: 10.6, h: 5.5, r: 1.95, s: 11 } : { x: -2.75, z: 10.4, h: 5.2, r: 1.75, s: 11 };
-    if (p.spruce === "wood" || p.spruce === undefined) L.trees.push({ x: wide ? -8.1 : -6.4, z: 15.5, h: 6.4, r: 2.2, s: 47 }, { x: -11.6, z: 12.5, h: 5.6, r: 2, s: 83 }, { x: 11.8, z: 15, h: 7, r: 2.3, s: 61 });
-    L.trees.push({ x: 2.15, z: 14.6, h: 1.75, r: 0.72, s: 29 }, main);
-    L.main = main;
-  }
-  const b = close || !wide ? [0.14, 0.08, 0.72, 0.8] : [0.32, 0.05, 0.43, 0.8];   // «снег только у фонаря»
-  L.box = [Math.round((W * b[0]) / 16) * 16, Math.round((H * b[1]) / 16) * 16, Math.round((W * b[2]) / 16) * 16, Math.round((H * b[3]) / 16) * 16];
-  return L;
-}
-const lbX = (L, x, z) => L.cx + (x * L.f) / z, lbY = (L, y, z) => L.hy - ((y - L.hc) * L.f) / z;
-
-// ---------- события: всё из номера промежутка ----------
-/** Лампа в момент now: lv — сила 0…1, ember — насколько она ещё тёмно-оранжевая, eye — насколько глаз привык к темноте. */
-function lbLamp(p, now, slow) {
-  const ev = lbPct(p.events);
-  if (!(ev > 0) || p.blink === "no") return { lv: 1, ember: 0, eye: 0 };
-  const P = 30000 / ev, n = Math.floor(now / P), h = lbH(n, 1), out = p.blink === "soft" ? 2 : 0.72, q = p.blink === "soft" ? 0.55 : 0.46;
-  const t = now - n * P - P * (0.06 + 0.2 * lbH(n, 2));
-  if (t < 0 || h > 0.94) return { lv: 1, ember: 0, eye: 0 };
-  const key = (a) => { for (let i = 1; i < a.length; i++) if (t < a[i][0]) return a[i - 1][1] + (a[i][1] - a[i - 1][1]) * lbSm(a[i - 1][0], a[i][0], t); return a[a.length - 1][1]; };
-  if (h < q) {                                                         // дрожит контакт: два-три провала, не чаще трёх в секунду
-    const s = slow ? 1.5 : 1, a = [[0, 1], [70, 0.28], [190, 0.28], [280, 0.92], [430, 0.92], [510, 0.12], [690, 0.12], [800, 1]];
-    if (lbH(n, 3) > 0.5) a.push([1500, 1], [1580, 0.4], [1720, 0.4], [1850, 1]);
-    const v = key(a.map(([x, y]) => [x * s, y])); return { lv: v, ember: 0, eye: 0.3 * (1 - v) };
-  }
-  if (h < out || lbH(n - 1, 1) >= out) {                                  // гаснет не два раза подряд
-                                                          // просело напряжение: тусклее и теплее
-    const v = key([[0, 1], [350, 0.46], [2600, 0.5], [3600, 1]]);
-    return { lv: v * (1 - 0.1 * (1 - v) * Math.sin(t / 130)), ember: (1 - v) * 0.5, eye: 0.45 * (1 - v) };
-  }
-  // погасла: темнота, вспышка зажигания, долгий разогрев
-  const s = Math.min(1, (P * 0.55) / 15000), dark = 3600 * s, warm = 10500 * s;
-  if (t < 900) return { lv: key([[0, 1], [90, 0.3], [240, 0.3], [360, 0.8], [520, 0.8], [760, 0]]), ember: t > 520 ? lbSm(520, 760, t) : 0, eye: t > 520 ? 0.3 * lbSm(520, 760, t) : 0 };
-  const u = (t - 900 - dark) / warm;
-  if (u < 0) return { lv: 0, ember: 1, eye: 0.3 + 0.7 * lbSm(0, 1700 * s, t - 900) };
-  if (u >= 1) return { lv: 1, ember: 0, eye: 0 };
-  return { lv: 0.16 * lbSm(0, 0.03, u) + 0.84 * lbSm(0.04, 1, u) ** 1.25, ember: 1 - lbSm(0.12, 0.8, u), eye: 1 - lbSm(0.05, 0.7, u) };
-}
-
-/** Порывы: gust(t) — {v, d}: скорость ветра, м/с, и путь, м, от начала таблицы. Путь — интеграл в замкнутом виде. */
-function lbWind(p, now, back) {
-  const ev = lbPct(p.events), on = ev > 0 && p.gusts !== false, w = lbPct(p.wind), P = 24000 / (ev || 1), n1 = Math.floor(now / P), n0 = on ? Math.max(n1 - 400, Math.floor((now - back) / P)) : n1, G = [];
-  let sum = 0;
-  for (let n = n0; on && n <= n1 + 1; n++) {
-    const force = lbH(n, 11), calm = force < 0.3, D = Math.min(6500 + 2500 * lbH(n, 12), P * 0.92), v = calm ? 0 : (1.1 + 1.5 * force) * w * (lbH(n, 13) > 0.8 ? -1 : 1);
-    const g = { n, t: n * P + (P - D) * lbH(n, 14), D, v, sum };        // два горба: удар и отголосок
-    G.push(g); sum += (v * (0.62 * D * 0.5 + 0.55 * 0.5 * D * 0.5)) / 1000;
-  }
-  const B = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u - Math.sin(2 * Math.PI * u) / (2 * Math.PI)), b = (u) => (u <= 0 || u >= 1 ? 0 : (1 - Math.cos(2 * Math.PI * u)) / 2);
-  const T = now - (now % 600000), A = [[0.1, 11300, 0.4], [0.07, 4700, 2.1], [0.05, 27100, 4]];
-  return {
-    list: G, P, at(t) {
-      let v = 0.07 * w, d = (0.07 * w * (t - T)) / 1000;
-      for (const [a, per, ph] of A) { const o = (2 * Math.PI) / per, x = ((t % per) * o) + ph; v += a * w * Math.cos(x); d += (a * w * Math.sin(x)) / o / 1000; }
-      const g = G[Math.max(0, Math.min(G.length - 1, Math.floor(t / P) - n0))];
-      if (g) {
-        const u1 = (t - g.t) / (0.62 * g.D), u2 = (t - g.t - 0.5 * g.D) / (0.5 * g.D);
-        v += g.v * (b(u1) + 0.55 * b(u2)); d += g.sum + (g.v * (0.62 * g.D * 0.5 * B(u1) + 0.55 * 0.5 * g.D * 0.5 * B(u2))) / 1000;
-        return { v, d, g };
-      }
-      return { v, d, g: null };
-    },
-  };
-}
-/** Качание лампы −1…1: постоянная дрожь и раскачка порывом. */
-function lbSwing(p, now, wind) {
-  const s = lbPct(p.sway), g = wind.at(now).g, a = 0.1 * Math.sin(((now % 5300) / 5300) * 2 * Math.PI);
-  if (!g || !g.v) return a * s;
-  const u = (now - g.t) / Math.min(g.D * 1.25, (g.n + 1) * wind.P - g.t), e = u <= 0 || u >= 1 ? 0 : lbSm(0, 0.25, u) * (1 - lbSm(0.5, 1, u));
-  return Math.max(-1, Math.min(1, (a + e * Math.min(1.1, Math.abs(g.v) / 2.2) * (0.35 * Math.sign(g.v) + 0.75 * Math.sin(((now - g.t) / 2300) * 2 * Math.PI))) * s));
-}
-/** Окно: 0…1. */
-function lbPaneOn(p, now) {
-  if (p.pane === "on") return 1;
-  if (p.pane !== "auto") return 0;
-  const ev = lbPct(p.events);
-  if (!(ev > 0)) return 1;
-  const P = 41000 / ev, n = Math.floor(now / P), on = (m) => (lbH(m, 21) < 0.55 ? 1 : 0), t = now - n * P - P * 0.5 * lbH(n, 22), a = on(n - 1), b = on(n);
-  return t <= 0 ? a : t >= 260 ? b : a + (b - a) * (t / 260);
-}
-/** Снег срывается с лапы: чаще от порыва. → {t — мс от начала, n} или null. */
-function lbShed(p, now, wind) {
-  if (p.shed === false || !(lbPct(p.events) > 0)) return null;
-  const P = 24000 / lbPct(p.events), n = Math.floor(now / P);
-  for (const m of [n, n - 1]) {
-    const g = wind.list.find((x) => x.n === m); if (lbH(m, 31) > (g && g.v ? 0.75 : 0.3)) continue;
-    const t0 = g && g.v ? g.t + g.D * 0.3 : m * P + P * 0.6 * lbH(m, 32), t = now - t0;
-    if (t >= 0 && t < 4200) return { t, n: m };
-  }
-  return null;
-}
-
-// ---------- земля ----------
-const lbTab = new Float32Array(4096).map((_, i) => hash01(i * 31 + 7));
-function lbNoise(x, z) {
-  const ix = Math.floor(x), iz = Math.floor(z), u = x - ix, v = z - iz, s = u * u * (3 - 2 * u), t = v * v * (3 - 2 * v), a = ix * 57 + iz * 1301;
-  const p = lbTab[a & 4095], q = lbTab[(a + 57) & 4095], r = lbTab[(a + 1301) & 4095], w = lbTab[(a + 1358) & 4095];
-  return p + (q - p) * s + (r - p) * t + (p - q - r + w) * s * t;
-}
-const lbPath = (z) => -0.9 + 1.25 * Math.sin((z - 5.2) * 0.36) - 0.03 * (z - 12) ** 2 * (z > 12 ? 1 : 0);
-/** Высота снега, м. */
-function lbSnowH(L, x, z, trail) {
-  const far = 1 - lbSm(16, 30, z);
-  let h = 0.42 * lbNoise(x * 0.42 + 9, z * 0.42) + far * (0.13 * lbNoise(x * 1.5, z * 1.3 + 40) + 0.028 * lbNoise(x * 5.5, z * 4.6));
-  const F = L.fence, u = (x - F.a[0]) / (F.b[0] - F.a[0]);
-  if (u > -0.1) { const d = z - (F.a[1] + (F.b[1] - F.a[1]) * u); h += 0.34 * Math.exp(-((d + 0.25) ** 2) / 0.35) * lbSm(-0.1, 0.15, u); }   // намело у забора
-  h += 0.22 * Math.exp(-((x - L.pole.x) ** 2 + (z - L.pole.z) ** 2) / 0.3);
-  if (trail) {                                                         // тропинка: канавка и цепочка следов
-    const dx = x - lbPath(z), w = Math.exp(-(dx * dx) / 0.14), st = z / 0.62, i = Math.round(st), sx = dx - (i & 1 ? 0.17 : -0.17), sz = (st - i) * 0.62;
-    h += -0.17 * w + 0.07 * Math.exp(-((Math.abs(dx) - 0.62) ** 2) / 0.03) - 0.15 * far * Math.exp(-(sx * sx) / 0.012 - (sz * sz) / 0.035);
-  }
-  return h;
-}
-/** Доля света лампы в точке земли (x, z): тени столба, забора, елей, дома. */
-function lbShade(L, lx, ly, lz, x, z, w, sw) {
-  const dx = lx - x, dz = lz - z, len2 = dx * dx + dz * dz, len = Math.sqrt(len2);
-  let s = 1;
-  { const P = L.pole, lx = L.light[0] + 0.13 * sw, dx = lx - x, t = ((P.x - x) * dx + (P.z - z) * dz) / len2;   // столб: лампа к нему вплотную, поэтому его тень от качания ходит меньше
-    if (t > 0.02 && t < 1) { const ex = P.x - lx, ez = P.z - lz, d = Math.abs((x - P.x) * ez - (z - P.z) * ex) / Math.hypot(ex, ez), q = len * t, r = P.r * (1 + 0.16 * q), e = 0.02 + 0.03 * q; s *= 1 - 0.92 * (1 - lbSm(r - e, r + e, d)); } }
-  if (L.hasFence) {                                                    // для забора источник отодвинут назад: тени досок ложатся веером к зрителю
-    const F = L.fence, ex = F.b[0] - F.a[0], ez = F.b[1] - F.a[1], dx = lx + 1.3 - x, dz = lz + 2.6 - z, len = Math.hypot(dx, dz), det = dx * ez - dz * ex;
-    if (Math.abs(det) > 1e-6) {
-      const t = ((F.a[0] - x) * ez - (F.a[1] - z) * ex) / det, u = ((F.a[0] - x) * dz - (F.a[1] - z) * dx) / det;
-      if (t > 0 && t < 1 && u > 0 && u < 1) {
-        const m = u * F.len, h = t * ly * 0.36, q = m / F.pitch, i = Math.floor(q), c = Math.abs(q - i - 0.5) * F.pitch, top = F.h * (0.93 + 0.12 * lbH(i, 5)), e = 0.012 + 0.03 * t * len * 0.12;
-        const board = 1 - lbSm(F.w / 2 - e, F.w / 2 + e, c), rail = 0.8 * (1 - lbSm(0.03, 0.08, Math.abs(h - 1.02)));
-        s *= 1 - 0.9 * Math.max(board * (1 - lbSm(top - 0.06, top + 0.03, h)), Math.min(1, rail));
-      }
-    }
-  }
-  for (const T of L.trees) {
-    const t = ((T.x - x) * dx + (T.z - z) * dz) / len2;
-    if (t < -0.3 || t > 1.1) continue;
-    const d = Math.abs((T.x - x) * dz - (T.z - z) * dx) / len;
-    if (d > T.r * 1.1 || t * ly - 2 > T.h) continue;
-    let c = 0;
-    for (let i = -2; i <= 2; i++) {
-      const q = t + (i * T.r * 0.34) / len;
-      if (q <= 0 || q >= 1) continue;
-      const h = q * ly, r = T.r * Math.max(0, 1 - h / T.h) ** 0.85 * (0.72 + 0.5 * lbNoise(h * 3.4 + T.s, (Math.atan2(x - T.x, z - T.z) * 3 + i) * 1.7)), dist = Math.hypot(d, i * T.r * 0.34);
-      c = Math.max(c, 1 - lbSm(r * 0.8 - 0.03, r * 1.04 + 0.03, dist));
-    }
-    s *= 1 - 0.93 * c;
-  }
-  return 1 - (1 - s) * w;
-}
-/** Геометрия земли в пикселях: точка, нормаль — от положения лампы не зависит. */
-function lbGeo(L, trail) {
-  const { W, H } = L, y0 = Math.max(0, Math.ceil(L.hy + 2)), h = Math.max(0, H - y0), n = W * h;
-  const X = new Float32Array(n), Z = new Float32Array(h), NX = new Float32Array(n), NZ = new Float32Array(n), T = new Float32Array(W * (h + 1)), ZZ = new Float32Array(h + 1);
-  for (let j = 0; j <= h; j++) {
-    const z = ZZ[j] = (L.hc * L.f) / (y0 + j + 0.5 - L.hy);
-    for (let i = 0; i < W; i++) T[j * W + i] = z > 60 ? 0 : lbSnowH(L, ((i - L.cx) * z) / L.f, z, trail);
-  }
-  for (let j = 0; j < h; j++) {
-    const z = Z[j] = ZZ[j], px = L.f / z, dz = Math.max(0.012, z - ZZ[j + 1]);
-    for (let i = 0; i < W; i++) {
-      const a = j * W + i, b = i < W - 1 ? 1 : 0, c = i > 0 ? 1 : 0;
-      X[a] = ((i - L.cx) * z) / L.f; NX[a] = ((T[a - c] - T[a + b]) * px) / (b + c || 1); NZ[a] = (T[a + W] - T[a]) / dz;
-    }
-  }
-  return { y0, h, X, Z, NX, NZ };
-}
-const lbLum = (e) => (1 - Math.exp(-2.1 * e)) ** 0.95;                // свет → яркость на экране
-const LB_BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 16);
-/** Земля и воздух в свете лампы; sw — положение лампы −1…1. TN: плавный спад рассыпан узором 4×4 (колец и розовых полос
- *  от округления до 555 нет) либо, по настройке, плоские ступени — их границы идут по рельефу. */
-function lbGround(L, G, sw, power, shadow, air, flat) {
-  const { W, H, tn } = L, cv = new OffscreenCanvas(W, H), c = cv.getContext("2d"), im = c.createImageData(W, H), D = im.data, N = 7;
-  const lx = L.light[0] + 0.42 * sw, ly = L.light[1], lz = L.light[2], put = (o, v, x, y) => {
-    if (tn && v > 0) v += (LB_BAYER[(y & 3) * 4 + (x & 3)] - 0.35) / 30;
-    D[o] = D[o + 1] = D[o + 2] = Math.max(0, Math.min(255, v * 255)); D[o + 3] = 255;
-  };
-  // свечение снежной взвеси под колпаком: купол, вверх почти не идёт
-  const gx = lbX(L, 0.15 * sw, L.lamp[2]), gy = lbY(L, L.lamp[1], L.lamp[2]), gs = L.f / L.lamp[2], R = 4.6;
-  const haze = (x, y) => {
-    const dx = (x + 0.5 - gx) / gs, dy = (y + 0.5 - gy) / gs, d = Math.sqrt(dx * dx + dy * dy * (dy > 0 ? 0.8 : 1.3)); if (d > R) return 0;
-    const up = dy < 0 ? 1 - 0.7 * lbSm(0, 0.8, -dy / (d + 0.05)) : 1; return ((tn ? 0.62 : 0.32) / (1 + (d / 0.42) ** 1.7) + 0.035) * (1 - d / R) ** 1.5 * up * air;
-  };
-  for (let y = 0; y < Math.min(H, G.y0); y++) for (let x = 0; x < W; x++) put((y * W + x) * 4, haze(x, y), x, y);
-  for (let j = 0; j < G.h; j++) {
-    const z = G.Z[j], dz = lz - z;
-    for (let i = 0; i < W; i++) {
-      const a = j * W + i, x = G.X[a], dx = lx - x, r2 = dx * dx + dz * dz, d2 = r2 + ly * ly;
-      let v = 0;
-      if (r2 < 144) {
-        const nx = G.NX[a], nz = G.NZ[a], cs = (nx * dx + ly + nz * dz) / Math.sqrt(d2 * (1 + nx * nx + nz * nz));
-        const E = ((Math.max(0, cs * 0.94 + 0.06) * 34) / d2) * lbSm(12, 2, Math.sqrt(r2));   // край колпака: дальше круга света — чернота
-        v = E > 0.002 ? lbLum(E * power * (0.05 + 0.95 * lbShade(L, lx, ly, lz, x, z, shadow, sw))) : 0;
-      }
-      if (tn && flat) { const g = v * N + (lbNoise(x * 9, z * 9) - 0.5) * 0.3; v = g < 0.5 ? 0 : Math.round(g) / N; }
-      else if (!tn) v *= 0.97 + 0.06 * lbTab[(a * 7) & 4095];
-      v += haze(i, j + G.y0) * (1 - v);
-      const o = ((j + G.y0) * W + i) * 4;
-      if (tn && flat) { D[o] = D[o + 1] = D[o + 2] = v * 255; D[o + 3] = 255; } else put(o, v, i, j);
-    }
-  }
-  c.putImageData(im, 0, 0);
-  return cv;
-}
-
-// ---------- предметы: одна функция на ночь и на свет лампы ----------
-/** Краска: цвет поверхности × свет. В ночи — холодный ровный свет сверху. */
-function lbInk(night, tn) {
-  return (rgbv, e, up = 0.5) => {
-    const v = night ? 0.2 + 0.2 * up : Math.min(1, Math.max(0, e)), m = night ? [0.66, 0.8, 1.3] : [1, 1, 1];
-    return `rgb(${rgbv.map((x, i) => Math.round(Math.min(255, x * v * m[i]))).join(",")})`;
-  };
-}
-const LB_SNOW = [255, 255, 255], LB_NEEDLE = [74, 104, 74], LB_WOOD = [176, 150, 124];
-function lbQuad(c, col, q) { c.fillStyle = col; c.beginPath(); q.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); c.fill(); }
-
-/** Ель: ветви в объёме — высота, азимут, длина; дальние раньше ближних. Свет падает на лапы со стороны лампы. */
-function lbSpruce(c, L, T, ink, night, power, snowy) {
-  const s = L.f / T.z, rnd = (i) => lbH(T.s * 1000 + i, 77), bx = lbX(L, T.x, T.z), by = lbY(L, 0, T.z) + s * 0.1, top = by - T.h * s;
-  if (bx < -T.r * s * 1.3 || bx > L.W + T.r * s * 1.3) return;
-  const ax = L.light[0] - T.x, az = L.light[2] - T.z, al = Math.hypot(ax, az), E0 = power * Math.min(1.5, 58 / (al * al + 16));
-  const B = [], tiers = Math.max(9, Math.round(Math.min(34, (T.h * s) / (4.3 * L.k))));
-  for (let i = 0; i < tiers; i++) {
-    const t = (i + 0.5) / tiers, h = T.h * (0.05 + 0.93 * t ** 0.92), R = T.r * (1 - h / T.h) ** 0.82 + 0.05, n = Math.max(4, Math.round(11 - 6 * t));
-    for (let j = 0; j < n; j++) {
-      const r = rnd(i * 40 + j), q = rnd(i * 40 + j + 5000), a = ((j + r * 0.8 + (i % 2) * 0.5) / n) * Math.PI * 2;
-      B.push({ h: h + (q - 0.5) * 0.16, a, R: R * (0.66 + 0.5 * r), r, q, d: Math.sin(a) });
-    }
-  }
-  B.sort((m, n) => n.d * n.R - m.d * m.R || n.h - m.h);
-  c.lineCap = "round"; c.lineJoin = "round";
-  // тёмная сердцевина — чтобы сквозь ель не светил снег
-  c.fillStyle = night ? "rgb(7,10,16)" : "rgb(3,4,3)"; c.beginPath(); c.moveTo(bx, top + s * 0.25);
-  for (let i = 1; i <= 14; i++) c.lineTo(bx + s * T.r * (i / 14) ** 0.85 * (i % 2 ? 0.8 : 0.52), top + (by - top) * (0.04 + 0.9 * (i / 14)));
-  for (let i = 14; i >= 1; i--) c.lineTo(bx - s * T.r * (i / 14) ** 0.85 * (i % 2 ? 0.52 : 0.8), top + (by - top) * (0.04 + 0.9 * (i / 14)));
-  c.closePath(); c.fill();
-
-  // лапа: ось и боковые веточки веером; у каждой свисает хвоя и лежит снег
-  const twig = (x0, y0, x1, y1, sag, w, lit, seed, inner) => {
-    const low = by + s * (0.02 + 0.2 * lbNoise(x1 / (9 * L.k) + T.s, 3)); y0 = Math.min(y0, low); y1 = Math.min(y1, low);
-    const len = Math.hypot(x1 - x0, y1 - y0), pt = (t) => [x0 + (x1 - x0) * t, y0 + (y1 - y0) * t + sag * 4 * t * (1 - t)];
-    const nn = Math.max(2, Math.round(len / (1.5 * L.k)));
-    c.strokeStyle = ink(LB_NEEDLE, lit * (0.4 + 0.35 * lbH(seed, 2)), 0.1); c.lineWidth = Math.max(1, 0.03 * s); c.beginPath();
-    for (let i = 0; i < nn; i++) { const t = inner + ((1.04 - inner) * i) / nn, [x, y] = pt(t), l = s * (0.07 + 0.12 * lbH(seed + i, 3)); c.moveTo(x, y); c.lineTo(x + (lbH(seed + i, 9) - 0.5) * l * 0.9 + Math.sign(x1 - x0) * l * 0.35, Math.min(low, y + l)); }
-    c.stroke();
-    if (!snowy) return;
-    const ns = Math.max(1, Math.round(len / (2 * L.k)));
-    for (let pass = 0; pass < 2; pass++) {
-      c.fillStyle = ink(LB_SNOW, pass ? lit * (0.8 + 0.35 * lbH(seed, 5)) : lit * 0.36, pass ? 0.45 + 0.5 * lbH(seed, 5) : 0); c.beginPath();
-      for (let i = 0; i < ns; i++) {
-        const t = inner + ((1 - inner) * (i + 0.5)) / ns, g = lbH(seed + i, 4); if (g < 0.3) continue;
-        const [x, y] = pt(t), ww = w * (0.5 + 0.75 * g), hh = ww * (0.5 + 0.25 * lbH(seed + i, 6)), yy = y - hh * 0.6 + (pass ? 0 : hh * 0.55);
-        c.moveTo(x + ww, yy); c.ellipse(x, yy, ww, hh, 0, 0, Math.PI * 2);
-      }
-      c.fill();
-    }
-  };
-  B.forEach((b, j) => {
-    const cs = Math.cos(b.a), sn = Math.sin(b.a), face = (cs * ax + sn * az) / al, dn = 0.2 + 0.2 * (1 - b.h / T.h) + 0.16 * b.q, P = (r, a) => [bx + Math.cos(a) * r * s, by - b.h * s + r * s * dn - Math.sin(a) * r * s * 0.2];
-    const under = 0.62 + 0.38 * lbSm(0.1, 1, b.h / T.h), lit = E0 * (0.03 + 0.97 * lbSm(-0.2, 0.75, face)) * under * (sn > 0.5 ? 0.6 : 1), seed = j * 97 + T.s * 5003, w = s * 0.085 * (0.75 + 0.5 * b.r);
-    const [x0, y0] = P(b.R * 0.1, b.a), [x1, y1] = P(b.R, b.a), sag = -b.R * s * 0.06;
-    for (const [t, da, l] of [[0.4, 0.62, 0.42], [0.45, -0.62, 0.42], [0.68, 0.5, 0.28], [0.7, -0.5, 0.28]]) {
-      if (b.R * s < 7 * L.k && l < 0.4) continue;
-      const [u, v] = P(b.R * t, b.a), ex = Math.cos(b.a + da) * b.R * l * s, ey = (dn - Math.sin(b.a + da) * 0.2) * b.R * l * s;
-      twig(u, v, u + ex, v + ey, 0, w * 0.8, lit * (0.7 + 0.4 * lbH(seed, t * 100)), seed + t * 1000, 0.1);
-    }
-    twig(x0, y0, x1, y1, sag, w, lit, seed, 0.25);
-  });
-  const tip = ink(LB_SNOW, E0 * 0.5, 0.6); c.strokeStyle = tip; c.lineWidth = Math.max(1.2, 0.05 * s); c.beginPath(); c.moveTo(bx, top + s * 0.3); c.lineTo(bx + s * 0.02, top + s * 0.08); c.stroke();
-}
-
-function lbHouse(c, L, ink, power, night, snowy) {
-  const h = L.house, X = (x) => lbX(L, x, h.z), Y = (y) => lbY(L, y, h.z), s = L.f / h.z, e = (x, y) => power * 13 / ((x - L.light[0]) ** 2 + 16 + (y - L.light[1]) ** 2);
-  const x1 = h.x + h.w, mid = h.x + h.w / 2;
-  if (X(h.x) > L.W + 4) return;
-  // сруб: брёвна горизонтальными полосами, свет слабеет вправо
-  c.save(); c.beginPath(); c.moveTo(X(h.x), Y(0)); c.lineTo(X(h.x), Y(h.wall)); c.lineTo(X(mid), Y(h.peak)); c.lineTo(X(x1), Y(h.wall)); c.lineTo(X(x1), Y(0)); c.closePath(); c.clip();
-  for (let i = 0; i < 18; i++) for (let j = 0; j < 24; j++) {
-    const y = (i * h.peak) / 18, x = h.x + (j * h.w) / 24, v = e(x, y) * (i % 2 ? 0.6 : 0.42) * (0.8 + 0.4 * lbH(i, 6));
-    c.fillStyle = ink(LB_WOOD, v, 0.1); c.fillRect(X(x) - 0.5, Y(y + h.peak / 18), (h.w / 24) * s + 1, (h.peak / 18) * s + 1);
-  }
-  c.restore();
-  // крыша: толстый снег; левый скат — к лампе
-  const o = 0.4, th = snowy ? 0.36 : 0.1, dr = (h.peak - h.wall) / (h.w / 2), slope = (a, b, lit) => {
-    const ya = h.wall - o * dr, n = 9;
-    for (let i = 0; i < n; i++) {
-      const t0 = i / n, t1 = (i + 1) / n, xa = a + (b - a) * t0, xb = a + (b - a) * t1, y0 = ya + (h.peak - ya) * t0, y1 = ya + (h.peak - ya) * t1, w = (t) => th * (0.75 + 0.3 * Math.sin(t * 5 + 1) + (t < 0.05 ? -0.15 : 0));
-      lbQuad(c, ink(snowy ? LB_SNOW : LB_WOOD, e(xa, y0) * lit, 0.9), [[X(xa), Y(y0)], [X(xa), Y(y0 + w(t0))], [X(xb) + 0.6 * Math.sign(b - a), Y(y1 + w(t1))], [X(xb) + 0.6 * Math.sign(b - a), Y(y1)]]);
-      lbQuad(c, night ? "rgb(8,10,16)" : "rgb(4,3,2)", [[X(xa), Y(y0)], [X(xb) + 0.6, Y(y1)], [X(xb) + 0.6, Y(y1 - 0.13)], [X(xa), Y(y0 - 0.13)]]);
-    }
-  };
-  // труба
-  const cx = mid + 0.9, ct = h.peak + 0.45; c.fillStyle = ink([150, 96, 78], e(cx, ct) * 0.6, 0.3); c.fillRect(X(cx), Y(ct), 0.5 * s, 1.2 * s);
-  c.fillStyle = ink(LB_SNOW, e(cx, ct) * 1.2, 1); c.fillRect(X(cx) - 1, Y(ct + 0.16), 0.5 * s + 2, Math.max(2, 0.18 * s));
-  slope(x1 + o, mid, 0.28); slope(h.x - o, mid, 1.5);
-  // окно: рама и снег на отливе — стекло рисуется живьём
-  const [wx, wy, ww, wh] = lbPane(L);
-  c.fillStyle = ink(LB_WOOD, e(h.x + 1.2, 1.6) * 0.75, 0.6); c.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
-  c.fillStyle = night ? "rgb(7,8,24)" : "rgb(6,7,9)"; c.fillRect(wx, wy, ww, wh);
-  if (snowy) { c.fillStyle = ink(LB_SNOW, e(h.x + 1.2, 1) * 1.15, 1); c.fillRect(wx - 3, wy + wh + 1, ww + 6, Math.max(2, 0.1 * s)); }
-}
-const lbPane = (L) => { const h = L.house, s = L.f / h.z, x = h.x + (L.wide ? 1.15 : 0.95); return [Math.round(lbX(L, x, h.z)), Math.round(lbY(L, 2.12, h.z)), Math.max(6, Math.round(1.12 * s)), Math.max(6, Math.round(0.88 * s))]; };
-
-function lbFence(c, L, ink, power, night, snowy) {
-  const F = L.fence, n = Math.floor(F.len / F.pitch), at = (m) => [F.a[0] + ((F.b[0] - F.a[0]) * m) / F.len, F.a[1] + ((F.b[1] - F.a[1]) * m) / F.len];
-  const E = (x, z) => (power * 22) / ((x - L.light[0]) ** 2 + (z - L.light[2]) ** 2 + 9);
-  for (const h of [0.35, 1.02]) for (let i = 0; i < n; i++) {           // прожилины
-    const [x0, z0] = at(i * F.pitch), [x1, z1] = at((i + 1) * F.pitch), g = [lbX(L, x0, z0), lbX(L, x1, z1)], e = E(x0, z0);
-    lbQuad(c, ink(LB_WOOD, e * 0.1, 0.1), [[g[0], lbY(L, h - 0.05, z0)], [g[1] + 0.5, lbY(L, h - 0.05, z1)], [g[1] + 0.5, lbY(L, h + 0.05, z1)], [g[0], lbY(L, h + 0.05, z0)]]);
-    if (snowy) lbQuad(c, ink(LB_SNOW, e * 0.75, 1), [[g[0], lbY(L, h + 0.04, z0)], [g[1] + 0.5, lbY(L, h + 0.04, z1)], [g[1] + 0.5, lbY(L, h + 0.1, z1)], [g[0], lbY(L, h + 0.1, z0)]]);
-  }
-  for (let i = 0; i < n; i++) {
-    const m = (i + 0.5) * F.pitch, r = lbH(i, 5), q = lbH(i, 6), [x0, z0] = at(m - F.w / 2), [x1, z1] = at(m + F.w / 2), top = F.h * (0.93 + 0.12 * r), e = E(x0, z0), lean = (q - 0.5) * 0.07;
-    const a = lbX(L, x0, z0), b = lbX(L, x1, z1), s = L.f / z0, la = lean * s, ya = lbY(L, top, z0), yb = lbY(L, top, z1), g0 = lbY(L, 0.02, z0) + 1, g1 = lbY(L, 0.02, z1) + 1, mx = (a + b) / 2 + la, my = (ya + yb) / 2 - 0.09 * s;
-    lbQuad(c, ink(LB_WOOD, e * (0.11 + 0.07 * q), 0.12 + 0.12 * q), [[a, g0], [a + la, ya], [mx, my], [b + la, yb], [b, g1]]);   // лицо доски в тени: лампа за забором
-    const t = Math.max(1, 0.028 * s);                                  // торец со стороны лампы ловит свет
-    lbQuad(c, ink(LB_WOOD, e * 0.95, 0.3), [[a, g0], [a + la, ya], [a + la + t, ya], [a + t, g0]]);
-    if (snowy) { c.fillStyle = ink(LB_SNOW, e * 1.25, 1); c.beginPath(); c.ellipse(mx, my + 0.02 * s, (b - a) * 0.56, s * (0.06 + 0.035 * r), 0, 0, Math.PI * 2); c.fill(); }
-  }
-}
-
-function lbPole(c, L, ink, power, night, snowy, wires) {
-  const P = L.pole, s = L.f / P.z, X = (x) => lbX(L, x, P.z), Y = (y) => lbY(L, y, P.z), lean = (y) => 0.05 * (y / P.h), w = Math.max(1.5 * L.k, P.r * s), ly = L.lamp[1];
-  const light = (y) => power * (y > ly + 0.15 ? 0.2 : 0.16 + 1.25 / (1 + ((ly - 0.3 - y) / 1.15) ** 2) + 0.32 / (1 + (y / 1.2) ** 2));
-  const ends = [[-0.62, 5.72], [0.62, 5.72]];
-  if (wires) for (const [ex, ey] of ends) for (const [tx, ty, tz, sag] of [[P.x + ex + 10, 8.2, 5.2, 0.8], [P.x + ex - 22, 6.4, 24, 1.1]]) {   // провода: к зрителю вправо и вдаль влево
-    let px = X(P.x + ex), py = Y(ey);
-    for (let i = 1; i <= 14; i++) {
-      const t = i / 14, z = P.z + (tz - P.z) * t, x = lbX(L, P.x + ex + (tx - P.x - ex) * t, z), y = lbY(L, ey + (ty - ey) * t - sag * 4 * t * (1 - t), z);
-      c.strokeStyle = ink([190, 190, 190], power * 0.62 * Math.exp(-t * 3.4), 0.1); c.lineWidth = L.tn ? 1.6 : 1; c.beginPath(); c.moveTo(px, py); c.lineTo(x, y); c.stroke(); px = x; py = y;
-    }
-  }
-  const n = 26;
-  for (let i = 0; i < n; i++) {
-    const y0 = (P.h * i) / n, y1 = (P.h * (i + 1)) / n, ww = w * (1.12 - 0.22 * (i / n)), x = X(P.x + lean(y0)), e = light(y0);
-    [[-1, 0.5, 1], [-0.5, 0.75, 0.62], [0.25, 0.75, 0.2]].forEach(([o, pw, q]) => { c.fillStyle = ink(LB_WOOD, e * q * (0.88 + 0.24 * lbH(i, 8)) * 1.15, q * 0.5); c.fillRect(x + o * ww, Y(y1) - 0.5, pw * ww + 0.4, (y1 - y0) * s + 1); });
-  }
-  if (snowy) {                                                         // снег налип со стороны ветра и шапкой
-    c.fillStyle = ink(LB_SNOW, power * 0.3, 1); c.beginPath(); c.ellipse(X(P.x + 0.05), Y(P.h), w * 1.15, w * 0.8, 0, 0, Math.PI * 2); c.fill();
-    for (let i = 0; i < 12; i++) { const y = 0.5 + 4.2 * lbH(i, 41), e = light(y); c.fillStyle = ink(LB_SNOW, e * 0.85, 0.7); c.fillRect(X(P.x + lean(y)) - w * 1.05, Y(y + 0.3 * lbH(i, 42)), Math.max(1, w * 0.5), s * 0.28 * (0.4 + lbH(i, 43))); }
-  }
-  // траверса с изоляторами
-  const ty = Y(5.6), tw = Math.max(2, 0.09 * s); c.fillStyle = ink(LB_WOOD, power * 0.26, 0.4); c.fillRect(X(P.x - 0.72), ty, 1.46 * s, tw);
-  if (snowy) { c.fillStyle = ink(LB_SNOW, power * 0.34, 1); c.fillRect(X(P.x - 0.7), ty - tw * 0.7, 1.42 * s, Math.max(1, tw * 0.7)); }
-  for (const [ex] of ends) { c.fillStyle = ink([210, 220, 220], power * 0.42, 0.7); c.fillRect(X(P.x + ex) - tw * 0.4, ty - tw * 2, tw * 0.9, tw * 1.6); }
-  // кронштейн
-  c.strokeStyle = ink([170, 170, 175], power * 0.4, 0.4); c.lineWidth = Math.max(L.tn ? 2 : 1.5, 0.05 * s); c.beginPath();
-  c.moveTo(X(P.x), Y(ly + 0.1)); c.lineTo(X(P.x - 0.45), Y(ly + 0.5)); c.lineTo(X(0.12), Y(ly + 0.56)); c.lineTo(X(0), Y(ly + 0.44)); c.stroke();
-  c.lineWidth = Math.max(1, 0.03 * s); c.beginPath(); c.moveTo(X(P.x), Y(ly + 0.52)); c.lineTo(X(P.x - 0.5), Y(ly + 0.52)); c.stroke();
-}
-
-/** Мир без лампы: небо, дальний лес, земля. */
-function lbNight(L, G, p, ground, sky) {
-  const { W, H, tn } = L, cv = new OffscreenCanvas(W, H), c = cv.getContext("2d"), hy = Math.round(L.hy);
-  const a = mix("#000000", "#0a1226", Math.min(1, sky)), b = mix("#000000", "#1c2946", Math.min(1, sky));
-  c.fillStyle = tn ? exact565(mix("#000000", "#101030", Math.min(1, sky))) : lvLinear(c, 0, 0, 0, hy, [[0, a], [1, b]], b); c.fillRect(0, 0, W, H);
-  if (G.h) {
-    const im = c.createImageData(W, G.h), D = im.data;
-    for (let j = 0; j < G.h; j++) for (let i = 0; i < W; i++) {
-      const q = j * W + i, nx = G.NX[q], nz = G.NZ[q], n = 1 / Math.sqrt(1 + nx * nx + nz * nz), far = 1 - 0.5 * lbSm(9, 34, G.Z[j]) - 0.42 * lbSm(26, 75, G.Z[j]);
-      let v = Math.max(0.15, (0.5 + 0.5 * n - 0.4 * nx * n + 0.3 * nz * n)) * far * ground;
-      if (tn) v = 0.85 * v + (LB_BAYER[((j + G.y0) & 3) * 4 + (i & 3)] - 0.4) / 12;
-      const o = q * 4; D[o] = Math.min(255, v * 54); D[o + 1] = Math.min(255, v * 74); D[o + 2] = Math.min(255, v * 122); D[o + 3] = 255;
-    }
-    c.putImageData(im, 0, G.y0);
-  }
-  c.fillStyle = tn ? "#000000" : "#04060c"; c.beginPath(); c.moveTo(-4, hy + 5 * L.k);   // лес стеной
-  for (let x = -4, i = 0; x < W + 14; i++) { const w = (7 + 9 * lbH(i, 51)) * L.k * Math.min(1.6, L.z), t = (13 + 24 * lbH(i, 52) ** 1.5) * L.k * Math.min(1.8, L.z); c.lineTo(x, hy - t * 0.35); c.lineTo(x + w * 0.5, hy - t); x += w; c.lineTo(x, hy - t * 0.35); }
-  c.lineTo(W + 14, hy + 5 * L.k); c.closePath(); c.fill();
-  return cv;
-}
-function lbThings(c, L, p, night, power) {
-  const ink = lbInk(night, L.tn), snowy = p.caps !== false;
-  if (L.hasHouse) lbHouse(c, L, ink, power, night, snowy);
-  const T = [...L.trees].sort((a, b) => b.z - a.z);
-  for (const t of T) if (t.z >= L.pole.z) lbSpruce(c, L, t, ink, night, power, snowy);
-  lbPole(c, L, ink, power, night, snowy, p.wires !== false);
-  for (const t of T) if (t.z < L.pole.z) lbSpruce(c, L, t, ink, night, power, snowy);
-  if (L.hasFence) lbFence(c, L, ink, power, night, snowy);
-}
-
-// ---------- живое ----------
-/** Колпак и лампа: висит на крюке, качается. */
-function lbHead(c, L, sw, lv, col, tn, snowy, glow) {
-  const s = L.f / L.lamp[2], x = lbX(L, 0, L.lamp[2]), y = lbY(L, L.lamp[1] + 0.46, L.lamp[2]), r = 0.52 * s, b = Math.max(3 * L.k, 0.2 * s);
-  c.save(); c.translate(x, y); lvRot(c, -sw * 0.3);
-  if (glow > 0 && lv > 0.02 && !tn) {                                  // мягкий объём света в снегопаде: не круг, а купол под колпаком
-    c.globalCompositeOperation = "lighter"; c.save(); c.translate(0, 0.46 * s); c.scale(1, 1.12);
-    const R = 3.1 * s, q = Math.min(1, lv * glow);
-    c.fillStyle = lvRadial(c, 0, 0, R, [[0, rgba(col, 0.6 * q)], [0.1, rgba(col, 0.26 * q)], [0.25, rgba(col, 0.07 * q)], [0.5, rgba(col, 0.015 * q)], [1, rgba(col, 0)]], rgba(col, 0));
-    c.beginPath(); c.moveTo(-r * 0.9, -0.1 * s); c.lineTo(-R, 0.25 * s); c.lineTo(-R, R); c.lineTo(R, R); c.lineTo(R, 0.25 * s); c.lineTo(r * 0.9, -0.1 * s); c.closePath(); c.fill();
-    c.restore(); c.globalCompositeOperation = "source-over";
-  }
-  // колпак
-  c.fillStyle = exact565(mix("#1c2028", "#4a4038", lv)); c.fillRect(-0.05 * s, 0, 0.1 * s, 0.14 * s);
-  lbQuad(c, exact565(mix("#242a36", mix("#000000", col, 0.3), lv)), [[-0.1 * s, 0.1 * s], [0.1 * s, 0.1 * s], [0.2 * s, 0.24 * s], [r, 0.4 * s], [r, 0.46 * s], [-r, 0.46 * s], [-r, 0.4 * s], [-0.2 * s, 0.24 * s]]);
-  if (snowy) {                                                         // шапка снега
-    c.fillStyle = exact565(mix("#5f7196", mix("#8ea0c4", col, 0.45), lv)); c.beginPath(); c.moveTo(-r * 0.98, 0.39 * s); c.lineTo(-r * 0.78, 0.23 * s); c.lineTo(-r * 0.3, 0.07 * s); c.lineTo(r * 0.16, 0.05 * s); c.lineTo(r * 0.66, 0.17 * s); c.lineTo(r * 0.98, 0.39 * s); c.lineTo(0.2 * s, 0.25 * s); c.lineTo(-0.2 * s, 0.25 * s); c.closePath(); c.fill();
-  }
-  // светящийся низ колпака и лампа
-  const hot = mix(mix("#0c0e14", col, Math.min(1, lv * 1.5)), "#ffffff", lv * lv * 0.4), core = mix(mix("#30343e", col, Math.min(1, lv * 2.2)), "#ffffff", lbSm(0.3, 0.95, lv) * 0.95);
-  c.fillStyle = exact565(hot); c.beginPath(); c.ellipse(0, 0.47 * s, r * 0.93, Math.max(1.5, 0.085 * s), 0, 0, Math.PI * 2); c.fill();
-  if (lv > 0.02 && !tn) { c.fillStyle = lvRadial(c, 0, 0.5 * s, b * 2.3, [[0, rgba(core, lv)], [0.42, rgba(core, 0.75 * lv)], [1, rgba(col, 0)]], rgba(col, 0)); c.beginPath(); c.arc(0, 0.5 * s, b * 2.3, 0, Math.PI * 2); c.fill(); }
-  c.fillStyle = exact565(core); c.beginPath(); c.ellipse(0, 0.5 * s, b, b * 1.15, 0, 0, Math.PI * 2); c.fill();
-  c.restore();
-  return [x + Math.sin(sw * 0.3) * 0.5 * s, y + 0.5 * s, b];
-}
-
-/** Постоянные снежинки: глубина, место, характер. */
-function lbFlakes(N) {
-  const a = [];
-  for (let i = 0; i < N; i++) {
-    const u = lbH(i, 61), v = lbH(i, 62), kind = i % 20;
-    const z = kind < 1 ? 4 + 1.6 * v : kind < 4 ? 5.4 + 2.6 * v : kind < 14 ? 7.6 + 8 * v : 15 + 13 * v;
-    a.push({ z, u, v: 0.78 + 0.44 * lbH(i, 63), s: 0.7 + 0.75 * lbH(i, 64) ** 2, ph: lbH(i, 65), lag: (lbH(i, 66) - 0.5) * 900, rare: lbH(i, 67), glim: kind >= 4 && kind < 14 && i % 3 === 0, i });
-  }
-  return a;
-}
-/** За предметом ли точка экрана на глубине z. */
-function lbHidden(L, x, y, z, r) {
-  for (const T of L.trees) {
-    if (z < T.z) continue;
-    const s = L.f / T.z, t = (y - lbY(L, T.h, T.z)) / (T.h * s);
-    if (t > 0 && t < 1 && Math.abs(x - lbX(L, T.x, T.z)) < T.r * s * t ** 0.85 * 0.8) return true;
-  }
-  if (L.hasHouse && z > L.house.z) { const h = L.house, u = (((x - L.cx) * h.z) / L.f - h.x) / h.w, top = h.wall + (h.peak - h.wall) * (1 - Math.abs(2 * u - 1)) + 0.3; if (u > 0 && u < 1 && y > lbY(L, top, h.z)) return true; }
-  if (L.hasFence && r < 0.62) { const F = L.fence, q = (x - L.cx) / L.f, zf = lbFenceZ(F, q); if (zf > 0 && z > zf && y > lbY(L, F.h, zf)) return true; }
-  return Math.abs(x - lbX(L, L.pole.x, 12)) < 0.12 * (L.f / 12) && z > 12 && y > lbY(L, L.pole.h, 12);
-}
-/** Глубина забора на луче зрения q = X / Z, или 0. */
-function lbFenceZ(F, q) { const k = (F.b[1] - F.a[1]) / (F.b[0] - F.a[0]), z = (F.a[1] - k * F.a[0]) / (1 - k * q), x = q * z; return x > F.a[0] && x < F.b[0] ? z : 0; }
-
-function lbFall(c, L, p, g, now, clip) {
-  const { W, H, k, tn } = L, { wind, lv, col, fps, speed } = g, amount = lbPct(p.snow), size = lbPct(p.flake), streak = lbPct(p.streak), dark = lbPct(p.snowdark);
-  const F = g.flakes, m = 18 * k, widths = tn ? [1.8, 2.3, 3, 4.2] : [1.1, 1.5, 2.2, 3.2], B = Array.from({ length: LB_NB * 4 }, () => []), maxL = (tn ? 13 : 8.5) * streak, dt = (1 / fps) * 0.75 * streak;
-  const [bx, by, br] = g.bulb, n = Math.min(F.length, Math.round(g.N * amount)), here = new Map();
-  for (let i = 0; i < n; i++) {
-    const q = F[i], s = L.f / q.z, vy = q.v * speed * s, end = Math.min(H + m, lbY(L, 0.1, q.z)), T = ((end + m) / vy) * 1000;
-    if (end < 0) continue;
-    const c0 = Math.floor(now / T + q.ph), ft = (now / T + q.ph) - c0, birth = now - ft * T;   // цикл падения: новое место — только за краем экрана
-    const a = wind.at(now + q.lag), o = wind.at(birth + q.lag), fl = 0.09 * Math.sin(((now % 4100) / 4100) * 2 * Math.PI + q.u * 50) * s, vf = 0.14 * Math.cos(((now % 4100) / 4100) * 2 * Math.PI + q.u * 50) * s;
-    const span = W + 2 * m;
-    let x = (lbH(q.i + c0 * 613, 68) * span + (a.d - o.d) * speed * s + fl) % span; if (x < 0) x += span; x -= m;
-    const y = -m + ft * (end + m), vx = a.v * speed * s + vf * Math.min(1, speed);
-    if (y < -m * 0.8 || x < -m * 0.95 || x > W + m * 0.95) continue;
-    const wx = ((x - L.cx) * q.z) / L.f, wy = L.hc - ((y - L.hy) * q.z) / L.f, dx = wx - L.lamp[0], dy = wy - L.lamp[1], dz = q.z - 12.3, d2 = dx * dx + dy * dy + dz * dz;
-    const up = dy > 0 ? 1 - 0.55 * lbSm(0, 1, dy / Math.sqrt(d2 + 0.1)) : 1;   // колпак не пускает свет вверх
-    let e = lv * up * g.power / (1 + d2 / 5) ** 0.72;
-    if (q.glim) { if (e < 0.26) continue; e *= lbSm(0.2, 0.5, e); }      // мелкая пыль видна только в самом свете и разгорается плавно
-    const amb = (0.17 + 0.1 * q.rare + 0.12 * g.out) * dark, b = e + amb;
-    if (tn && b < 0.3 && q.rare > 0.55 + 0.3 * g.out) continue;        // на TN темнее — значит реже, а не серее
-    if (lbHidden(L, x, y, q.z, q.rare)) continue;
-    if ((x - bx) ** 2 + (y - by) ** 2 < (br * (q.z < 12 ? 1.5 : 2.2)) ** 2) continue;   // лампу снег не залепляет
-    const gy = Math.min(1, (end - y) / (3 * k)); if (gy < 0.3) continue;
-    const bi = Math.max(0, Math.min(LB_NB - 1, Math.floor((b - 0.16) / 0.13))), w = 0.036 * q.s * s * size, wi = w < widths[0] * 1.2 ? 0 : w < widths[1] * 1.25 ? 1 : w < widths[2] * 1.25 ? 2 : 3;
-    let lx = vx * dt, ly = vy * dt; const l = Math.hypot(lx, ly); if (l > maxL) { lx *= maxL / l; ly *= maxL / l; } else if (l < 0.6) { ly += 0.6; }
-    B[bi * 4 + wi].push(x, y, x - lx, y - ly);
-  }
-  c.save(); c.lineCap = "round"; c.globalCompositeOperation = "lighter";
-  for (let i = 0; i < B.length; i++) {
-    const A = B[i]; if (!A.length) continue;
-    const bi = Math.floor(i / 4), t = bi / (LB_NB - 1);
-    const hue = mix(LB_COLD, mix(col, "#ffffff", 0.35 * t), clamp(t * 1.7) * lbSm(0, 0.35, lv));
-    c.strokeStyle = exact565(mix("#000000", hue, Math.min(1, (tn ? 0.5 : 0.36) + (tn ? 0.5 : 0.64) * t)));
-    c.lineWidth = widths[i % 4] * (size > 1.3 ? Math.min(2, size / 1.3) : 1); c.beginPath();
-    for (let j = 0; j < A.length; j += 4) { c.moveTo(A[j], A[j + 1]); c.lineTo(A[j + 2], A[j + 3]); }
-    c.stroke();
-  }
-  c.restore();
-}
-
-/** Позёмка: порыв тащит снег по земле — длинные низкие штрихи в свете лампы. */
-function lbCreep(c, L, p, g, now) {
-  const w = g.wind.at(now), pw = lbSm(0.5, 1.9, Math.abs(w.v)) * lbPct(p.creep); if (!(pw > 0.02)) return;
-  const { W, k, tn } = L, N = Math.round((L.wide ? 210 : 140)), A = [[], [], []];
-  for (let i = 0; i < N; i++) {
-    const z = 5.5 + 10 * lbH(i, 91) ** 1.2, s = L.f / z, span = W + 60 * k, life = 900 + 700 * lbH(i, 92), q = now / life + lbH(i, 93), n = Math.floor(q), u = q - n;
-    if (lbH(i + n * 131, 94) > pw) continue;
-    const o = g.wind.at(now - u * life); let x = (lbH(i + n * 977, 95) * span + (w.d - o.d) * 2.1 * g.speed * s) % span; if (x < 0) x += span; x -= 30 * k;
-    const X = ((x - L.cx) * z) / L.f, e = g.lv * g.power * 30 / ((X - L.light[0]) ** 2 + (z - L.light[2]) ** 2 + 22) * Math.sin(Math.PI * u), y = lbY(L, 0.16 + 0.14 * lbH(i, 96), z) - Math.sin(Math.PI * u) * 2 * k;
-    if (lbHidden(L, x, y, z, 1)) continue;
-    const l = Math.max(4 * k, Math.min(22 * k, Math.abs(w.v) * 2.1 * s * 0.13)), b = e > 0.5 ? 2 : e > 0.2 ? 1 : e > 0.06 ? 0 : -1; if (b >= 0) A[b].push(x, y, l * Math.sign(w.v) * (0.5 + 0.7 * lbH(i, 97)), (lbH(i + n * 31, 98) - 0.35) * 3.2 * k);
-  }
-  c.save(); c.globalCompositeOperation = "lighter"; c.lineCap = "round";
-  A.forEach((a, b) => { c.strokeStyle = rgba(mix(g.col, "#ffffff", 0.3), (tn ? [0.2, 0.32, 0.46] : [0.14, 0.24, 0.36])[b]); c.lineWidth = (tn ? 1.7 : 1.2); c.beginPath(); for (let j = 0; j < a.length; j += 4) { c.moveTo(a[j], a[j + 1]); c.lineTo(a[j] - a[j + 2], a[j + 1] - a[j + 3]); } c.stroke(); });
-  c.restore();
-}
-
-/** Снег съезжает с лапы и рассыпается пылью. */
-function lbPowder(c, L, p, g, now, ev) {
-  const T = L.main; if (!T || !ev) return;
-  const { k, tn } = L, s = L.f / T.z, h0 = T.h * (0.5 + 0.28 * lbH(ev.n, 33)), R = T.r * (1 - h0 / T.h) ** 0.85, v = g.wind.at(now).v, N = tn ? 90 : 80, A = [[], []];
-  const bx = lbX(L, T.x, T.z), by = lbY(L, 0, T.z);
-  for (let i = 0; i < N; i++) {
-    const r = lbH(i, 101), q = lbH(i, 102), t = (ev.t - r * 900) / 1000; if (t < 0 || t > 3) continue;
-    const fall = Math.min(h0 - 0.1, (i % 3 ? 0.75 : 1.6) * t * (0.7 + 0.6 * q) + 0.45 * t * t * (i % 3 ? 0.25 : 1)), X = R * (0.35 + 0.7 * r) + fall * 0.24 * (0.6 + q) + v * 0.35 * t * t * (i % 3 ? 0.6 : 0.3) + (q - 0.5) * 0.5 * t;
-    const x = bx + X * s, y = by - (h0 - fall) * s, f = 1 - t / 3; if (fall > h0 - 0.12) continue;
-    A[i % 3 ? 0 : 1].push(x, y, (i % 3 ? 0.75 + 0.6 * t : 0.06 * s * (0.6 + q)), f);
-  }
-  const e = 0.14 + 0.86 * g.lv, col = mix(LB_COLD, mix(g.col, "#ffffff", 0.35), g.lv);
-  c.save(); c.globalCompositeOperation = "lighter";
-  if (!tn) for (let j = 0; j < A[0].length; j += 8) { const rr = (3 + 6 * (1 - A[0][j + 3])) * k; c.fillStyle = lvRadial(c, A[0][j], A[0][j + 1], rr, [[0, rgba(col, 0.17 * e * A[0][j + 3])], [1, rgba(col, 0)]], rgba(col, 0)); c.beginPath(); c.arc(A[0][j], A[0][j + 1], rr, 0, 7); c.fill(); }
-  for (const set of A) for (let j = 0; j < set.length; j += 4) { const w = Math.max(tn ? 2 : 1.3, Math.min(4 * k, set[j + 2] * (tn ? 1.3 : 1))); c.fillStyle = rgba(col, Math.min(1, (0.35 + 0.65 * set[j + 3]) * e)); c.fillRect(set[j] - w / 2, set[j + 1] - w / 2, w, w); }
-  c.restore();
-}
-
-/** Ближние хлопья не в фокусе. */
-function lbBokeh(c, L, p, g, now) {
-  const n = { few: L.wide ? 7 : 5, many: L.wide ? 16 : 11 }[p.bokeh] ?? 0; if (!n) return;
-  const { W, H, k, tn } = L; c.save(); c.globalCompositeOperation = "lighter";
-  for (let i = 0; i < n; i++) {
-    const r = (4.5 + 6.5 * lbH(i, 111)) * k * lbPct(p.flake) ** 0.5, T = (9000 + 7000 * lbH(i, 112)) / Math.max(0.05, g.speed), q = now / T + lbH(i, 113), m = Math.floor(q), u = q - m, span = W + 4 * r;
-    const a = g.wind.at(now), o = g.wind.at(now - u * T); let x = (lbH(i + m * 77, 114) * span + (a.d - o.d) * g.speed * 26 * k) % span; if (x < 0) x += span; x -= 2 * r; const y = -2 * r + u * (H + 4 * r);
-    const d = Math.hypot(x - g.bulb[0], y - g.bulb[1]) / (170 * k), e = 0.45 + 0.55 * g.lv * clamp(1 - d), col = mix(LB_COLD, g.col, g.lv * clamp(1.25 - d));
-    if (Math.hypot(x - g.bulb[0], y - g.bulb[1]) < r + 12 * k) continue;
-    if (tn) { c.fillStyle = exact565(mix("#000000", col, 0.3 * e + 0.06)); c.beginPath(); c.arc(x, y, r * 0.8, 0, 7); c.fill(); }
-    else { c.fillStyle = lvRadial(c, x, y, r, [[0, rgba(col, 0.16 * e)], [0.75, rgba(col, 0.2 * e)], [1, rgba(col, 0)]], rgba(col, 0)); c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); }
-  }
-  c.restore();
-}
-
-/** Свет в окне: стекло, переплёт, отсвет на снегу отлива. */
-function lbGlass(c, L, v) {
-  if (!L.hasHouse || !(v > 0.01)) return;
-  const [x, y, w, h] = lbPane(L), s = Math.max(1, Math.round(L.k * 0.9 * Math.min(2, L.z)));
-  if (x > L.W) return;
-  c.fillStyle = exact565(mix("#0a0e18", "#ffb648", v)); c.fillRect(x, y, w, h);
-  c.fillStyle = exact565(mix("#0a0e18", "#ffe2a0", v)); c.fillRect(x + Math.round(w * 0.12), y + Math.round(h * 0.12), Math.round(w * 0.34), Math.round(h * 0.5));
-  c.fillStyle = exact565(mix("#0a0e18", "#c05a1c", v)); c.fillRect(x, y, Math.max(1, Math.round(w * 0.16)), h); c.fillRect(x + w - Math.max(1, Math.round(w * 0.16)), y, Math.max(1, Math.round(w * 0.16)), h);   // занавески
-  c.fillStyle = "#1a1008"; c.fillRect(x + Math.round(w / 2 - s / 2), y, s, h); c.fillRect(x, y + Math.round(h * 0.36), w, s);
-  c.save(); c.globalCompositeOperation = "lighter"; c.fillStyle = rgba("#ff9a30", 0.45 * v); c.fillRect(x - 3, y + h + 1, w + 6, Math.max(2, Math.round(0.1 * L.f / L.house.z)));
-  if (!L.tn) { const r = w * 1.5; c.fillStyle = lvRadial(c, x + w / 2, y + h / 2, r, [[0, rgba("#ff9a30", 0.22 * v)], [1, rgba("#ff9a30", 0)]], rgba("#ff9a30", 0)); c.fillRect(x + w / 2 - r, y + h / 2 - r, r * 2, r * 2); }
-  c.restore();
-}
-
-/** Без холстов (тесты): та же композиция простыми заливками. */
-function lbPlain(c, L, col, lv, p) {
-  const { W, H } = L, hy = Math.max(0, Math.round(L.hy)), lit = mix("#26324e", col, 0.6 * lv);
-  c.fillStyle = exact565("#060a14"); c.fillRect(0, 0, W, H);
-  c.fillStyle = exact565("#26324e"); c.fillRect(0, hy, W, Math.max(1, H - hy));
-  c.fillStyle = exact565(lit); c.beginPath(); c.ellipse(lbX(L, 0.5, 11), lbY(L, 0, 11), 4 * (L.f / 11), 1.1 * (L.f / 11), 0, 0, Math.PI * 2); c.fill();
-  for (const T of L.trees) { const s = L.f / T.z, x = lbX(L, T.x, T.z), y = lbY(L, 0, T.z); lbQuad(c, "#0c1410", [[x - T.r * s, y], [x, y - T.h * s], [x + T.r * s, y]]); }
-  const s = L.f / 12; c.fillStyle = exact565(mix("#20242e", col, 0.4 * lv)); c.fillRect(lbX(L, L.pole.x - 0.12, 12), lbY(L, L.pole.h, 12), 0.24 * s, L.pole.h * s);
-}
-
-function lbDraw(c, st, p, th, W, H, mem) {
-  const now = st.now, L = lbLayout(W, H, p), { tn, k } = L, red = reduced(p), cone = p.area === "lamp";
-  L.hasFence = p.fence !== false; L.hasHouse = p.house !== false; L.fence.len = Math.hypot(L.fence.b[0] - L.fence.a[0], L.fence.b[1] - L.fence.a[1]);
-  const share = p.$share > 0 ? p.$share : 1, own = +p.fps || 0, auto = (px) => LB_FPS.find(([m]) => px * share <= m)[1];
-  const speed = Math.max(0.05, lbPct(p.speed)), power = lbPct(p.bright), base = p.hue === "own" ? vivid(p.color) : LB_HUES[p.hue] ?? LB_HUES.warm;
-  const full = own ? lvFpsOf(p, own) : lvFpsOf(p, auto(W * H)), boxFps = own ? lvFpsOf(p, own) : lvFpsOf(p, auto(L.box[2] * L.box[3]));
-  const { lv: raw, ember, eye } = lbLamp(p, now, full <= 5), lv = power > 0 ? raw : 0, col = mix(base, LB_EMBER, ember * 0.85), out = power > 0 ? eye : 1;
-  const wind = lbWind(p, now, 45000 / speed), sw = cone ? 0 : lbSwing(p, now, wind), glass = lbPaneOn(p, now), gpow = power * lbPct(p.spot);
-  if (typeof OffscreenCanvas === "undefined") lbPlain(c, L, col, lv, p);
-  else {
-    const key = [W, H, p.size, p.place, p.spruce, p.fence, p.house, p.wires, p.caps, p.trail, p.bright, p.spot, p.shadow, p.ground, p.sky, p.glow, p.tone].join();
-    if (mem.lbKey !== key) {
-      mem.lbKey = key; mem.lbG = lbGeo(L, p.trail !== false); mem.lbL = [];
-      mem.lbN = lbNight(L, mem.lbG, p, lbPct(p.ground), lbPct(p.sky)); lbThings(mem.lbN.getContext("2d"), L, p, true, 1);
-      mem.lbO = new OffscreenCanvas(W, H); lbThings(mem.lbO.getContext("2d"), L, p, false, power);
-      mem.lbM = new OffscreenCanvas(W, H);
-    }
-    // ночь: при горящей лампе глаз её почти не видит, в темноте — привыкает
-    c.fillStyle = "#000000"; c.fillRect(0, 0, W, H);
-    c.globalAlpha = tn ? 0.3 + 0.7 * Math.round(out * 12) / 12 : 0.26 + 0.74 * out; c.drawImage(mem.lbN, 0, 0); c.globalAlpha = 1;
-    if (lv > 0.004) {
-      const M = mem.lbM.getContext("2d"), q = ((sw + 1) / 2) * (LB_SWAY - 1), i0 = Math.min(LB_SWAY - 2, Math.floor(q)), f = q - i0;
-      const ground = (i) => (mem.lbL[i] ??= lbGround(L, mem.lbG, (i / (LB_SWAY - 1)) * 2 - 1, gpow, lbPct(p.shadow), Math.min(1.6, power) * lbPct(p.glow), p.tone === "flat"));
-      M.globalCompositeOperation = "source-over"; M.globalAlpha = 1;
-      if (f < 0.02) M.drawImage(ground(i0), 0, 0); else if (f > 0.98) M.drawImage(ground(i0 + 1), 0, 0);
-      else { M.drawImage(ground(i0), 0, 0); M.globalAlpha = f; M.drawImage(ground(i0 + 1), 0, 0); M.globalAlpha = 1; }
-      M.drawImage(mem.lbO, 0, 0);
-      M.globalCompositeOperation = "multiply"; M.fillStyle = mix("#000000", col, tn ? Math.round(lv * 12) / 12 : lv); M.fillRect(0, 0, W, H);
-      c.globalCompositeOperation = "lighter"; c.drawImage(mem.lbM, 0, 0); c.globalCompositeOperation = "source-over";
-    }
-  }
-  lbGlass(c, L, glass);
-  const N = Math.round((L.wide || L.tall ? 1550 : 1000)), want = Math.ceil(N * Math.max(1, lbPct(p.snow)));
-  if (!mem.lbF || mem.lbF.length < want) mem.lbF = lbFlakes(want);
-  const g = { wind, lv, col, out, fps: cone ? boxFps : full, speed, power: Math.min(1.5, power ** 0.6), flakes: mem.lbF, N };
-  g.bulb = lbHead(c, L, sw, lv, col, tn, p.caps !== false, lbPct(p.glow) * Math.min(1.5, power));
-  if (cone) {                                                          // вне рамки снег стоит
-    const [x, y, w, h] = L.box, still = { ...g, wind: { at: () => ({ v: 0.15, d: 0 }), list: [] }, fps: 12 };
-    c.save(); c.beginPath(); c.rect(0, 0, W, y); c.rect(0, y + h, W, H - y - h); c.rect(0, y, x, h); c.rect(x + w, y, W - x - w, h); c.clip(); lbFall(c, L, p, still, 1000000); c.restore();
-    c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip();
-  }
-  lbPowder(c, L, p, g, now, lbShed(p, now, wind));
-  lbCreep(c, L, p, g, now);
-  lbFall(c, L, p, g, now);
-  lbBokeh(c, L, p, g, now);
-  if (cone) c.restore();
-  // свет и окно меняют весь экран; в режиме «только у фонаря» на это время рамка — весь экран
-  const busy = raw < 1 || eye > 0 || (glass > 0 && glass < 1), sig = [busy, glass > 0.5].join(), moved = busy || (mem.lbSig !== undefined && mem.lbSig !== sig); mem.lbSig = sig;
-  const all = !cone || moved, fps = all ? full : boxFps;
-  return lvRet(1000 / fps, { until: Infinity, fps, rect: all ? [0, 0, W, H] : L.box, steady: true });
-}
-
 // ---------- заставка «Фонарь: один в поле» ----------
 // Маленький фонарь посреди тёмного снежного поля: его свет виден только потому, что сквозь него падает снег.
 // «Один в поле». Предмет — лампа под колпаком и конус снега под ней, самое светлое — колба.
@@ -6639,6 +5541,610 @@ function lcDraw(c, st, p, th, W, H, mem) {
   return lvRet(1000 / fps, { until: Infinity, fps, rect, steady: true });
 }
 
+// ---------- заставка «Фонарь: из окна» ----------
+// Вид сверху, из окна третьего этажа: фонарь, снег в его свете, котик ловит снежинки.
+// Мир — в метрах: X вправо, Y от зрителя, Z вверх; основание столба — (0, 0, 0). Камера смотрит вниз, кадр чуть завален, как на фото.
+// Неподвижное — карта высот (снег, ели, скамейка, машины): по ней один раз пускается луч на пиксель, свет и тени — от настоящей лампы.
+// Холсты: «ночь» и «под лампой»; кадр — их смесь по уровню света. Живое (снег, котик, прохожий, птица) рисуется поверх той же камерой.
+const LW_HUES = { cream: "#ffd694", ...LC_HUES };
+const lwSm = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const lwMax = (a, b, k) => { const h = clamp(0.5 + (0.5 * (a - b)) / k); return lvLerp(b, a, h) + k * h * (1 - h); };   // мягкий максимум: у предметов сам собой надувает сугроб
+
+// ---------- камера ----------
+function lwView(W, H, p) {
+  const wide = W > H * 1.2, tall = H > W * 1.2, tn = Math.min(W, H) >= 320, k = Math.min(W, H) / 240, z = clamp(lcPct(p.size), 0.5, 2.5);
+  const phi = (clamp(lcN(p.pitch, 45), 32, 62) * Math.PI) / 180, ro = (clamp(lcN(p.roll, 7), -15, 15) * Math.PI) / 180;
+  const sn = Math.sin(phi), cs = Math.cos(phi), cr = Math.cos(ro), sr = Math.sin(ro), D = 14 / Math.min(1, z), S = 51 * k * z * (tall ? 1.12 : 1), f = S * D;
+  const hl = 3.6 * clamp(lcPct(p.tall), 0.6, 1.25), V = { W, H, wide, tn, k, z, S, D, f, sn, cs, cr, sr, hl, ox: 0, oy: 0 };
+  V.lamp = [-1.12, -0.06, hl];
+  V.car = p.around === "cars";
+  V.cat = V.car ? [1.32, -0.42, 0.98] : [1.3, -0.3, 0.03];
+  /** Точка мира → [x, y экрана, px на метр в этом месте]. */
+  V.P = (x, y, zz = 0) => { const q = f / (D + y * cs - zz * sn), u = x * q, v = (y * sn + zz * cs) * q; return [V.ox + u * cr + v * sr, V.oy + u * sr - v * cr, q]; };
+  // место столба; крупнее — кадр едет к котику или к лампе
+  const place = p.place === "left" ? 0.3 : p.place === "right" ? 0.62 : p.place === "center" ? 0.5 : wide ? 0.43 : 0.47;
+  const ax = W * place, ay = H * (tall ? 0.72 : 0.81);
+  V.ox = W / 2 + (ax - W / 2) * z; V.oy = H * 0.52 + (ay - H * 0.52) * z;
+  if (z > 1) {
+    const q = p.focus === "lamp" ? [V.lamp[0], V.lamp[1], hl - 0.5] : [V.cat[0] - 0.25, V.cat[1], V.cat[2] + 0.3], [x, y] = V.P(...q), t = clamp((z - 1) / 0.7);
+    V.ox += (W * 0.5 - x) * t; V.oy += (H * (p.focus === "lamp" ? 0.42 : 0.6) - y) * t;
+  }
+  /** Пиксель → луч: направление (начало — камера). */
+  V.C = [0, -D * cs, D * sn];
+  V.ray = (sx, sy) => { const dx = sx - V.ox, dy = sy - V.oy, du = (dx * cr + dy * sr) / f, dv = (dx * sr - dy * cr) / f; return [du, cs + sn * dv, -sn + cs * dv]; };
+  V.down = (sx, sy, zz = 0) => { const d = V.ray(sx, sy), t = (V.C[2] - zz) / -Math.min(-0.02, d[2]); return [V.C[0] + d[0] * t, V.C[1] + d[1] * t]; };
+  /** Тень точки на плоскости z0 от лампы. */
+  V.shade = (x, y, zz, z0 = 0) => { const L = V.lamp, m = (L[2] - z0) / Math.max(0.35, L[2] - zz); return [L[0] + (x - L[0]) * m, L[1] + (y - L[1]) * m]; };
+  return V;
+}
+
+// ---------- тропинка: справа — бордюр, как линия на фото ----------
+const LW_DIR = [0.524, -0.852], LW_NRM = [0.852, 0.524], LW_CURB = -1.12, LW_WAY = -0.92;   // вдоль — к зрителю; поперёк — вправо
+const lwWay = (q, off = 0) => [LW_CURB + LW_DIR[0] * q + LW_NRM[0] * (LW_WAY + off), LW_DIR[1] * q + LW_NRM[1] * (LW_WAY + off)];
+
+// ---------- карта высот ----------
+const LW_X0 = -10, LW_Y0 = -6, LW_CELL = 0.05, LW_NX = 401, LW_NY = 421;
+// ели: x, y, радиус, высота
+const LW_FIRS = [[-2.65, 4.35, 1.05, 2.5], [-1.75, 6.5, 1.15, 2.9], [3.75, 4.5, 1.1, 2.6], [5.7, 2.6, 0.95, 2.2], [1.7, 7.7, 1.2, 3], [-7.4, 1.2, 1, 2.4], [-7.6, 6.2, 1.2, 3], [-3.6, 8.8, 1.2, 3], [6.8, 6.6, 1.2, 3], [4.4, 10, 1.2, 3], [8.4, -3, 1, 2.3], [-1.2, 11.5, 1.2, 3]];
+const LW_CARS = [[-1.55, 5.05, 0.3, 0], [2.36, 0.62, -2.36, 1], [3.6, 5.6, 2.5, 2], [-7.6, 3.4, 0.3, 1], [7.4, 2.2, -2.36, 0], [1.6, 9.4, 0.3, 2]];   // x, y, поворот, цвет
+const LW_BENCH = [2.35, 2.15, -0.16];
+const lwBox = (x, y, a, b, r) => { const u = Math.abs(x) - a + r, v = Math.abs(y) - b + r; return Math.hypot(Math.max(u, 0), Math.max(v, 0)) + Math.min(Math.max(u, v), 0) - r; };
+function lwTerrain(p) {
+  const n = LW_NX * LW_NY, h = new Float32Array(n), m = new Uint8Array(n), fi = new Uint8Array(n), hs = new Float32Array(n), rel = clamp(lcPct(p.relief), 0, 2), cap = clamp(lcPct(p.cover), 0, 2), park = p.around !== "cars" && p.around !== "none", cars = p.around === "cars";
+  for (let j = 0; j < LW_NY; j++) for (let i = 0; i < LW_NX; i++) {
+    const x = LW_X0 + i * LW_CELL, y = LW_Y0 + j * LW_CELL, o = j * LW_NX + i, edge = lwSm(0, 1.5, Math.min(i, LW_NX - 1 - i, j, LW_NY - 1 - j) * LW_CELL);
+    let g = rel * (lcNoise(x / 1.7 + 30, y / 1.7 + 9, 1) * 0.2 + lcNoise(x / 0.52 + 60, y / 0.52 + 20, 2) * 0.05 + lcNoise(x / 0.17 + 90, y / 0.17 + 40, 3) * 0.012 - 0.1);
+    const s = (x - LW_CURB) * LW_NRM[0] + y * LW_NRM[1];
+    if (p.path !== false) {                                            // протоптано: ниже, комковато; по краям валики, справа — бордюр
+      const w = lwSm(0.62, 0.42, Math.abs(s - LW_WAY));
+      g = lvLerp(g, -0.1 + (lcNoise(x / 0.2 + 7, y / 0.2 + 3, 5) - 0.5) * 0.07, w) + 0.06 * Math.exp(-(((Math.abs(s - LW_WAY) - 0.66) / 0.12) ** 2)) + 0.09 * lwSm(-0.02, 0.05, s) * lwSm(0.42, 0.1, s);
+    }
+    g = lwMax(g, 0.13 * (1 - Math.hypot(x, y) / 0.42), 0.05);          // сугроб у столба
+    let t = 0, sh = -1;
+    if (park) {
+      for (let q = 0; q < LW_FIRS.length; q++) {
+        const [fx, fy, R, F] = LW_FIRS[q], dx = x - fx, dy = y - fy, r = Math.hypot(dx, dy);
+        if (r > R * 1.5) continue;
+        const a = Math.atan2(dy, dx), T = 6;
+        let e = -1, best = -1;
+        for (let l = 0; l < T; l++) {                                  // ярусы: каждый — звезда из лап, провисшая к краям
+          const lr = R * (0.2 + (0.8 * (l + 1)) / T), nl = 7 + (l % 3), lobe = Math.abs(Math.cos((a * nl) / 2 + l * 1.3 + q)), out = lr * (0.7 + 0.3 * lobe ** 0.7 + 0.05 * hash01(q * 31 + l)), u = r / out;
+          if (u < 1) { const top = F * (1 - (l + 0.35) / (T + 0.4)) - 0.34 * u * u * (F / T) * 2 + 0.05 * lobe; if (top > e) { e = top; best = u; } }
+        }
+        if (e > g) { g = e; t = 1; fi[o] = q; } else if (r < R * 1.25) g = lwMax(g, 0.1 * (1.25 - r / R), 0.05);
+      }
+      const [bx, by, ba] = LW_BENCH, c = Math.cos(ba), z = Math.sin(ba), u = (x - bx) * c + (y - by) * z, v = (y - by) * c - (x - bx) * z;
+      if (Math.abs(u) < 1.4 && Math.abs(v) < 0.9) {
+        const seat = lwBox(u, v + 0.05, 0.78, 0.21, 0.05), back = lwBox(u, v - 0.24, 0.8, 0.055, 0.05);
+        g = lwMax(g, 0.1 * (1 - Math.hypot(u / 1.2, v / 0.7)), 0.05);
+        if (seat < 0.06) sh = 0.45 * lwSm(0.06, -0.06, seat); if (back < 0.05) sh = Math.max(sh, 0.88 * lwSm(0.05, -0.04, back));           // сама скамейка рисуется отдельно, карта знает только её тень
+      }
+    }
+    if (cars) for (let q = 0; q < LW_CARS.length; q++) {
+      const [cx, cy, a] = LW_CARS[q], c = Math.cos(a), z = Math.sin(a), u = (x - cx) * c + (y - cy) * z, v = (y - cy) * c - (x - cx) * z;
+      if (Math.abs(u) > 2.8 || Math.abs(v) > 1.6) continue;
+      const d = lwBox(u, v, 2.15, 0.88, 0.42), cab = lwBox(u + 0.32, v, 1.32, 0.76, 0.35);
+      if (d < 0) {
+        let e = 0.66 * clamp(-d / 0.13) ** 0.7 + (0.08 + 0.07 * Math.cos(u * 0.9) + 0.1 * cap) * lwSm(0.08, 0.36, -d) + 0.02 * lcNoise(x * 3, y * 3, 9);   // борт чуть наклонён, иначе край рвётся по сетке
+        if (cab < 0) e += 0.52 * lwSm(0, 0.42, -cab);
+        g = Math.max(g, e); t = 5; fi[o] = q;
+      } else { g = lwMax(g, 0.15 * (1 - d / 0.5), 0.05); if (d < 0.12) { t = 5; fi[o] = q; } }
+    }
+    h[o] = lvLerp(0, g, edge); m[o] = t; hs[o] = Math.max(h[o], sh);
+  }
+  // нормали и затенение впадин
+  const nx = new Float32Array(n), ny = new Float32Array(n), ao = new Float32Array(n), tmp = new Float32Array(n), R = 5;
+  for (let j = 0; j < LW_NY; j++) { let s = 0; for (let i = -R; i < LW_NX; i++) { s += h[j * LW_NX + Math.min(LW_NX - 1, i + R)] - (i - R - 1 >= 0 ? h[j * LW_NX + i - R - 1] : i <= -R ? 0 : h[j * LW_NX]); if (i >= 0) tmp[j * LW_NX + i] = s / (2 * R + 1); } }
+  for (let i = 0; i < LW_NX; i++) for (let j = 0; j < LW_NY; j++) {
+    const o = j * LW_NX + i, x0 = i ? o - 1 : o, x1 = i < LW_NX - 1 ? o + 1 : o, y0 = j ? o - LW_NX : o, y1 = j < LW_NY - 1 ? o + LW_NX : o;
+    nx[o] = (h[x0] - h[x1]) / (2 * LW_CELL); ny[o] = (h[y0] - h[y1]) / (2 * LW_CELL);
+    let s = 0; for (let q = -R; q <= R; q++) s += tmp[clamp(j + q, 0, LW_NY - 1) * LW_NX + i];
+    ao[o] = clamp(1 - 1.5 * Math.max(0, s / (2 * R + 1) - h[o]), 0.35, 1);
+  }
+  return { h, hs, m, fi, nx, ny, ao };
+}
+/** Билинейно из сетки. */
+function lwAt(a, x, y) {
+  const u = (x - LW_X0) / LW_CELL, v = (y - LW_Y0) / LW_CELL, i = Math.floor(u), j = Math.floor(v);
+  if (i < 0 || j < 0 || i >= LW_NX - 1 || j >= LW_NY - 1) return 0;
+  const o = j * LW_NX + i, fx = u - i, fy = v - j;
+  return (a[o] * (1 - fx) + a[o + 1] * fx) * (1 - fy) + (a[o + LW_NX] * (1 - fx) + a[o + LW_NX + 1] * fx) * fy;
+}
+/** Мягкая тень: 1 — свет виден, 0 — закрыт. */
+function lwOpen(h, x, y, z, L, soft, n = 30) {
+  const dx = L[0] - x, dy = L[1] - y, dz = L[2] - z, far = Math.hypot(dx, dy), top = 3.1;
+  let o = 1;
+  for (let i = 1; i <= n; i++) {
+    const t = (i / n) ** 1.5, zz = z + dz * t; if (zz > top) break;
+    const q = zz - lwAt(h, x + dx * t, y + dy * t); if (q < 0.02) { const v = (q - 0.02) / (0.03 + soft * far * t); if (1 + v < o) o = Math.max(0, 1 + v); if (!o) break; }
+  }
+  return o;
+}
+// цвет неснежного: хвоя, (снег на лапе), —, дерево, машины трёх цветов
+const LW_BARE = [[1, 1, 1], [0.09, 0.17, 0.12], [1, 1, 1], [1, 1, 1], [0.34, 0.2, 0.11], [0.3, 0.32, 0.36], [0.46, 0.09, 0.07], [0.1, 0.16, 0.3]];
+
+/** Поверхность в пикселе: точка, наклон, цвет. Пишет в g. */
+function lwHit(V, T, sx, sy, g) {
+  const d = V.ray(sx, sy), C = V.C, top = 3.1, dz = Math.min(-0.03, d[2]);
+  let t0 = (C[2] - top) / -dz, t1 = (C[2] + 0.2) / -dz, n = 56, dt = (t1 - t0) / n, t = t0, hit = false;
+  for (let i = 0; i < n; i++) { t += dt; if (C[2] + dz * t < lwAt(T.h, C[0] + d[0] * t, C[1] + d[1] * t)) { hit = true; break; } }
+  let a = t - dt, b = t; if (hit) for (let i = 0; i < 6; i++) { const m = (a + b) / 2; if (C[2] + dz * m < lwAt(T.h, C[0] + d[0] * m, C[1] + d[1] * m)) b = m; else a = m; }
+  let nx, ny, l; const x = C[0] + d[0] * b, y = C[1] + d[1] * b, z = hit ? C[2] + dz * b : 0; nx = lwAt(T.nx, x, y), ny = lwAt(T.ny, x, y); l = Math.hypot(nx, ny, 1);
+  const i = Math.round((x - LW_X0) / LW_CELL), j = Math.round((y - LW_Y0) / LW_CELL), id = i >= 0 && j >= 0 && i < LW_NX && j < LW_NY ? T.m[j * LW_NX + i] : 0;
+  let snow = 1;
+  g.sh = 1; let bare = LW_BARE[id];
+  if (id === 1) {                                                      // ель: снег лежит на лапах, между ярусами — хвоя; наклон — от дерева целиком
+    const [fx, fy, R, F] = LW_FIRS[T.fi[j * LW_NX + i]], a = Math.atan2(y - fy, x - fx), lv = ((F - z) / F) * 6.4, k = Math.floor(lv), nl = 7 + (((k % 3) + 3) % 3), ph = a * nl + k * 2.1, w = Math.cos(ph), q = lv - k + 0.16 * w + 0.22 * (lcNoise(a * 9 + 40, z * 5, 4) - 0.5);
+    snow = lwSm(0.06, 0.2, q) * lwSm(0.86, 0.68, q); g.sh = 0.55 + 0.45 * lwSm(0.95, 0.35, q);
+    const t = -0.55 * Math.sin(ph); nx = Math.cos(a) * 1.05 - Math.sin(a) * t; ny = Math.sin(a) * 1.05 + Math.cos(a) * t; l = Math.hypot(nx, ny, 1);
+  } else if (id === 5) {                                             // машина: где борт, стекло и колёса — по её собственным осям, без сетки
+    const [cx, cy, a, col] = LW_CARS[T.fi[j * LW_NX + i]], cs = Math.cos(a), sn = Math.sin(a), u = (x - cx) * cs + (y - cy) * sn, v = (y - cy) * cs - (x - cx) * sn, side = Math.abs(v) > 0.7;
+    if (z > 0.12 + 0.03 * lcNoise(x * 5, y * 5, 6)) { snow = lwSm(0.4, 0.62, 1 / l + 0.14 * (lcNoise(x * 9, y * 9, 6) - 0.5)); bare = LW_BARE[5 + col]; if (z > 0.86) bare = [0.05, 0.07, 0.1]; else if (z < 0.2 || (side && Math.hypot(Math.abs(u) - 1.3, (z - 0.24) * 1.1) < 0.31)) bare = [0.03, 0.03, 0.045]; }
+  }
+  g.x = x; g.y = y; g.z = z; g.nx = nx / l; g.ny = ny / l; g.nz = 1 / l; g.ao = id === 1 ? g.sh * lwSm(-0.1, 0.7, z) : lwAt(T.ao, x, y) || 1; g.r = lvLerp(bare[0], 1, snow); g.g = lvLerp(bare[1], 1, snow); g.b = lvLerp(bare[2], 1, snow); g.id = id;
+  return g;
+}
+/** Свет лампы в точке поверхности, 0…~1.1. */
+function lwLamp(V, T, g, p) {
+  const [lx, ly, lz] = V.lamp, dx = lx - g.x, dy = ly - g.y, dz = lz - g.z, d = Math.hypot(dx, dy, dz) || 1, cone = clamp(lcPct(p.cone), 0.4, 2);
+  if (dz <= 0.02) return 0;
+  const cs = Math.max(0, (g.nx * dx + g.ny * dy + g.nz * dz) / d), dn = dz / d, wrap = (cs + 0.18) / 1.18, r = Math.hypot(dx, dy) / cone;
+  let e = wrap * (1 / (1 + (r / 3.3) ** 2) ** 1.3) * lwSm(0.04 / cone, 0.5 / cone, dn) * (g.z > 0.6 ? 1.1 : 1);
+  e *= 0.1 + 0.9 * lwOpen(T.hs, g.x + g.nx * 0.03, g.y + g.ny * 0.03, g.z + 0.03, V.lamp, 0.03);
+  // столб: тонкая тень от основания прочь от лампы
+  const vx = lx - g.x, vy = ly - g.y, t = clamp((-g.x * vx - g.y * vy) / (vx * vx + vy * vy || 1)), q = Math.hypot(g.x + vx * t, g.y + vy * t);
+  if (t > 0.001 && t < 0.98 && g.z + dz * t < V.hl) { const rr = 0.055, w = 0.012 + 0.03 * t; e *= 1 - 0.82 * lwSm(rr + w, rr - w, q) * lwSm(3.4, 1.2, Math.hypot(g.x, g.y)); }
+  return e * (0.55 + 0.45 * g.ao);
+}
+
+const LW_G = () => ({ x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 1, ao: 1, r: 1, g: 1, b: 1, id: 0 });
+function lwStatic(mem, V, p, lamp, bright) {
+  const { W, H, tn } = V, tk = [p.around, p.relief, p.cover, p.path].join(), key = [W, H, V.z, p.pitch, p.roll, p.tall, p.place, p.focus, p.cone, p.night, p.tone, p.snowtint, tk, lamp, bright, lv565("#4488cc")].join();
+  if (mem.lwKey === key) return;
+  if (mem.lwTk !== tk) { mem.lwTk = tk; mem.lwT = lwTerrain(p); }
+  mem.lwKey = key; mem.lwWin = mem.lwCar = null;
+  const T = mem.lwT, mk = () => new OffscreenCanvas(W, H), A = mk(), B = mk(), a = A.getContext("2d"), b = B.getContext("2d"), ia = a.createImageData(W, H), ib = b.createImageData(W, H);
+  const n = W * H, zb = new Float32Array(n), idb = new Uint8Array(n), E = new Float32Array(n * 3), N = new Float32Array(n * 3), g = LW_G(), night = clamp(lcPct(p.night), 0, 2), flat = tn && p.tone === "flat", lc = rgb(lamp), wh = [255, 246, 226];
+  const cold = p.snowtint === "gray" ? (tn ? [52, 56, 72] : [50, 52, 60]) : p.snowtint === "violet" ? [58, 44, 88] : tn ? [36, 50, 96] : [36, 48, 84];
+  /** Цвет пикселя ночью (o[0…2]) и под лампой (o[3…5]). */
+  const look = (sx, sy, o) => {
+    lwHit(V, T, sx, sy, g);
+    const far = 1 - 0.45 * lwSm(3, 12, g.y), am = night * far * g.ao * (0.62 + 0.38 * g.nz + 0.22 * g.nx - 0.1 * g.ny);
+    let e = lwLamp(V, T, g, p) * bright;
+    if (flat) e = Math.round(clamp(e, 0, 1.2) * 6) / 6;
+    const w = clamp((e - 0.62) * 0.7, 0, 0.5), q = Math.min(1.04, e), al = [g.r, g.g, g.b];
+    for (let c = 0; c < 3; c++) { const v = cold[c] * am * (0.25 + 0.75 * al[c]); o[c] += v; o[c + 3] += v * (1 - 0.8 * lwSm(0.05, 0.6, e)) + (lc[c] * (1 - w) + wh[c] * w) * q * al[c]; }
+  };
+  const o = [0, 0, 0, 0, 0, 0];
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) {
+    o.fill(0); look(x + 0.5, y + 0.5, o);
+    zb[i] = g.z; idb[i] = g.id; for (let c = 0; c < 3; c++) { N[i * 3 + c] = o[c]; E[i * 3 + c] = o[c + 3]; }
+  }
+  // сглаживание — только на краях предметов
+  for (let y = 1, i; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    i = y * W + x;
+    if (idb[i] === idb[i - 1] && idb[i] === idb[i - W] && Math.abs(zb[i] - zb[i - 1]) < 0.07 && Math.abs(zb[i] - zb[i - W]) < 0.07 && idb[i] === idb[i + 1] && idb[i] === idb[i + W]) continue;
+    o.fill(0); for (const [u, v] of [[0.25, 0.12], [0.88, 0.25], [0.12, 0.75], [0.75, 0.88]]) look(x + u, y + v, o);
+    for (let c = 0; c < 3; c++) { N[i * 3 + c] = o[c] / 4; E[i * 3 + c] = o[c + 3] / 4; }
+  }
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) {
+    const t = tn && !flat ? LC_BAYER[(y & 3) * 4 + (x & 3)] : 0;
+    for (let c = 0; c < 3; c++) { const u = Math.min(255, N[i * 3 + c] + t), v = Math.min(255, E[i * 3 + c] + t); ia.data[i * 4 + c] = tn ? u & 0xf8 : u; ib.data[i * 4 + c] = tn ? v & 0xf8 : v; }
+    ia.data[i * 4 + 3] = ib.data[i * 4 + 3] = 255;
+  }
+  a.putImageData(ia, 0, 0); b.putImageData(ib, 0, 0);
+  if (p.around !== "cars" && p.around !== "none") { lwBench(a, V, p, cold.map((v) => v * night), null, 0); lwBench(b, V, p, cold.map((v) => v * night), lc, bright); }
+  mem.lwA = A; mem.lwB = B;
+  const r = Math.ceil(9 * V.k) + 2, D = new OffscreenCanvas(r * 2, r * 2), dc = D.getContext("2d");
+  dc.fillStyle = lvRadial(dc, r, r, r, [[0, "rgba(190,206,240,0.34)"], [0.6, "rgba(190,206,240,0.24)"], [1, "rgba(190,206,240,0)"]], "#ffffff"); dc.fillRect(0, 0, r * 2, r * 2);
+  mem.lwDot = D;
+}
+/** Скамейка: доски, просвет под ними, снег на сиденье и спинке. Ставится в оба холста. */
+function lwBench(c, V, p, cold, lamp, bright) {
+  const [bx, by, a] = LW_BENCH, cs = Math.cos(a), sn = Math.sin(a), Q = (u, v, z) => V.P(bx + u * cs - v * sn, by + u * sn + v * cs, z), cap = clamp(lcPct(p.cover), 0, 2), e = lamp ? 0.42 * bright / clamp(1 / clamp(lcPct(p.cone), 0.4, 2), 0.7, 2) : 0;
+  const col = (al, am, k) => { const v = [0, 1, 2].map((i) => cold[i] * am * (0.25 + 0.75 * al[i]) * (lamp ? 1 - 0.5 * Math.min(1, e * k) : 1) + (lamp ? lamp[i] * al[i] * e * k : 0)); return V.tn ? lv565(hex(v.map((x) => clamp(x, 0, 255)))) : hex(v.map((x) => clamp(x, 0, 255))); }, wood = (k, am = 0.7) => col([0.5, 0.31, 0.18], am, k), snow = (k, am = 1) => col([1, 1, 1], am, k), S = V.S;
+  const slab = (u0, u1, v0, v1, z0, z1, top, front) => { lwPoly(c, [Q(u0, v0, z1), Q(u1, v0, z1), Q(u1, v1, z1), Q(u0, v1, z1)], top); lwPoly(c, [Q(u0, v0, z0), Q(u1, v0, z0), Q(u1, v0, z1), Q(u0, v0, z1)], front); };
+  const leg = (u, v, z) => lwLine(c, [Q(u, v, 0), Q(u, v, z)], Math.max(V.tn ? 2 : 1.4, 0.05 * S), wood(0.5, 0.5), "butt");
+  for (const u of [-0.66, 0.66]) leg(u, 0.24, 0.86);
+  slab(-0.8, 0.8, 0.2, 0.26, 0.52, 0.64, wood(0.7), wood(0.9)); slab(-0.8, 0.8, 0.2, 0.27, 0.7, 0.86, wood(0.7), wood(1.1));
+  if (cap > 0.05) lwPoly(c, [Q(-0.81, 0.19, 0.85), Q(0.81, 0.19, 0.85), Q(0.8, 0.25, 0.87 + 0.07 * cap), Q(0.3, 0.25, 0.89 + 0.09 * cap), Q(-0.4, 0.25, 0.88 + 0.08 * cap), Q(-0.8, 0.25, 0.87 + 0.06 * cap)], snow(1.05));
+  for (const u of [-0.66, 0.66]) leg(u, -0.24, 0.4);
+  slab(-0.8, 0.8, -0.27, 0.17, 0.37, 0.43, wood(0.8), wood(1));
+  if (cap > 0.05) { const t = 0.43 + 0.08 * Math.min(1.6, cap); lwPoly(c, [Q(-0.79, -0.26, 0.42), Q(0.79, -0.26, 0.42), Q(0.77, -0.23, t), Q(-0.77, -0.23, t)], snow(1.3)); lwPoly(c, [Q(-0.77, -0.23, t), Q(0.77, -0.23, t), Q(0.78, 0.16, t), Q(-0.78, 0.16, t)], snow(1)); }
+}
+/** Второй свет на той же поверхности — отдельный холст, прибавляется сверху. fn(g) → сила 0…1. */
+function lwLayer(mem, V, col, fn) {
+  const { W, H, tn } = V, O = new OffscreenCanvas(W, H), c = O.getContext("2d"), im = c.createImageData(W, H), g = LW_G(), l = rgb(col);
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i += 4) {
+    lwHit(V, mem.lwT, x + 0.5, y + 0.5, g);
+    const e = fn(g); if (e <= 0.004) continue;
+    const al = [g.r, g.g, g.b], t = tn ? LC_BAYER[(y & 3) * 4 + (x & 3)] : 0;
+    for (let q = 0; q < 3; q++) { const v = l[q] * e * al[q] + t; im.data[i + q] = tn ? v & 0xf8 : v; } im.data[i + 3] = 255;
+  }
+  c.putImageData(im, 0, 0);
+  return O;
+}
+
+// ---------- события ----------
+// [слот, мс; зерно; сдвиг; доля слота, в которой событие может опоздать; как часто случается]
+const LW_EV = { walk: [84000, 0x6100, 58000, 0.3, 0.8], bird: [70000, 0x6200, 33000, 0.35, 0.8], win: [76000, 0x6300, 12000, 0.3, 0.8], car: [66000, 0x6400, 44000, 0.4, 0.75], visit: [75000, 0x6500, 9000, 0.1, 1] };
+function lwSlot(p, kind, now, back = 0) {
+  const ev = clamp(lcPct(p.events), 0, 4); if (ev < 0.04) return null;
+  const [T0, seed, shift, late, odds] = LW_EV[kind], T = T0 / ev, a = now + shift / ev, n = Math.floor(a / T) - back, N = Math.max(8, Math.round(LC_DAY / T)), m = ((n % N) + N) % N, r = (i) => hash01(seed + m * 13 + i * 7);
+  return r(0) > odds ? null : { T, n, m, t: a - n * T - T * late * r(9), r };
+}
+
+// ---------- снег ----------
+/** Свет лампы в воздухе. */
+function lwAir(V, x, y, z, cone) {
+  const dx = x - V.lamp[0], dy = y - V.lamp[1], dz = V.hl - z, r = Math.hypot(dx, dy); if (dz < 0.02) return 0;
+  return lwSm(1.12, 0.55, r / (0.32 + dz * 0.62 * cone)) / (1 + ((r * r + dz * dz) / 4.4));
+}
+function lwSnow(c, V, p, G, half) {
+  const { tn, k, z, W, H } = V, dens = clamp(lcPct(p.amount), 0, 3) * (G.red ? 0.5 : 1), size = clamp(lcPct(p.flake), 0.4, 3), len = clamp(lcPct(p.trail), 0, 2), sp = clamp(lcPct(p.speed), 0.05, 3), cone = clamp(lcPct(p.cone), 0.4, 2), bins = G.bins; for (const b of bins) b.length = 0;
+  const w0 = k * Math.pow(z, 0.7) * size, put = (x, y, zz, v, I, w, par) => {
+    const [ax, ay] = V.P(x, y, zz); if (ax < -9 || ay < -9 || ax > W + 9 || ay > H + 9) return;
+    const e = G.exp * len, [bx, by] = V.P(x - G.wv * par * e, y, zz + v * e), wd = Math.max(tn ? 2 : 1, w * w0), f = G.rect ? lwSm(0, 12 * k, Math.min(ax - G.rect[0], ay - G.rect[1], G.rect[0] + G.rect[2] - ax, G.rect[1] + G.rect[3] - ay)) : 1;
+    if (f <= 0.02) return;
+    const wc = Math.min(5, Math.max(0, Math.round(wd * 2) - 2)); let vx = bx - ax, vy = by - ay; const l = Math.hypot(vx, vy); if (l < wd * 0.6) { vx = 0; vy = -wd * 0.6; }
+    bins[lcBucket(I * f) * 6 + wc].push(ax, ay, ax + vx, ay + vy);
+  };
+  // снег у лампы: столб воздуха вокруг неё, за его краем света нет — заворот не виден
+  const more = clamp(lcPct(p.beam), 0, 3), N = Math.round((tn ? 1150 : 1000) * dens * more), R = 2.5 * Math.max(1, cone), top = V.hl + 0.1;
+  for (let i = half; i < N; i += 2) {
+    const q = i * 5 + 300007, y0 = (half ? -1 : 1) * hash01(q + 1) * 1.9 * Math.max(1, cone);   // чётные — за столбом, нечётные — перед ним
+    const v = (0.75 + 0.55 * hash01(q + 2)) * sp, par = 0.8 + 0.4 * hash01(q + 3), ph = hash01(q + 4), zz = top * (1 - lcFrac(ph + (G.ts * v) / top)), x = V.lamp[0] + (lcFrac(hash01(q) + (G.wd * par) / (2 * R)) * 2 - 1) * R + 0.05 * Math.sin(G.ts * (0.8 + ph) + ph * 30), I = lwAir(V, x, V.lamp[1] + y0, zz, cone);
+    if (I < 0.05 || hash01(q + 3) > (0.35 + I * 1.5) * Math.min(1, 0.16 + 1.2 * G.lv)) continue;
+    put(x, V.lamp[1] + y0, zz, v, Math.min(1, I * 1.25 * (0.6 + 0.8 * ph)) * G.lv, 1.05 + 0.9 * hash01(q + 2), par);
+  }
+  // снег по всему экрану: столбы над видимой землёй, холодный и слабый
+  if (p.area !== "lamp") {
+    const M = Math.round((tn ? 300 : 260) * dens * ((W * H) / (k * k * 57600)) ** 0.8), zt = 4.6, dim = clamp(lcPct(p.cool), 0, 2);
+    if (dim > 0) for (let i = half; i < M; i += 2) {
+      const q = i * 5 + 500009, vv = hash01(q + 1) * 1.75 - 0.05, d = V.ray(V.ox, vv * H), t = V.C[2] / -Math.min(-0.03, d[2]), y = V.C[1] + d[1] * t, wide = (W * 1.3 * t) / V.f, v = (0.7 + 0.6 * hash01(q + 2)) * sp, par = 0.8 + 0.5 * hash01(q + 3);
+      const xc = V.down(W / 2, vv * H)[0], x = xc + (lcFrac(hash01(q) + (G.wd * par) / wide) - 0.5) * wide + 0.06 * Math.sin(G.ts * (0.7 + hash01(q + 4)) + i), zz = zt * (1 - lcFrac(hash01(q + 4) + (G.ts * v) / zt)) - 0.02;
+      put(x, y, zz, v, Math.max(0.03, lwAir(V, x, y, zz, cone * 1.4) * 0.8 * G.lv), 0.9 + 0.8 * hash01(q + 2) + zz * 0.09, par);
+    }
+  }
+  lcStrokes(c, G, tn);
+}
+/** Близкие к окну хлопья: крупные, размытые. */
+function lwNear(c, V, p, G) {
+  const { W, H, k, tn } = V, b = clamp(lcPct(p.blur), 0, 3), N = Math.round(9 * Math.min(1.6, b) * (V.wide ? 1.6 : 1)), sp = clamp(lcPct(p.speed), 0.05, 3);
+  for (let i = 0; i < N; i++) {
+    const a = hash01(i * 4 + 700001), d = hash01(i * 4 + 700002), e = hash01(i * 4 + 700003), y = lcFrac(d + (G.ts * (70 + 50 * e) * sp * k) / (H + 40 * k)) * (H + 40 * k) - 20 * k, x = lcFrac(a + (G.wd * 95 * k) / (W + 60 * k)) * (W + 60 * k) - 30 * k, r = (3 + 3.5 * e) * k * Math.max(0.6, Math.min(1.6, b));
+    if (tn || !G.dot) { c.fillStyle = "#dfe6ff"; lvCircle(c, x, y, r * 0.38); c.fill(); } else c.drawImage(G.dot, x - r, y - r, r * 2, r * 2);
+  }
+}
+/** Позёмка: струи снега бегут по земле, пока дует. */
+function lwDrift(c, V, p, G) {
+  const amp = lwSm(0.12, 0.6, Math.abs(G.w.g)); if (amp <= 0) return;
+  const bins = G.bins, N = Math.round(130 * clamp(lcPct(p.gust), 0.3, 1.6)), sg = Math.sign(G.wv) || 1, X = 9; for (const b of bins) b.length = 0;
+  for (let i = 0; i < N; i++) {
+    const a = hash01(i * 5 + 800001), b = hash01(i * 5 + 800002), e = hash01(i * 5 + 800003); if (e > amp) continue;
+    const y = -2.4 + (V.car || p.around === "none" ? 8.4 : 5.4) * b, sp = 1.1 + 0.8 * a, x = lcFrac(a * 7 + (G.wd * sp) / (2 * X)) * 2 * X - X, L = (0.22 + 0.34 * e) * (0.5 + 0.5 * amp), n = 4, r = Math.hypot(x - V.lamp[0], y - V.lamp[1]), I = clamp(0.62 / (1 + (r / 2.6) ** 2) * G.lv, 0.05, 1), bk = Math.min(4, lcBucket(I));
+    const f = (t) => V.P(x - sg * L * t, y + 0.07 * Math.sin((x - sg * L * t) * 3.2 + a * 20), 0.07);
+    for (let j = 0; j < n; j++) { const u = f(j / n), w = f((j + 1) / n); if (Math.max(u[0], w[0]) < 0 || Math.min(u[0], w[0]) > V.W) continue; bins[bk * 6 + (V.tn ? 2 : 0)].push(u[0], u[1], w[0], w[1]); }
+  }
+  lcStrokes(c, G, V.tn);
+}
+
+// ---------- фонарь ----------
+const lwLine = (c, pts, w, st, cap = "round") => { c.strokeStyle = st; c.lineWidth = w; c.lineCap = cap; c.lineJoin = "round"; c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.stroke(); };
+const lwPoly = (c, pts, f) => { c.fillStyle = f; c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); c.fill(); };
+/** Сколько снега на плафоне, 0…1: после порыва или птицы нарастает заново. */
+function lwPost(c, V, p, G, now) {
+  const { hl, tn, P, S } = V, lit = (n, l, v) => mix(n, mix("#000000", l, clamp(v)), clamp(G.lv * Math.min(1, G.bright))), lw = (m, min = tn ? 2 : 1.2) => Math.max(min, m * S);
+  const dark = tn ? "#3a4878" : "#29304a", cream = mix(G.lamp, "#ffffff", 0.25), sl = lcSlide(p, now), cap = clamp(lcPct(p.cap), 0, 2) * (sl ? 0.2 + 0.8 * clamp(sl.t / 70000) : 1);
+  // столб: внизу толще, светлее к лампе; левая грань светлая, правая в тени
+  const seg = 10, R = 0.052, zt = hl - 0.42, at = (t) => P(0, 0, zt * t);
+  for (let i = 0; i < seg; i++) {
+    const a = at(i / seg), b = at((i + 1) / seg), v = 0.5 + 0.42 * lwSm(0.2, 1, (i + 1) / seg), w = R * 2 * (1.12 - 0.18 * (i / seg));
+    lwLine(c, [a, b], lw(w, tn ? 4 : 3), lit(dark, cream, v * 0.52), "butt");
+    lwLine(c, [[a[0] - w * S * 0.24, a[1]], [b[0] - w * S * 0.24, b[1]]], lw(w * 0.46, tn ? 2 : 1.4), lit(tn ? "#5468a8" : "#4a5678", cream, v), "butt");
+  }
+  const arm = []; for (let i = 0; i <= 9; i++) { const a = (i / 9) * (Math.PI / 2); arm.push(P(-0.42 * (1 - Math.cos(a)), 0, zt + 0.46 * Math.sin(a))); } arm.push(P(-0.76, -0.02, hl + 0.05));
+  lwLine(c, arm, lw(0.088, tn ? 4 : 3), lit(dark, cream, 0.42), "butt"); lwLine(c, arm.map(([x, y]) => [x - 0.012 * S, y + 0.018 * S]), lw(0.036, tn ? 2 : 1), lit(dark, cream, 0.8), "butt");
+  const snow = tn ? exact565(mix("#8fa4e8", G.lamp, 0.3 * G.lv)) : mix("#8493bd", G.lamp, 0.25 * G.lv), snowHi = tn ? "#d6e0ff" : "#b9c7e8";
+  if (cap > 0.15) lwLine(c, arm.slice(4).map(([x, y]) => [x + 0.004 * S, y - (0.035 + 0.012 * cap) * S]), lw(0.05 * Math.min(1.5, cap)), snow);
+  // плафон
+  const [lx, ly] = V.lamp, body = tn ? "#1c2440" : "#151a2a", v = clamp(G.lv * Math.min(1, 0.35 + 0.65 * G.bright) * (G.bright > 0 ? 1 : 0)), core = v > 0.12 ? mix(G.lamp, "#ffffff", clamp(0.35 + 0.6 * v)) : mix("#1c1a28", "#8a3414", G.bright > 0.02 ? clamp(v * 7 + 0.3) : 0), hot = tn ? exact565(mix("#201810", vivid(G.lamp), Math.min(1, v * 1.2))) : mix("#201810", G.lamp, v);
+  const glow = (r0, zz) => { if (tn || v < 0.02) return; const [x, y] = P(lx, ly - 0.1, zz), r = r0 * S; c.globalCompositeOperation = "lighter"; c.fillStyle = lvRadial(c, x, y, r, [[0, rgba(G.lamp, 0.75 * v)], [0.25, rgba(G.lamp, 0.34 * v)], [0.6, rgba(G.lamp, 0.09 * v)], [1, rgba(G.lamp, 0)]], "rgba(0,0,0,0)"); c.fillRect(x - r, y - r, r * 2, r * 2); c.globalCompositeOperation = "source-over"; };
+  if (p.head === "globe") {
+    const [x, y] = P(lx, ly, hl - 0.06), r = 0.2 * S; lwLine(c, [arm[arm.length - 1], P(lx, ly, hl + 0.1)], lw(0.07, 3), lit(dark, cream, 0.5)); c.fillStyle = hot; lvCircle(c, x, y, r * (tn ? 1.12 : 1)); c.fill(); c.fillStyle = core; lvCircle(c, x, y, r * 0.84); c.fill();
+    if (cap > 0.15) { c.fillStyle = snow; c.beginPath(); lcPath(c, [[-0.95, -0.35], [-0.6, -0.95 - 0.2 * cap], [0, -1.15 - 0.3 * cap], [0.6, -0.95 - 0.2 * cap], [0.95, -0.35], [0, -0.62]].map(([a, b]) => [x + a * r, y + b * r]), true); c.fill(); }
+    glow(0.62, hl - 0.06);
+  } else if (p.head === "bell") {
+    const ring = (r, zz) => { const o = []; for (let i = 0; i < 20; i++) { const a = (i / 20) * LV_TAU; o.push(P(lx + r * Math.cos(a), ly + r * Math.sin(a), zz)); } return o; };
+    lwLine(c, [arm[arm.length - 1], P(lx, ly, hl + 0.2)], lw(0.07, 3), lit(dark, cream, 0.5));
+    const [x, y] = P(lx, ly - 0.02, hl - 0.13); c.fillStyle = hot; c.beginPath(); c.ellipse(x, y, 0.2 * S, 0.17 * S, 0, 0, LV_TAU); c.fill(); c.fillStyle = core; c.beginPath(); c.ellipse(x, y, 0.15 * S, 0.13 * S, 0, 0, LV_TAU); c.fill(); glow(0.62, hl - 0.13);
+    lwPoly(c, ring(0.29, hl - 0.02), body); lwPoly(c, ring(0.17, hl + 0.1), lit(dark, cream, 0.1)); if (cap > 0.15) { lwPoly(c, ring(0.12 + 0.13 * Math.min(1, cap), hl + 0.1), snow); lwPoly(c, ring(0.07 + 0.08 * Math.min(1, cap), hl + 0.14 + 0.05 * cap), snowHi); }
+  } else {                                                             // плоский уличный, как на фото
+    const q = (u, w, zz) => P(-0.72 - u * 0.78, ly + w, zz), y0 = -0.15;
+    c.fillStyle = hot; lwPoly(c, [q(0.3, y0, hl + 0.0), q(0.98, y0 + 0.02, hl), q(0.93, y0, hl - 0.15), q(0.36, y0, hl - 0.15)], hot);
+    lwPoly(c, [q(0.36, y0, hl + 0.0), q(0.92, y0 + 0.02, hl), q(0.88, y0, hl - 0.105), q(0.41, y0, hl - 0.105)], core);
+    glow(0.72, hl - 0.08);
+    lwPoly(c, [q(-0.04, -0.06, hl + 0.05), q(0.22, y0, hl + 0.02), q(1, y0 + 0.03, hl), q(1.06, 0, hl), q(1, 0.13, hl), q(0.22, 0.15, hl + 0.04), q(-0.04, 0.06, hl + 0.06)], body);
+    if (cap > 0.15) { const e = Math.min(1.2, cap), t = hl + 0.05 + 0.06 * e; lwPoly(c, [q(0.12, -0.06 * e, t), q(0.3, -0.1 * e, t), q(0.94, -0.09 * e, t - 0.04), q(1, 0.02, t - 0.03), q(0.92, 0.12, t), q(0.25, 0.14, t + 0.02), q(0.08, 0.06, t + 0.02)], snow); lwLine(c, [q(0.24, 0.1, t + 0.04), q(0.6, 0.11, t + 0.04), q(0.9, 0.09, t + 0.01)], lw(0.035), snowHi); }
+  }
+  // съехавший снег
+  const fall = (t, m, n) => {
+    if (t < 0 || t > 1900) return;
+    const bins = G.bins; for (const b of bins) b.length = 0;
+    for (let i = 0; i < n; i++) {
+      const a = hash01(i * 3 + m * 7 + 90001), b = hash01(i * 3 + 90002), d = hash01(i * 3 + 90003), tt = t / 1000 - d * 0.35; if (tt < 0) continue;
+      const zz = hl + 0.05 - (0.6 * tt + 2.4 * tt * tt) * (0.7 + 0.5 * b); if (zz < 0) continue;
+      const [x, y] = P(-0.8 - 0.7 * a + G.sg * 0.35 * tt * d, ly - 0.16 - 0.3 * tt * (b - 0.2), zz), w = (b > 0.7 ? 2.8 : 1.6) * V.k * Math.pow(V.z, 0.8);
+      bins[Math.max(1, lcBucket(0.75 * G.lv)) * 6 + Math.min(5, Math.max(0, Math.round(Math.max(tn ? 2 : 1, w) * 2) - 2))].push(x, y, x, y - (1.5 + 3 * tt) * V.k);
+    }
+    lcStrokes(c, G, tn);
+  };
+  if (sl && cap > 0) fall(sl.t, sl.m, 40);
+  const b = lwBirdAt(p, now); if (b && lcPct(p.cap) > 0) { fall(b.t - b.in, b.e.m, 16); fall(b.t - b.in - b.sit, b.e.m + 50, 12); }
+}
+
+// ---------- котик ----------
+// Поза: таз, грудь, голова [x вперёд, y вверх, радиус], наклон головы, лапы передние и задние, хвост — три точки; единица ≈ 1,2 см.
+const LW_POSE = {
+  sit: [-7, 9, 9, 3, 19, 7, 8, 31, 7.2, 0.05, 7, 0, 10, 0, -1, 0, 1, 0, -14, 4, -21, 3, -27, 6, 0],
+  look: [-7, 9, 9, 2, 19.5, 7, 6, 32.5, 7.2, 0.85, 7, 0, 10, 0, -1, 0, 1, 0, -14, 4, -22, 3, -28, 8, 0],
+  stand: [-4, 15, 8.6, 1, 32, 7.2, 5, 45.5, 7, 0.75, 15, 45, 13, 37, -7, 0, 2, 0, -12, 9, -20, 6, -29, 11, 0],
+  left: [-4, 15, 8.6, 1.5, 32.5, 7.2, 6, 46, 7, 0.95, 17, 57, 13, 36, -7, 0, 3, 0, -12, 9, -21, 9, -29, 16, 0],
+  right: [-3, 15, 8.6, 2, 32.5, 7.2, 6.5, 46, 7, 0.9, 14, 35, 19, 54, -6, 0, 3, 0, -12, 9, -20, 5, -30, 7, 0],
+  clap: [-4, 16, 8.4, 1, 34, 7.2, 4, 47.5, 7, 1.05, 13, 60, 16.5, 58, -6, 0, 1, 0, -12, 10, -20, 8, -28, 15, 0],
+  crouch: [-12, 10, 8.6, 6, 8.5, 7, 15, 14, 7, 0.45, 16, 0, 11, 0, -10, 0, -6, 0, -20, 9, -28, 13, -34, 9, 0],
+  jump: [-4, 17, 8, 3, 33, 7, 8, 45.5, 7, 0.95, 17, 58, 14, 54, -10, 5, -5, 1, -12, 13, -18, 6, -21, -3, 17],
+  wash: [-7, 9, 9, 3, 18.5, 7, 9, 28, 7.2, -0.55, 14, 24, 9, 0, -1, 0, 1, 0, -14, 4, -21, 3, -27, 5, 0],
+  walk: [-11, 19, 7.6, 8, 20, 6.8, 18, 28, 6.8, 0.05, 9, 0, 8, 0, -12, 0, -11, 0, -18, 23, -25, 30, -28, 39, 0],
+};
+// Сценки: [мс, поза]; начало и конец — sit. hits — [мс, x, y]: сюда в этот миг прилетает снежинка.
+const LW_PLAY = {
+  catch: { keys: [[0, "sit"], [700, "look"], [2000, "look"], [2600, "stand"], [3400, "stand"], [3650, "left"], [3850, "left"], [4250, "stand"], [4900, "stand"], [5150, "right"], [5350, "right"], [5800, "stand"], [6700, "stand"], [7000, "clap"], [7600, "clap"], [8300, "sit"], [9200, "sit"]], hits: [[3700, 18, 59], [5200, 20, 57], [7050, 15, 61]] },
+  leap: { keys: [[0, "sit"], [600, "look"], [1800, "look"], [2400, "crouch"], [3700, "crouch"], [3950, "jump"], [4250, "jump"], [4550, "crouch"], [5100, "crouch"], [5900, "look"], [6900, "look"], [7600, "sit"], [8200, "sit"]], hits: [[4050, 17, 76]] },
+  wash: { keys: [[0, "sit"], [900, "wash"], [5200, "wash"], [6100, "sit"], [7000, "sit"]], hits: [] },
+  rest: { keys: [[0, "sit"], [2200, "sit"], [3000, "look"], [5600, "look"], [6400, "sit"], [8000, "sit"]], hits: [] },
+};
+const lwMix = (a, b, k) => a.map((v, i) => lvLerp(v, b[i], k));
+function lwKeys(keys, t) {
+  let i = 1; while (i < keys.length - 1 && keys[i][0] < t) i++;
+  return lwMix(LW_POSE[keys[i - 1][1]], LW_POSE[keys[i][1]], easeInOutCubic(clamp((t - keys[i - 1][0]) / (keys[i][0] - keys[i - 1][0]))));
+}
+/** Что делает котик сейчас: место, направление, поза, снежинка у лап. null — его нет. */
+function lwCat(p, V, now, back = 0) {
+  if (p.cat === "no") return null;
+  const lazy = 1 - clamp(lcPct(p.play, 60)), T = 10000, step = (ms) => {
+    const n = Math.floor(ms / T), t = ms - n * T, a = hash01(n * 3 + 41), b = hash01(n * 3 + 42), kind = a < lazy ? (b < 0.5 ? "wash" : "rest") : b < 0.68 ? "catch" : "leap", Q = LW_PLAY[kind];
+    return { kind, t, q: lwKeys(Q.keys, t), hits: Q.hits };
+  };
+  const sway = (q) => { const s = now / 1000; q[21] += 1.6 * Math.sin(s * 1.9); q[23] += 2.4 * Math.sin(s * 1.9 - 0.7); q[4] += 0.35 * Math.sin(s * 2.4); return q; };
+  let r = { dir: -1, dx: 0, w: 0 }, came = 1;
+  if (p.cat === "visit") {
+    const e = lwSlot(p, "visit", now, back); if (!e) return null;
+    const stay = Math.min(clamp(lcN(p.stay, 35), 5, 120) * 1000, e.T * 0.75), far = Math.max(1.2, V.down(V.W + 30 * V.k, V.P(...V.cat)[1], V.cat[2])[0] - V.cat[0]), go = (far / 0.75) * 1000, t = e.t; if (t < 0) return null;
+    r = { ...r, e, far, go, stay, t };
+    if (t > stay + go * 2) return { ...r, gone: t - stay - go * 2 };
+    if (t < go || t > go + stay) {
+      const dist = t < go ? far * (1 - t / go) : (far * (t - go - stay)) / go, ph = dist * 21, q = LW_POSE.walk.slice(), f = [[10, 0], [12, Math.PI], [14, Math.PI * 0.55], [16, Math.PI * 1.55]];
+      for (const [i, a] of f) { q[i] += 6 * Math.sin(ph + a); q[i + 1] = Math.max(0, 3.4 * Math.cos(ph + a)); }
+      q[7] += 0.6 * Math.sin(ph * 2);
+      const near = t < go ? lwSm(0, 0.16, dist / far) : lwSm(0, 0.12, dist / far);
+      return { ...r, dx: dist, dir: t < go ? -1 : near < 0.5 ? -1 : 1, q: lwMix(LW_POSE.sit, q, near), hits: [], walk: true };
+    }
+    came = t - go;
+    const s = step(came); if (stay - came < T - (came % T)) s.q = lwMix(s.q, LW_POSE.sit, lwSm(stay - 1400, stay - 500, came)), s.hits = stay - came < 1400 ? [] : s.hits;
+    r = { ...r, ...s };
+  } else r = { ...r, ...step(now) };
+  // гость или птица: садится и смотрит
+  const w = lwGuest(p, V, now); if (w.k > 0) { r.q = lwMix(r.q, LW_POSE[w.up ? "look" : "sit"], w.k); if (w.k > 0.3) r.hits = []; }
+  if (r.kind === "wash") { const u = lwSm(900, 1300, r.t) * lwSm(5300, 4900, r.t) * (1 - w.k); r.q[7] += u * 1.6 * Math.sin(now / 130); r.q[11] += u * 1.8 * Math.sin(now / 130 + 0.6); }
+  if (r.kind === "leap" && r.t > 2600 && r.t < 3700) r.q[0] += 0.9 * Math.sin(now / 55);                     // примеривается
+  r.q = sway(r.q);
+  return r;
+}
+/** Кого разглядывает котик: 0…1 и вверх ли смотреть. */
+function lwGuest(p, V, now) {
+  const b = lwBirdAt(p, now); if (b) return { k: lwSm(300, 900, b.t) * lwSm(b.in * 2 + b.sit + 500, b.in * 2 + b.sit - 300, b.t), up: true };
+  const w = lwWalker(p, V, now, 0); if (w && w.on) return { k: lwSm(0, 900, w.t) * lwSm(w.T, w.T - 900, w.t), up: false };
+  return { k: 0 };
+}
+const LW_COAT = { tabby: ["#8a5228", "#4a2812", "#e8c79c"], ginger: ["#d8691c", "#8e3a0c", "#ffdcae"], gray: ["#6c7180", "#3a3e4c", "#c9ccd6"], black: ["#23222c", "#121118", "#3a3844"], white: ["#efe6da", "#b9ab9c", "#ffffff"] };
+function lwCatDraw(c, V, p, G, r, now) {
+  if (!r || !r.q) return;
+  const { tn, k } = V, q = r.q, [gx0, gy, gz] = V.cat, gx = gx0 + r.dx, sz = 0.0122 * clamp(lcPct(p.catsize), 0.5, 2), [ox, oy, pm] = V.P(gx, gy, gz), u = pm * sz, d = r.dir;
+  const lit = clamp(G.lv * Math.min(1.1, G.bright)), [coat, dark, light] = LW_COAT[p.coat] ?? LW_COAT.tabby, nt = tn ? "#26305a" : "#141828", col = (h, v = 1) => mix(mix(nt, h, 0.18), mix("#000000", h, Math.min(1, v)), lit);
+  const M = (x, y) => [ox + (d * x * V.cr + (y + q[24]) * V.sr) * u, oy + (d * x * V.sr - (y + q[24]) * V.cr) * u];
+  // тень: те же шары и лапы, спроецированные от лампы
+  const cosA = 0.78, sinA = 0.5, SH = (x, y) => { const [a, b] = V.shade(gx + d * x * sz * cosA, gy - d * x * sz * sinA, gz + Math.max(0, y + q[24]) * sz, gz); return V.P(a, b, gz); };
+  const limb = (map, a, b, ra, rb, uu) => { const [x0, y0] = map(...a), [x1, y1] = map(...b), l = Math.hypot(x1 - x0, y1 - y0) || 1, nx = -(y1 - y0) / l, ny = (x1 - x0) / l, A = ra * uu, B = rb * uu; c.moveTo(x0 - nx * A, y0 - ny * A); c.lineTo(x1 - nx * B, y1 - ny * B); c.lineTo(x1 + nx * B, y1 + ny * B); c.lineTo(x0 + nx * A, y0 + ny * A); c.closePath(); c.moveTo(x0 + A, y0); c.arc(x0, y0, A, 0, LV_TAU); c.moveTo(x1 + B, y1); c.arc(x1, y1, B, 0, LV_TAU); };
+  const hip = [q[0], q[1]], ch = [q[3], q[4]], hd = [q[6], q[7]], up = q[9], ca = Math.cos(up), sa = Math.sin(up), h = (a, b) => [hd[0] + a * ca - b * sa, hd[1] + a * sa + b * ca], ce = Math.cos(up * 0.45), se = Math.sin(up * 0.45), ear = (a, b) => [hd[0] + a * ce - b * se, hd[1] + a * se + b * ce];
+  const tail = [[hip[0] - q[2] * 0.6, hip[1] - 1], [q[18], q[19]], [q[20], q[21]], [q[22], q[23]]], fem = [hip[0] + 1.5, hip[1] - 2], sho = [ch[0] + 1.5, ch[1] - 1];
+  if (lit > 0.03) {
+    c.fillStyle = `rgba(${tn ? "56,32,24" : "44,36,44"},${(0.66 * lit).toFixed(3)})`; c.beginPath();
+    const s = u * 0.82; limb(SH, hip, ch, q[2], q[5], s); limb(SH, ch, hd, q[5] * 0.8, q[8] * 0.95, s); limb(SH, sho, [q[10], q[11]], 2.6, 2, s); limb(SH, sho, [q[12], q[13]], 2.6, 2, s); limb(SH, fem, [q[14], q[15]], 3.4, 2.2, s); limb(SH, fem, [q[16], q[17]], 3.4, 2.2, s);
+    for (let i = 0; i < 3; i++) limb(SH, tail[i], tail[i + 1], 2.4, 2.2, s); for (const e of [-1, 1]) limb(SH, ear(-1 + e * 2.8, 5), ear(-1.2 + e * 4, 11), 2, 0.4, s);
+    c.fill();
+  }
+  c.fillStyle = `rgba(20,20,40,${(0.3 + 0.2 * lit).toFixed(2)})`; c.beginPath(); c.ellipse(ox + d * -1.5 * u, oy + 0.6 * u, (11 - q[24] * 0.2) * u, 3.2 * u, 0, 0, LV_TAU); c.fill();   // примятый снег под лапами
+  const body = (cBody, cFar, cTail, cHead, wide) => {
+    const b = (f) => { c.beginPath(); f(); c.fill(); }, e = wide;
+    c.fillStyle = cTail; b(() => { const pts = []; for (let i = 0; i < 3; i++) for (let j = 0; j < 4; j++) { const t = j / 4, A = tail[Math.max(0, i - 1)], B = tail[i], C = tail[i + 1], E = tail[Math.min(3, i + 2)]; pts.push([0, 1].map((n) => 0.5 * (2 * B[n] + (C[n] - A[n]) * t + (2 * A[n] - 5 * B[n] + 4 * C[n] - E[n]) * t * t + (3 * B[n] - A[n] - 3 * C[n] + E[n]) * t * t * t))); } pts.push(tail[3]); for (let i = 0; i < pts.length - 1; i++) limb(M, pts[i], pts[i + 1], 2.5 + e, 2.4 + e, u); });
+    c.fillStyle = cFar; b(() => { limb(M, sho, [q[12], q[13] + 1.8], 3.2 + e, 2.4 + e, u); limb(M, fem, [q[14], q[15] + 1.8], 4 + e, 2.5 + e, u); });
+    c.fillStyle = cBody; b(() => { limb(M, hip, ch, q[2] + e, q[5] + e, u); limb(M, ch, hd, q[5] * 0.82 + e, q[8] * 0.8 + e, u); limb(M, fem, [q[16], q[17] + 1.8], 4.6 + e, 2.6 + e, u); limb(M, sho, [q[10], q[11] + 1.8], 3.3 + e, 2.5 + e, u); });
+    c.fillStyle = cHead; b(() => { const [x, y] = M(...hd); lvCircle(c, x, y, (q[8] + e) * u); c.fill(); c.beginPath(); limb(M, h(2, -1.2), h(5.6, -1.6), 4 + e, 2.9 + e, u); });
+    for (const s of [1, -1]) lwPoly(c, [M(...ear(s * 3.4 - 3.6 - e, 4.4)), M(...ear(s * 3.8 - 1, 12.6 + e * 1.3)), M(...ear(s * 3 + 2.4 + e, 4.8))], s > 0 ? cFar : cHead);
+  };
+  const rim = col(mix(light, G.lamp, 0.35), 1);
+  c.save(); c.translate(-0.7 * k * Math.min(1.6, V.z), -0.75 * k * Math.min(1.6, V.z)); if (lit > 0.1) body(rim, rim, rim, rim, 0.2); c.restore();                      // кромка света от лампы
+  body(col(coat, 0.86), col(dark, 0.95), col(dark, 1), col(coat, 0.95), 0);
+  if (p.coat !== "black" && p.coat !== "white") { const n = 4; for (let i = 0; i < n; i++) { const t = 0.12 + (0.8 * i) / n, x = lvLerp(hip[0], ch[0], t), y = lvLerp(hip[1], ch[1], t), rr = lvLerp(q[2], q[5], t), l = Math.hypot(ch[0] - hip[0], ch[1] - hip[1]) || 1, nx = -(ch[1] - hip[1]) / l, ny = (ch[0] - hip[0]) / l; lwLine(c, [M(x + nx * rr * 0.95, y + ny * rr * 0.95), M(x + nx * rr * 0.1, y + ny * rr * 0.1 - 1)], Math.max(1, 2 * u), col(dark, 0.9)); } }
+  c.fillStyle = col(light, 0.95); { const [x, y] = M(...h(5.2, -2.4)); lvCircle(c, x, y, 2.9 * u); c.fill(); } for (const i of [10, 16]) { const [x, y] = M(q[i] + 0.6, q[i + 1] + 1.6); lvCircle(c, x, y, 2.5 * u); c.fill(); } { const a = M(ch[0] + 4.2, ch[1] + 2), b = M(ch[0] + 3.4, ch[1] - 5); lwLine(c, [a, b], Math.max(1, 4.2 * u), col(light, 0.8)); }
+  const [ex, ey] = M(...h(3, 1.8)), shut = lcFrac(now / 3700) < 0.04; if (!shut) { c.fillStyle = lit < 0.35 ? (tn ? "#b0ff60" : "#a8e860") : "#0c0a0c"; lvCircle(c, ex, ey, Math.max(tn ? 1.1 : 0.8, (lit < 0.35 ? 1.9 : 1.25) * u)); c.fill(); if (lit < 0.35) { const [x, y] = M(...h(5.6, 1.2)); lvCircle(c, x, y, Math.max(tn ? 1 : 0.7, 1.5 * u)); c.fill(); } }   // без света глаза светятся
+  // снежинки, которых он ловит
+  for (const [th, hx, hy] of r.hits) {
+    const t = r.t - th, [x, y] = M(hx, hy); c.fillStyle = tn ? "#ffffff" : mix("#aab8e0", "#fffdf4", lit);
+    if (t < 0 && t > -2600) { const w = -t / 1000; lvCircle(c, x + d * (5 * Math.sin(w * 2.6)) * u, y - w * 17 * k * Math.pow(V.z, 0.8), Math.max(tn ? 2 : 1.5, 2.3 * u)); c.fill(); }
+    else if (t >= 0 && t < 650) for (let i = 0; i < 7; i++) { const a = -0.3 - i * 0.42, s = t / 1000, v = 34 + 16 * hash01(i + 5); lvCircle(c, x + d * -Math.cos(a) * v * s * u, y + (Math.sin(a) * v * s + 60 * s * s) * u, Math.max(tn ? 1.2 : 0.8, 1.5 * u * (1 - s))); c.fill(); }
+  }
+  if (r.kind === "leap" && r.t > 4500 && r.t < 5200) { const s = (r.t - 4500) / 1000; c.fillStyle = tn ? "#ffffff" : rgba(mix("#aab8e0", "#fffaf0", lit), 0.9 - s); for (let i = 0; i < 12; i++) { const a = (i / 11) * Math.PI, v = 22 + 20 * hash01(i + 60); lvCircle(c, ox + Math.cos(a) * v * (0.3 + s) * u, oy - (Math.sin(a) * v * s - 40 * s * s) * u, Math.max(1, 1.7 * u * (1 - s))); c.fill(); } }
+}
+/** Следы котика: от края кадра к месту, где он сидит. */
+function lwPaws(c, V, p, G, r) {
+  if (!r || V.car) return;
+  const sz = 0.0122 * clamp(lcPct(p.catsize), 0.5, 2), far = r.far ?? Math.max(1.2, V.down(V.W + 30 * V.k, V.P(...V.cat)[1])[0] - V.cat[0]), life = clamp(lcN(p.tracks, 45), 3, 120) * 1000, lit = clamp(G.lv * Math.min(1, G.bright));
+  const lanes = r.e ? [[0, Math.min(1, r.t / r.go)], ...(r.t > r.go + r.stay ? [[1, (r.t - r.go - r.stay) / r.go]] : [])] : [[0, 1]], step = 13 * sz;
+  for (const [lane, part] of lanes) for (let i = 0, x; (x = i * step) < far; i++) {
+    const done = lane ? x / far < part : 1 - x / far < part; if (!done) continue;
+    let f = 1; if (r.e) { const at = lane ? r.go + r.stay + (x / far) * r.go : r.go * (1 - x / far); f = 1 - (r.t - at) / life; if (f <= 0) continue; f = Math.ceil(f * 3) / 3; }
+    const wx = V.cat[0] + x + 0.09, wy = V.cat[1] - 0.03 + (lane ? -0.16 : 0) + 0.1 * Math.sin(x * 2.1 + lane) + (i % 2 ? 0.032 : -0.032), [sx, sy, q] = V.P(wx, wy, 0.02); if (sx > V.W + 5) continue;
+    c.fillStyle = `rgba(${V.tn ? "44,28,40" : "40,36,56"},${((0.34 + 0.24 * lit) * f).toFixed(2)})`; c.beginPath(); c.ellipse(sx, sy, Math.max(V.tn ? 1.6 : 1.1, 2.9 * sz * q), Math.max(V.tn ? 1.1 : 0.8, 2 * sz * q), 0, 0, LV_TAU); c.fill();
+  }
+}
+
+// ---------- прохожий под зонтом ----------
+function lwWalker(p, V, now, back) {
+  if (p.walk === false) return null;
+  const e = lwSlot(p, "walk", now, back); if (!e || e.t < 0) return null;
+  V.lwQ ??= (() => { const inside = (q) => { const [x, y] = lwWay(q), a = V.P(x, y, 0), b = V.P(x, y, 2); return Math.max(a[0], b[0]) > -45 * V.k * V.z && Math.min(a[0], b[0]) < V.W + 45 * V.k * V.z && a[1] > -10 && b[1] < V.H + 30 * V.k; }; let a = 9, b = -14; for (let q = -14; q <= 9; q += 0.25) if (inside(q)) { a = Math.min(a, q); b = Math.max(b, q); } return a < b ? [a - 0.3, b + 0.3] : [0, 0.5]; })();
+  const [a, b] = V.lwQ, v = 1.02, T = ((b - a) / v) * 1000, way = e.r(1) < 0.5 ? 1 : -1, t = e.t, on = t < T, s = (Math.min(t, T) / 1000) * v;
+  return { e, a, b, T, way, t, on, s, v, q: way > 0 ? a + s : b - s, at: (q) => ((way > 0 ? q - a : b - q) / v) * 1000 };
+}
+function lwSteps(c, V, p, G, w) {
+  const life = clamp(lcN(p.tracks, 45), 3, 120) * 1000, lit = clamp(G.lv * Math.min(1, G.bright)), step = 0.36;
+  for (let i = 0, q; (q = w.a + i * step) < w.b; i++) {
+    const age = (w.t - w.at(q)) / life; if (age < 0 || age >= 1) continue;
+    const f = Math.ceil((1 - age) * 3) / 3, [x, y] = lwWay(q, i % 2 ? 0.09 : -0.09), m = V.P(x, y, -0.06), n = V.P(x + LW_DIR[0] * 0.13, y + LW_DIR[1] * 0.13, -0.06);
+    lwLine(c, [m, n], Math.max(2, 0.085 * V.S), `rgba(${V.tn ? "44,28,40" : "40,36,56"},${((0.34 + 0.26 * lit) * f).toFixed(2)})`);
+  }
+}
+const LW_UMB = { red: "#e0281c", yellow: "#ffbe1a", blue: "#2f7dff", green: "#22b45a", dark: "#343a52" };
+function lwWalkDraw(c, V, p, G, w) {
+  if (!w.on) return;
+  const { tn, S } = V, [x, y] = lwWay(w.q), lit = clamp(G.lv * Math.min(1.1, G.bright)), ph = (w.s / 0.72) * Math.PI, bob = 0.02 * Math.abs(Math.cos(ph)), lean = clamp(G.w.g, -1, 1) * 0.12, um = LW_UMB[p.umbrella] ?? LW_UMB.red;
+  const dx = LW_DIR[0] * w.way, dy = LW_DIR[1] * w.way, nt = tn ? "#26305a" : "#10131f", at = (f, s, z) => [x + dx * f - dy * s, y + dy * f + dx * s, z];
+  const top = 2.02 + bob, rim = 1.8 + bob, R = 0.56, ring = []; for (let i = 0; i < 16; i++) { const a = (i / 16) * LV_TAU, r = i % 2 ? R * 0.94 : R; ring.push([x + dx * 0.1 + lean + r * Math.cos(a), y + dy * 0.1 + r * Math.sin(a), rim + (i % 2 ? 0.03 : -0.02) - lean * Math.cos(a) * 0.8]); }
+  const feet = [0, 1].map((i) => { const s = Math.sin(ph + i * Math.PI) * 0.3; return at(s, i ? 0.09 : -0.09, Math.max(0, Math.cos(ph + i * Math.PI)) * 0.1 - 0.05); });
+  // тень зонта и ног: поворачивается, пока он идёт мимо лампы
+  if (lit > 0.03) {
+    c.fillStyle = `rgba(${tn ? "50,30,26" : "40,34,46"},${(0.56 * lit).toFixed(3)})`; c.beginPath(); ring.forEach((q, i) => { const [a, b] = V.shade(...q), [u, v] = V.P(a, b, 0); if (i) c.lineTo(u, v); else c.moveTo(u, v); }); c.closePath(); c.fill();
+    const g0 = V.P(x, y, 0), g1 = V.P(...V.shade(x, y, 1.45), 0); lwLine(c, [g0, g1], Math.max(3, 0.3 * S), `rgba(${tn ? "50,30,26" : "40,34,46"},${(0.4 * lit).toFixed(3)})`);
+  }
+  const coat = mix(nt, "#4a3a34", 0.55 * lit), coatHi = mix(nt, mix("#8a6a50", G.lamp, 0.35), 0.8 * lit);
+  for (const f of feet) lwLine(c, [V.P(...at(0, 0, 0.72)), V.P(...f)], Math.max(2, 0.12 * S), mix(nt, "#1c1a24", 0.6 * lit));
+  const a = V.P(...at(0, 0, 0.45)), b = V.P(...at(0, 0, 1.42)), hw = 0.25 * S, hs = 0.17 * S, r = (q, o) => [q[0] + o * V.cr, q[1] + o * V.sr];
+  lwPoly(c, [r(a, -hw), r(b, -hs), r(b, hs), r(a, hw)], coat); lwLine(c, [r(a, -hw * 0.6), r(b, -hs * 0.6)], Math.max(1.5, 0.07 * S), coatHi);
+  const hand = V.P(...at(0.16, 0.1, 1.15)); lwLine(c, [V.P(...at(0, 0.12, 1.36)), hand], Math.max(2, 0.09 * S), coatHi);
+  { const [hx, hy] = V.P(...at(0.02, 0, 1.6)); c.fillStyle = mix(nt, "#6a4432", 0.7 * lit); lvCircle(c, hx, hy, 0.12 * S); c.fill(); }
+  const ax = V.P(x + dx * 0.1 + lean * 1.4, y + dy * 0.1, top + 0.03), pr = ring.map((q) => V.P(...q)), lv = [V.lamp[0] - x, V.lamp[1] - y], ll = Math.hypot(...lv) || 1;
+  for (let i = 0; i < 16; i += 2) {
+    const am = ((i + 1) / 16) * LV_TAU, f = 0.62 + 0.38 * ((Math.cos(am) * lv[0] + Math.sin(am) * lv[1]) / ll) * Math.min(1, ll);
+    lwPoly(c, [ax, pr[i], pr[i + 1], pr[(i + 2) % 16]], mix(mix(nt, um, tn ? 0.35 : 0.2), mix("#000000", um, clamp(f + (i % 4 ? 0.06 : 0))), lit));
+  }
+  for (let i = 0; i < 16; i += 2) lwLine(c, [ax, pr[i]], Math.max(1, 0.012 * S), rgba("#000000", 0.28));
+  // снег на куполе
+  c.fillStyle = mix("#7d8cba", mix(G.lamp, "#ffffff", 0.5), lit); c.beginPath(); lcPath(c, Array.from({ length: 9 }, (_, i) => { const a = (i / 9) * LV_TAU, r = R * (0.3 + 0.22 * hash01(i + w.e.m * 11)); return V.P(x + dx * 0.1 + lean * 1.2 + r * Math.cos(a), y + dy * 0.1 + 0.05 + r * Math.sin(a), top - 0.06); }), true); c.fill();
+}
+
+// ---------- птица на фонаре ----------
+function lwBirdAt(p, now) {
+  if (p.bird === "no") return null;
+  const e = lwSlot(p, "bird", now); if (!e) return null;
+  const fly = 1700, sit = 7000 + 5000 * e.r(2); return e.t < 0 || e.t > fly * 2 + sit ? null : { e, t: e.t, in: fly, sit };
+}
+function lwBird(c, V, p, G, now) {
+  const b = lwBirdAt(p, now); if (!b) return;
+  const { hl, tn, S } = V, red = p.bird === "bullfinch", u = S * (red ? 0.0135 : 0.0185) * clamp(lcPct(p.birdsize), 0.5, 2), perch = [-0.06, 0, hl - 0.1], lit = clamp(G.lv * Math.min(1, G.bright)), ink = mix(tn ? "#2c3868" : "#0d1020", "#2b2730", lit), hi = mix(tn ? "#5c70b8" : "#39435f", mix("#6a5f60", G.lamp, 0.3), lit), belly = mix("#4a2030", "#f0402c", 0.25 + 0.75 * lit);
+  const go = b.t < b.in ? 1 - easeOutCubic(b.t / b.in) : b.t > b.in + b.sit ? easeInOutCubic((b.t - b.in - b.sit) / b.in) : 0, away = b.t > b.in, sd = (away ? b.e.r(4) : b.e.r(3)) < 0.5 ? -1 : 1;
+  const [x, y] = V.P(perch[0] + sd * 4.6 * go, perch[1] + 1.8 * go, perch[2] + 1.6 * go * (2 - go)), face = go > 0 ? (away ? sd : -sd) : b.e.r(5) < 0.5 ? -1 : 1, M = (a, h) => [x + (face * a * V.cr + h * V.sr) * u, y + (face * a * V.sr - h * V.cr) * u], el = (a, h, rx, ry, col) => { c.fillStyle = col; c.beginPath(); const [X, Y] = M(a, h); c.ellipse(X, Y, rx * u, ry * u, 0, 0, LV_TAU); c.fill(); };
+  if (go > 0.015) {
+    const fl = Math.sin(now / (red ? 38 : 62)), w = 15 * (0.35 + 0.65 * Math.abs(fl)), s = fl > 0 ? 1 : -0.5;
+    lwPoly(c, [M(4, 5), M(-3, 5 + w * s), M(-9, 6 + w * s * 0.9), M(-5, 4)], hi); lwPoly(c, [M(-8, 6), M(-17, 7), M(-17, 3.5), M(-8, 3)], ink); el(0, 5, 9, 4, ink); if (red) el(3, 3.6, 5, 2.8, belly); el(8.5, 7, 3.3, 3, ink); lwPoly(c, [M(11, 8), M(15, 6.6), M(11, 5.8)], ink); lwPoly(c, [M(5, 5), M(0, 5 + w * s * 1.1), M(-6, 5 + w * s), M(-4, 4)], ink);
+    return;
+  }
+  const t = (b.t - b.in) / 1000, peek = Math.floor(t / 1.3), turn = hash01(peek + b.e.m * 7), hop = t < 0.35 ? Math.sin((t / 0.35) * Math.PI) * 2 : 0, hx = turn < 0.4 ? 5 : 2.4, hy = 14 + (turn > 0.75 ? -1.5 : 0) + hop, beak = turn < 0.7 ? 1 : -1;
+  lwPoly(c, [M(-5, 6 + hop), M(-14, -1 + hop), M(-11.5, -3 + hop), M(-2, 3 + hop)], ink); el(-1, 6.5 + hop, 7, 5.8, ink); if (red) el(2.6, 6 + hop, 4.4, 4.8, belly); el(2, 10 + hop, 4.6, 4.6, red ? belly : ink); el(hx, hy, 3.9, 3.7, ink); lwPoly(c, [M(hx + beak * 3, hy + 1.2), M(hx + beak * (red ? 6 : 8.4), hy - 0.6), M(hx + beak * 3, hy - 1.6)], ink); lwLine(c, [M(-6, 9 + hop), M(-1, 11.4 + hop), M(2, 11.6 + hop)], Math.max(1, 1.5 * u), hi);
+}
+
+// ---------- свет со стороны: окно и фары ----------
+/** Окно дома напротив: прямоугольник с переплётом ложится на снег, внутри проходит тень человека. */
+function lwWindow(c, mem, V, p, G) {
+  const e = p.win === false ? null : lwSlot(p, "win", G.now); if (!e) return;
+  const D = Math.min(24000, e.T * 0.5), t = e.t; if (t < 0 || t > D) return;
+  const a = (t < 80 ? 0.6 : 1) * (t > D - 60 ? 0.5 : 1), X = V.wide ? 1.75 : 1.5, Y = 4.75, w = 1.55, h = 2.1, sk = 0.2, un = (x, y) => [(x - X - sk * (y - Y)) / w, (y - Y) / h];
+  if (!mem.lwA) return;
+  mem.lwWin ??= lwLayer(mem, V, "#ffb24a", (g) => {
+    const [u, v] = un(g.x + g.z * 0.25, g.y - g.z * 0.75), b = 0.035, s = (q, l, r) => lwSm(l - b, l + b, q) * lwSm(r + b, r - b, q); if (u < -0.6 || u > 0.6 || v < -0.6 || v > 0.6) return 0;
+    return s(v, -0.5, 0.5) * (s(u, -0.5, -0.04) + s(u, 0.04, 0.5)) * (1 - 0.9 * s(v, 0.17, 0.23)) * (0.35 + 0.65 * Math.max(0, 0.75 * g.nz - 0.5 * g.ny)) * 0.72 * (0.5 + 0.5 * g.ao);
+  });
+  const f = a * clamp(lcPct(p.side), 0, 2); c.save(); c.globalCompositeOperation = "lighter"; c.globalAlpha = Math.min(1, f); c.drawImage(mem.lwWin, 0, 0); c.restore();
+  // силуэт за стеклом
+  const s = (t - D * 0.3) / (D * 0.32); if (s <= 0 || s >= 1) return;
+  const sd = e.r(3) < 0.5 ? -1 : 1, ux = sd * (s * 1.5 - 0.75), hl = 0.2, pt = (u, v) => { const y = Y + clamp(v, -0.5, 0.47) * h, x = X + sk * (y - Y) + clamp(u, -0.49, 0.49) * w; return V.P(x, y, 0.03); }, q = [[-0.17, -0.5], [-0.17, -0.02], [-0.06, 0.06], [-0.09, 0.14], [-0.07, 0.26], [0, 0.31], [0.07, 0.26], [0.09, 0.14], [0.06, 0.06], [0.17, -0.02], [0.17, -0.5]];
+  if (Math.abs(ux) < 0.5 + hl) lwPoly(c, q.map(([u, v]) => pt(ux + u, v)), rgba(V.tn ? "#181c38" : "#1a2038", 0.72));
+}
+/** Во двор заехала машина: сама за кадром, веер фар с длинными тенями проходит по снегу. */
+function lwBeams(c, mem, V, p, G) {
+  const e = p.car === false ? null : lwSlot(p, "car", G.now); if (!e || !mem.lwA) return;
+  const D = 5200, u = e.t / D; if (u <= 0 || u >= 1) return;
+  const O = [8.6, 0.9, 0.8], f = clamp(lcPct(p.side), 0, 2);
+  mem.lwCar ??= lwLayer(mem, V, "#e8f0ff", (g) => {
+    const dx = O[0] - g.x, dy = O[1] - g.y, dz = O[2] - g.z, d = Math.hypot(dx, dy, dz) || 1, n = Math.max(0, (g.nx * dx + g.ny * dy + g.nz * dz) / d);
+    const q = Math.hypot(-g.x * (O[1]) + g.y * O[0]) / Math.hypot(O[0], O[1]), pole = g.x * O[0] + g.y * O[1] < 0 ? 1 - 0.8 * lwSm(0.1, 0.05, q) : 1;
+    return (0.5 + 1.5 * n) * (0.1 + 0.9 * lwOpen(mem.lwT.hs, g.x, g.y, g.z + 0.09, O, 0.07, 90)) * pole * (0.7 / (1 + (d / 8) ** 2)) * (0.4 + 0.6 * g.ao);
+  });
+  const T = (mem.lwTmp ??= new OffscreenCanvas(V.W, V.H)), t = T.getContext("2d"), ang = lvLerp(2.3, 3.75, easeInOutCubic(u)), arc = (h) => { const o = [V.P(O[0], O[1], 0)]; for (let i = -6; i <= 6; i++) { const a = ang + (h * i) / 6; o.push(V.P(O[0] + 17 * Math.cos(a), O[1] + 17 * Math.sin(a), 0)); } return o; };
+  t.globalCompositeOperation = "source-over"; t.clearRect(0, 0, V.W, V.H); const n = V.tn ? 7 : 14; for (let i = 0; i < n; i++) lwPoly(t, arc(0.44 - (0.34 * i) / n), `rgba(255,255,255,${V.tn ? 0.26 : 0.15})`);   // край веера — плавный
+  t.globalCompositeOperation = "source-in"; t.drawImage(mem.lwCar, 0, 0);
+  c.save(); c.globalCompositeOperation = "lighter"; c.globalAlpha = Math.min(1, lwSm(0, 0.14, u) * lwSm(1, 0.86, u) * f); c.drawImage(T, 0, 0); c.restore();
+}
+
+// ---------- гирлянда на ели ----------
+function lwGarland(c, V, p, G) {
+  if (p.garland !== "warm" && p.garland !== "color" || p.around === "cars" || p.around === "none") return;
+  const cols = p.garland === "warm" ? ["#ffc060"] : ["#ff4030", "#ffc030", "#40e070", "#50a0ff"];
+  for (const [n, q] of [[0, 0], [1, 1], [2, 2]].map(([a, b]) => [a, LW_FIRS[b]])) { const [fx, fy, R, F] = q; if (n === 2 && !V.wide) continue; for (let i = 0; i < 26; i++) {
+    const t = (i + 0.7) / 26.5, a = -Math.PI / 2 + Math.sin(i * 2.4 + n) * 1.25, r = R * (0.14 + 0.8 * t), [x, y, m] = V.P(fx + r * Math.cos(a), fy + r * Math.sin(a), F * (0.97 - 0.86 * t) + 0.06), col = cols[i % cols.length], on = p.area === "lamp" ? 1 : 0.55 + 0.45 * Math.sin(G.ts * 1.3 + i * 2.1 + n), s = Math.max(V.tn ? 1.5 : 1.1, 0.028 * m);
+    if (!V.tn) { c.fillStyle = lvRadial(c, x, y, s * 4.5, [[0, rgba(col, 0.55 * on)], [1, rgba(col, 0)]], "rgba(0,0,0,0)"); c.fillRect(x - s * 5, y - s * 5, s * 10, s * 10); }
+    c.fillStyle = V.tn ? (on > 0.4 ? exact565(col) : exact565(mix("#000000", col, 0.55))) : mix(col, "#ffffff", 0.45 * on); lvCircle(c, x, y, s); c.fill();
+  } }
+}
+
+// ---------- кадр ----------
+function lwDraw(c, st, p, th, W, H, mem) {
+  const now = st.now, V = lwView(W, H, p), red = reduced(p), bright = clamp(lcPct(p.bright), 0, 2) ** 0.9, only = p.area === "lamp", lamp = p.hue === "own" ? vivid(p.color) : LW_HUES[p.hue] ?? LW_HUES.cream;
+  const lv = red && p.blink !== false ? 0.25 * Math.round(lcLevel(p, now) * 4) : lcLevel(p, now), w = lcWind(p, now, mem, 1);
+  // рамка «только у фонаря»: воздух под лампой и котик; событие за её краем — на это время весь экран
+  const al = (v, up) => (up ? Math.ceil(v / 16) : Math.floor(v / 16)) * 16, lampS = V.P(...V.lamp), foot = V.P(V.lamp[0], V.lamp[1], 0), catS = V.P(...V.cat), cu = catS[2] * 0.0122 * clamp(lcPct(p.catsize), 0.5, 2), cat = p.cat !== "no";
+  const box = (() => {
+    const x1 = clamp(al(Math.max(foot[0] + 0.9 * V.S, cat ? catS[0] + 46 * cu : 0), 1), 64, W), y1 = clamp(al(Math.max(foot[1] + 0.1 * V.S, cat ? catS[1] + 19 * cu : 0), 1), 64, H), cap = Math.min(0.68 * W * H, 75000);
+    let x0 = clamp(al(lampS[0] - 0.9 * V.S), 0, x1 - 64), y0 = clamp(al(lampS[1] - 0.25 * V.S), 0, y1 - 64);
+    for (let i = 0; i < 24 && (x1 - x0) * (y1 - y0) > cap; i++) { if (i % 3 < 2 && x0 + 16 < lampS[0] - 0.35 * V.S) x0 += 16; else y0 += 16; }   // больше 70 % экрана ушло бы целым кадром
+    return [x0, y0, x1 - x0, y1 - y0];
+  })();
+  const walks = []; for (let b = 0; b < 2; b++) { const q = lwWalker(p, V, now, b); if (q && q.t < q.T + clamp(lcN(p.tracks, 45), 3, 120) * 1000) walks.push(q); }
+  const kit = lwCat(p, V, now), bird = lwBirdAt(p, now), slot = (k, on, D) => { const e = on === false ? null : lwSlot(p, k, now); return e && e.t > -300 && e.t < D(e) + 400; };
+  const busy = only && (walks.some((q) => q.t < q.T + 300) || !!bird || slot("car", p.car, () => 5200) || slot("win", p.win, (e) => Math.min(24000, e.T * 0.5)) || !!kit?.walk || kit?.gone < 400 || Math.abs(w.g) > 0.1), fade = (t) => Math.floor(Math.max(0, t) / (clamp(lcN(p.tracks, 45), 3, 120) * 1000 / 6));
+  const mark = [lv, ...walks.map((q) => fade(q.t)), kit?.e ? fade(kit.t) : 0, busy].join(), flare = mem.lwMark !== undefined && mem.lwMark !== mark, rect = !only || busy || flare ? [0, 0, W, H] : box; mem.lwMark = mark;
+  const share = p.$share > 0 ? p.$share : 1, ms = 1.5 + rect[2] * rect[3] * share * 0.00085, fps = lvFpsOf(p, lcN(p.fps, 0) || [20, 15, 10].find((f) => f * ms <= (only && rect[2] < W ? 660 : 530)) || (W * H * share > 80000 ? 5 : 10));
+
+  if (typeof OffscreenCanvas === "undefined") {                         // без холстов (тесты) — плоский вид
+    c.fillStyle = "#1c2644"; c.fillRect(0, 0, W, H); c.fillStyle = mix("#1c2644", lamp, 0.75 * clamp(lv * bright)); c.beginPath(); c.ellipse(foot[0], foot[1], 2.6 * V.S, 1.9 * V.S, 0, 0, LV_TAU); c.fill();
+  } else {
+    lwStatic(mem, V, p, lamp, bright);
+    c.drawImage(mem.lwA, 0, 0); if (lv > 0) { c.save(); c.globalAlpha = lv; c.drawImage(mem.lwB, 0, 0); c.restore(); }
+  }
+  const G = { now, ts: now / 1000, lv: lv * Math.min(1.4, bright), bright, w, wd: w.d / 85, wv: w.v / 85, exp: Math.max(0.07, 1 / fps) * (V.tn ? 0.42 : 0.7), red, lamp, sg: 1, pal: lcPalette(V, lamp, p), bins: Array.from({ length: 36 }, () => []), dot: V.tn ? null : mem.lwDot, rect: only ? box : null };
+  const sl = lcSlide(p, now); if (sl) G.sg = lcGustNet(sl.m) < 0 ? -1 : 1;
+  lwWindow(c, mem, V, p, G); lwBeams(c, mem, V, p, G); lwGarland(c, V, p, G);
+  for (const q of walks) lwSteps(c, V, p, G, q);
+  lwPaws(c, V, p, G, kit); if (!only || busy) lwDrift(c, V, p, G);
+  const inBox = (f) => { c.save(); if (only) { c.beginPath(); c.rect(...(busy ? [0, 0, W, H] : box)); c.clip(); } f(); c.restore(); };   // вне рамки ничего не движется
+  inBox(() => lwSnow(c, V, p, G, 0));
+  for (const q of walks) lwWalkDraw(c, V, p, G, q);
+  inBox(() => lwCatDraw(c, V, p, G, kit, now)); lwPost(c, V, p, G, now); lwBird(c, V, p, G, now);
+  inBox(() => lwSnow(c, V, p, G, 1)); if (!only) lwNear(c, V, p, G);
+  return lvRet(1000 / fps, { until: Infinity, fps, rect, steady: true });
+}
+
 const AMBIENT_SKINS = [
   {
     id: "warp", name: "Варп",
@@ -7034,83 +6540,6 @@ const AMBIENT_SKINS = [
     },
   },
   {
-    id: "lampsnow", name: "Фонарь: снегопад",
-    params: [
-      { key: "bright", type: "range", label: "Яркость фонаря, %", min: 0, max: 200, step: 5, def: 100 },
-      { key: "hue", type: "select", label: "Цвет фонаря", options: [["warm", "тёплая лампа"], ["sodium", "натриевая, оранжевая"], ["white", "белая"], ["mercury", "ртутная, холодная"], ["own", "свой цвет"]], def: "warm" },
-      { key: "color", type: "color", label: "Свой цвет фонаря", theme: "accent" },
-      { key: "speed", type: "range", label: "Скорость снега, %", min: 5, max: 300, step: 5, def: 100 },
-      { key: "events", type: "range", label: "Скорость событий, % (0 — нет)", min: 0, max: 400, step: 10, def: 100 },
-      { key: "kind", type: "select", label: "Вид фонаря", options: [["cap", "плафон под колпаком"], ["old", "старинный"], ["arc", "колокол на дуге"]], def: "cap" },
-      { key: "size", type: "range", label: "Приближение, %", min: 50, max: 250, step: 5, def: 100 },
-      { key: "place", type: "select", label: "На широком экране", options: [["right", "фонарь справа"], ["left", "фонарь слева"], ["center", "фонарь по центру"]], def: "right" },
-      { key: "amount", type: "range", label: "Количество снега, %", min: 0, max: 300, step: 10, def: 100 },
-      { key: "flake", type: "range", label: "Размер снежинок, %", min: 40, max: 300, step: 10, def: 100 },
-      { key: "streak", type: "range", label: "Длина штриха снежинки, %", min: 0, max: 300, step: 10, def: 100 },
-      { key: "far", type: "range", label: "Яркость снега вдали, %", min: 0, max: 200, step: 10, def: 100 },
-      { key: "cold", type: "select", label: "Цвет ночи и снега вдали", options: [["blue", "холодный синий"], ["white", "бело-серый"], ["violet", "сиреневый"], ["lamp", "под цвет фонаря"]], def: "blue" },
-      { key: "bokeh", type: "range", label: "Размытые ближние хлопья, %", min: 0, max: 300, step: 10, def: 100 },
-      { key: "wind", type: "range", label: "Ветер: влево − / вправо +, %", min: -150, max: 150, step: 5, def: -35 },
-      { key: "swirl", type: "range", label: "Завихрения, %", min: 0, max: 300, step: 10, def: 100 },
-      { key: "eGust", type: "bool", label: "Порывы ветра", def: true },
-      { key: "gust", type: "range", label: "Сила порывов, %", min: 0, max: 300, step: 10, def: 100 },
-      { key: "eSquall", type: "bool", label: "Белая мгла", def: true },
-      { key: "eLull", type: "bool", label: "Затишье с крупными хлопьями", def: true },
-      { key: "eBlink", type: "bool", label: "Моргание фонаря", def: true },
-      { key: "eDrop", type: "bool", label: "Снег падает с колпака", def: true },
-      { key: "cap", type: "range", label: "Шапка снега на фонаре, %", min: 0, max: 200, step: 10, def: 100 },
-      { key: "haze", type: "range", label: "Светлый воздух у лампы, % (IPS)", min: 0, max: 300, step: 10, def: 100 },
-      { key: "floor", type: "select", label: "Земля", options: [["drift", "сугробы"], ["flat", "ровный снег"], ["no", "не выделять"]], def: "drift" },
-      { key: "fpower", type: "range", label: "Яркость земли, %", min: 0, max: 200, step: 10, def: 100 },
-      { key: "tone", type: "select", label: "Свет на земле (большой экран)", options: [["soft", "плавно, мелким узором"], ["flat", "плоскими ступенями"]], def: "soft" },
-      { key: "bank", type: "range", label: "Высота сугроба, %", min: 30, max: 200, step: 10, def: 100 },
-      { key: "area", type: "select", label: "Где идёт снег", options: [["all", "по всему экрану"], ["lamp", "только у фонаря"]], def: "all" },
-      { key: "fps", type: "select", label: "Кадров в секунду (не больше, чем успевает плата)", options: [["auto", "авто (под плату)"], [10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: "auto" },
-    ],
-    period: () => 1000,
-    draw: laDraw,
-  },
-  {
-    id: "lampyard", name: "Фонарь: окраина",
-    params: [
-      { key: "bright", type: "range", label: "Яркость фонаря, %", min: 0, max: 200, step: 5, def: 100 },
-      { key: "hue", type: "select", label: "Цвет фонаря", options: [["warm", "тёплая лампа"], ["sodium", "натриевая, оранжевая"], ["white", "белая"], ["cold", "ртутная, холодная"], ["own", "свой цвет"]], def: "warm" },
-      { key: "color", type: "color", label: "Свой цвет фонаря", theme: "accent" },
-      { key: "speed", type: "range", label: "Скорость снега, %", min: 5, max: 300, step: 5, def: 100 },
-      { key: "events", type: "range", label: "Скорость событий, %", min: 0, max: 400, step: 10, def: 100 },
-      { key: "size", type: "range", label: "Приближение, %", min: 50, max: 250, step: 5, def: 100 },
-      { key: "place", type: "select", label: "На широком экране", options: [["wide", "панорама"], ["close", "ближе к фонарю"]], def: "wide" },
-      { key: "area", type: "select", label: "Где идёт снег", options: [["all", "по всему экрану"], ["lamp", "только у фонаря"]], def: "all" },
-      { key: "snow", type: "range", label: "Количество снега, %", min: 0, max: 250, step: 10, def: 100 },
-      { key: "flake", type: "range", label: "Размер хлопьев, %", min: 50, max: 250, step: 10, def: 100 },
-      { key: "streak", type: "range", label: "Длина штриха снежинки, %", min: 20, max: 200, step: 10, def: 100 },
-      { key: "snowdark", type: "range", label: "Яркость снега вдали от лампы, %", min: 0, max: 200, step: 10, def: 100 },
-      { key: "bokeh", type: "select", label: "Размытые ближние хлопья", options: [["no", "нет"], ["few", "немного"], ["many", "много"]], def: "no" },
-      { key: "wind", type: "range", label: "Сила ветра, %", min: 0, max: 200, step: 10, def: 100 },
-      { key: "gusts", type: "bool", label: "Порывы ветра", def: true },
-      { key: "sway", type: "range", label: "Качание лампы, %", min: 0, max: 150, step: 10, def: 100 },
-      { key: "creep", type: "range", label: "Позёмка в порыв, %", min: 0, max: 200, step: 10, def: 100 },
-      { key: "blink", type: "select", label: "Моргание фонаря", options: [["all", "моргает и гаснет"], ["soft", "только моргает"], ["no", "нет"]], def: "all" },
-      { key: "shed", type: "bool", label: "Снег осыпается с ели", def: true },
-      { key: "pane", type: "select", label: "Свет в окне", options: [["auto", "зажигается и гаснет"], ["on", "горит"], ["off", "не горит"]], def: "auto" },
-      { key: "glow", type: "range", label: "Сияние вокруг лампы, %", min: 0, max: 200, step: 10, def: 100 },
-      { key: "spot", type: "range", label: "Яркость света на земле, %", min: 0, max: 200, step: 10, def: 100 },
-      { key: "tone", type: "select", label: "Свет на земле (большой экран)", options: [["soft", "плавно, мелким узором"], ["flat", "плоскими ступенями"]], def: "soft" },
-      { key: "shadow", type: "range", label: "Плотность теней, %", min: 0, max: 100, step: 10, def: 100 },
-      { key: "ground", type: "range", label: "Яркость земли в темноте, %", min: 0, max: 200, step: 10, def: 100 },
-      { key: "sky", type: "range", label: "Яркость ночного неба, %", min: 0, max: 100, step: 10, def: 50 },
-      { key: "spruce", type: "select", label: "Ели", options: [["wood", "несколько"], ["one", "одна"], ["no", "нет"]], def: "wood" },
-      { key: "fence", type: "bool", label: "Забор", def: true },
-      { key: "house", type: "bool", label: "Дом", def: true },
-      { key: "wires", type: "bool", label: "Провода", def: true },
-      { key: "trail", type: "bool", label: "Тропинка со следами", def: true },
-      { key: "caps", type: "bool", label: "Снег на ветках, крыше и колпаке", def: true },
-      { key: "fps", type: "select", label: "Кадров в секунду", options: [["auto", "авто (под плату)"], [10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: "auto" },
-    ],
-    period: () => 1000,
-    draw: lbDraw,
-  },
-  {
     id: "lampfield", name: "Фонарь: один в поле",
     params: [
       { key: "bright", type: "range", label: "Яркость фонаря, %", min: 0, max: 200, step: 5, def: 100 },
@@ -7150,6 +6579,61 @@ const AMBIENT_SKINS = [
     ],
     period: () => 1000,
     draw: lcDraw,
+  },
+  {
+    id: "lampwindow", name: "Фонарь: из окна",
+    params: [
+      { key: "bright", type: "range", label: "Яркость фонаря, %", min: 0, max: 200, step: 5, def: 100 },
+      { key: "hue", type: "select", label: "Цвет фонаря", options: [["cream", "кремовая, как на фото"], ["warm", "тёплая лампа"], ["sodium", "натриевая, оранжевая"], ["white", "белая"], ["mercury", "ртутная, холодная"], ["own", "свой цвет"]], def: "cream" },
+      { key: "color", type: "color", label: "Свой цвет фонаря", theme: "accent" },
+      { key: "head", type: "select", label: "Вид фонаря", options: [["flat", "плоский уличный, как на фото"], ["bell", "колпак"], ["globe", "шар"]], def: "flat" },
+      { key: "around", type: "select", label: "Что вокруг", options: [["park", "сквер: ели и скамейка"], ["cars", "двор с машинами, как на фото"], ["none", "только снег"]], def: "park" },
+      { key: "cat", type: "select", label: "Котик", options: [["live", "живёт под фонарём"], ["visit", "приходит поиграть"], ["no", "нет"]], def: "live" },
+      { key: "coat", type: "select", label: "Окрас котика", options: [["tabby", "бурый полосатый, как на фото"], ["ginger", "рыжий"], ["gray", "серый"], ["black", "чёрный"], ["white", "белый"]], def: "tabby" },
+      { key: "catsize", type: "range", label: "Размер котика, %", min: 50, max: 200, step: 5, def: 100 },
+      { key: "play", type: "range", label: "Игривость котика, %", min: 0, max: 100, step: 5, def: 65 },
+      { key: "stay", type: "range", label: "Котик в гостях, с", min: 5, max: 120, step: 5, def: 35 },
+      { key: "speed", type: "range", label: "Скорость снега, %", min: 5, max: 300, step: 5, def: 100 },
+      { key: "events", type: "range", label: "Частота событий, % (0 — без событий)", min: 0, max: 400, step: 10, def: 100 },
+      { key: "size", type: "range", label: "Приближение, %", min: 50, max: 250, step: 5, def: 100 },
+      { key: "focus", type: "select", label: "Приближать", options: [["cat", "к котику"], ["lamp", "к лампе"]], def: "cat" },
+      { key: "place", type: "select", label: "Где стоит фонарь", options: [["auto", "авто (под экран)"], ["left", "слева"], ["center", "по центру"], ["right", "справа"]], def: "auto" },
+      { key: "pitch", type: "range", label: "Взгляд вниз, градусов", min: 32, max: 62, step: 1, def: 45 },
+      { key: "roll", type: "range", label: "Наклон кадра, градусов", min: -15, max: 15, step: 1, def: 7 },
+      { key: "tall", type: "range", label: "Высота фонаря, %", min: 60, max: 125, step: 5, def: 100 },
+      { key: "cone", type: "range", label: "Ширина света, %", min: 40, max: 200, step: 5, def: 100 },
+      { key: "night", type: "range", label: "Яркость снега в темноте, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "snowtint", type: "select", label: "Цвет темноты", options: [["blue", "холодный синий"], ["gray", "серый, как на фото"], ["violet", "сиреневый"]], def: "blue" },
+      { key: "tone", type: "select", label: "Свет на снегу (большой экран)", options: [["soft", "плавно, мелким узором"], ["flat", "плоскими ступенями"]], def: "soft" },
+      { key: "amount", type: "range", label: "Количество снега, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "beam", type: "range", label: "Снега у лампы, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "flake", type: "range", label: "Размер хлопьев, %", min: 50, max: 300, step: 10, def: 100 },
+      { key: "trail", type: "range", label: "Длина штриха снега, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "cool", type: "range", label: "Яркость снега вдали от лампы, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "blur", type: "range", label: "Размытые хлопья у окна, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "area", type: "select", label: "Где идёт снег", options: [["all", "по всему экрану"], ["lamp", "только у фонаря"]], def: "all" },
+      { key: "wind", type: "range", label: "Постоянный ветер, %", min: 0, max: 300, step: 10, def: 100 },
+      { key: "gusts", type: "bool", label: "Порывы ветра и позёмка", def: true },
+      { key: "gust", type: "range", label: "Сила порывов, %", min: 20, max: 250, step: 10, def: 100 },
+      { key: "blink", type: "bool", label: "Моргание фонаря", def: true },
+      { key: "slide", type: "bool", label: "Снег срывается с фонаря", def: true },
+      { key: "walk", type: "bool", label: "Прохожий под зонтом", def: true },
+      { key: "umbrella", type: "select", label: "Цвет зонта", options: [["red", "красный"], ["yellow", "жёлтый"], ["blue", "синий"], ["green", "зелёный"], ["dark", "тёмный"]], def: "red" },
+      { key: "bird", type: "select", label: "Птица на фонаре", options: [["crow", "ворона"], ["bullfinch", "снегирь"], ["no", "нет"]], def: "crow" },
+      { key: "birdsize", type: "range", label: "Размер птицы, %", min: 50, max: 200, step: 10, def: 100 },
+      { key: "win", type: "bool", label: "Свет из окна напротив", def: true },
+      { key: "car", type: "bool", label: "Фары въезжающей машины", def: true },
+      { key: "side", type: "range", label: "Яркость окна и фар, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "tracks", type: "range", label: "Следы заметает за, с", min: 5, max: 120, step: 5, def: 45 },
+      { key: "relief", type: "range", label: "Сугробы, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "path", type: "bool", label: "Тропинка и бордюр", def: true },
+      { key: "cover", type: "range", label: "Снега на скамейке и машинах, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "cap", type: "range", label: "Снега на фонаре, %", min: 0, max: 200, step: 10, def: 100 },
+      { key: "garland", type: "select", label: "Гирлянда на елях", options: [["no", "нет"], ["warm", "тёплая"], ["color", "цветная"]], def: "no" },
+      { key: "fps", type: "select", label: "Кадров в секунду", options: [["auto", "авто (под плату)"], [10, "10"], [15, "15"], [20, "20"], [30, "30"]], def: "auto" },
+    ],
+    period: () => 1000,
+    draw: lwDraw,
   },
 ];
 

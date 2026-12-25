@@ -56,7 +56,7 @@ const NEW = {
   media: ["aura", "vinyl", "tape", "spectrum", "karaoke"],
   notify: ["pile", "chronicle", "orbs", "urgent"],
   sensors: ["sweep", "gauge"],
-  ambient: ["warp", "fire", "plasma", "pet", "firtree", "star", "lampsnow", "lampyard", "lampfield"],
+  ambient: ["warp", "fire", "plasma", "pet", "firtree", "star", "lampfield", "lampwindow"],
 };
 
 /** Параметры по схеме: умолчания, цвета из темы, поверх — v. */
@@ -449,7 +449,7 @@ test("Фонари: кадр зависит только от времени, с
     checkRet(r, `${skin.id} ${W}x${H} ${JSON.stringify(v)}`, now, W, H);
     return { r, rec: rec.join("\n") };
   };
-  for (const id of ["lampsnow", "lampyard", "lampfield"]) {
+  for (const id of ["lampfield", "lampwindow"]) {
     const skin = src.skins.find((k) => k.id === id);
     for (const key of ["bright", "hue", "color", "speed", "events"]) assert.ok(skin.params.some((d) => d.key === key), `${id}: настройка ${key}`);
     for (const [W, H, fps] of [[240, 240, 10], [480, 320, 5], [320, 480, 5]]) {
